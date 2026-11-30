@@ -115,6 +115,13 @@ def execute(command, cwd):
             "output": (result.stdout + result.stderr)[-6000:]}
 
 
+def regression_comparison(baseline, candidate):
+    """Compare whole-suite outcomes; two failures need per-test investigation."""
+    outcomes = {(True, True): "both_passed", (True, False): "candidate_only_failed",
+                (False, True): "baseline_only_failed", (False, False): "both_failed_unattributed"}
+    return outcomes[baseline["passed"], candidate["passed"]]
+
+
 def evaluate(repo, workspace):
     task = metadata()
     try:
@@ -139,21 +146,38 @@ def evaluate(repo, workspace):
         baseline = Path(temp) / "baseline"
         provenance = prepare(repo, baseline)
         expected, actual = files(baseline), files(workspace)
-    changed = sorted(name for name in set(expected) | set(actual)
-                     if expected.get(name) != actual.get(name))
-    out_of_scope = [name for name in changed if name != task["target"]]
-    if out_of_scope:
-        raise ValueError("candidate changed files outside scope: " + ", ".join(out_of_scope[:5]))
-    if task["target"] not in actual:
-        raise ValueError("candidate removed the target file")
-    acceptance = execute([sys.executable, "-I", str(CASE / "validator.py"), str(workspace.resolve())], workspace)
-    regression = execute([sys.executable, "-B", "-m", "unittest", "discover", "-s", "tests",
-                          "-p", "test_verification.py"], workspace)
-    # Detect candidate side effects from tests instead of crediting changed artifacts.
-    if files(workspace) != actual:
-        raise ValueError("validator or regression tests changed the candidate workspace")
+        changed = sorted(name for name in set(expected) | set(actual)
+                         if expected.get(name) != actual.get(name))
+        out_of_scope = [name for name in changed if name != task["target"]]
+        if out_of_scope:
+            raise ValueError("candidate changed files outside scope: " + ", ".join(out_of_scope[:5]))
+        if task["target"] not in actual:
+            raise ValueError("candidate removed the target file")
+
+        def run_checks(tree):
+            acceptance = execute([sys.executable, "-I", str(CASE / "validator.py"), str(tree.resolve())], tree)
+            regression = execute([sys.executable, "-B", "-m", "unittest", "discover", "-s", "tests",
+                                  "-p", "test_verification.py"], tree)
+            return acceptance, regression
+
+        baseline_acceptance, baseline_regression = run_checks(baseline)
+        if files(baseline) != expected:
+            raise ValueError("validator or regression tests changed the baseline workspace")
+        baseline_output = baseline_acceptance["output"]
+        if (baseline_acceptance["exit_code"] != 1 or "Ran 3 tests" not in baseline_output
+                or "FAIL: test_unknown_write_times_never_prove_freshness" not in baseline_output
+                or "FAILED (failures=" not in baseline_output or "errors=" in baseline_output):
+            raise ValueError("baseline acceptance did not reproduce the expected test failure")
+        acceptance, regression = run_checks(workspace)
+        # Detect test side effects instead of crediting changed artifacts.
+        if files(workspace) != actual:
+            raise ValueError("validator or regression tests changed the candidate workspace")
     return {**provenance, "changed_files": changed, "acceptance": acceptance,
             "regression": regression, "passed": acceptance["passed"] and regression["passed"],
+            "baseline": {"acceptance": baseline_acceptance, "regression": baseline_regression},
+            "regression_comparison": regression_comparison(baseline_regression, regression),
+            "regression_suite_sha256": expected["tests/test_verification.py"][0],
+            "runner_sha256": digest(Path(__file__).read_bytes()),
             "candidate_target_sha256": actual[task["target"]][0],
             "python_version": sys.version.split()[0],
             "jsonschema_version": jsonschema_version,
