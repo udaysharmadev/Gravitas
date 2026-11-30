@@ -150,6 +150,31 @@ class MalformedPayloadTests(unittest.TestCase):
 
 
 class PluginWorkingDirectoryTests(unittest.TestCase):
+    def test_overlapping_parallel_child_is_read_only_at_hook_boundary(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            workspace, plugin = root / "workspace", root / "plugin"
+            workspace.mkdir()
+            plugin.mkdir()
+            init_conversation(workspace, "parent", "task", {
+                "mode": "implement", "objective": "x", "allowed_write_scope": ["."],
+                "acceptance_criteria": [{"id": "AC1", "statement": "pass"}],
+            })
+            base = {"workspacePaths": [str(workspace)]}
+            spawn = {**base, "conversationId": "parent", "toolCall": {
+                "name": "invoke_subagent", "args": {"Subagents": [
+                    {"Role": "coder", "Prompt": "First"}, {"Role": "coder", "Prompt": "Second"}]}}}
+            response = run_script("pre_tool.py", json.dumps(spawn), plugin, home_root=workspace)
+            decision = json.loads(response.stdout)
+            self.assertEqual(decision["decision"], "allow", decision)
+            prompts = [item["Prompt"] for item in decision["overwrite"]["Subagents"]]
+            for index, expected in enumerate(("allow", "deny")):
+                child = {**base, "conversationId": f"child-{index}", "lastUserInput": prompts[index]}
+                self.assertEqual(json.loads(run_script("session_start.py", json.dumps(child), plugin, home_root=workspace).stdout), {})
+                write = {**child, "stepIdx": 3, "toolCall": {"name": "write_to_file", "args": {"TargetFile": f"new-{index}.py"}}}
+                actual = json.loads(run_script("pre_tool.py", json.dumps(write), plugin, home_root=workspace).stdout)
+                self.assertEqual(actual["decision"], expected, actual)
+
     def test_existing_child_cannot_mutate_after_parent_revokes_authority(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

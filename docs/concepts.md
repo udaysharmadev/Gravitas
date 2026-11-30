@@ -28,9 +28,9 @@ Deterministic first; no vector database, no whole-repo dumps.
 Every criterion is PENDING, SUPPORTED, PASS, FAIL, BLOCKED, or
 UNVERIFIABLE. Only **fresh** Gravitas-owned validator evidence satisfies
 the finish gate: a recorded write after the validator's starting ledger head
-invalidates it, and its timestamp must be after every recorded write.
-Separately collected OpenCode completions
-are compared by timestamp because they do not share ledger order. Generic test output
+invalidates it, except for a matching native validator lifecycle whose source
+snapshot is unchanged. Separately collected OpenCode completions are compared
+by timestamp because they do not share ledger order. Generic test output
 and self-review never count. `gravitas summarize` shows the matrix;
 `gravitas explain` narrates the deficit.
 
@@ -47,14 +47,12 @@ Missing, mismatched, duplicated, or denied operations cannot yield fresh proof.
 Legacy payloads without native conversation identity do not get this in-flight
 protection.
 
-This is deliberately conservative and has a significant current usability
-limit: a validator launched as a native shell command itself creates an
-unsettled shell intent. After the idle boundary, a new validator run must be
-started outside that hooked shell (for example, from a separate local terminal
-against the same session) to obtain completion-grade evidence. Native
-correlation of the enclosing validator remains unresolved; command names alone
-are not exempted. If the host does not supply an idle signal, the shell intent
-cannot be reconciled automatically.
+The explicit `gravitas validator --native` form correlates a single owned
+validator execution with its native pre-tool intent and post-tool event; see
+[host instructions](hosts.md). It requires a captured Git snapshot. Local
+fixtures exercise the correlation, but live host argument propagation remains
+unverified. Ordinary shell commands are not exempted; if the host supplies no
+idle signal, their unsettled intents cannot be reconciled automatically.
 
 The validator runner records a digest of the starting contract and fails
 the run if the parsed contract differs or is unreadable immediately after
@@ -67,8 +65,13 @@ against the parent contract for completion.
 Delegation registration, child claims, handoffs, and post-invocation state
 refreshes serialize their state updates through a per-session lock. Invalid
 or missing child-session state blocks the stop gate rather than being treated
-as an empty child list. This coordination depends on all state writers using
-the lock and does not isolate separate sessions' filesystem mutations.
+as an empty child list. Registration compares the canonical scopes of active
+sibling delegates under the same lock. An overlapping or unknown active scope
+causes a new implementation child to receive a read-only advisory contract
+and a conflict notice in its prompt. Current native spawn requests inherit the
+parent's full scope, so parallel implementation children usually conflict.
+This coordination depends on all state writers using the lock; it does not
+isolate filesystem mutations by a parent, unrelated session, or external process.
 Pending children are bound to their registered mode, scope, criteria, and
 advisory status. Before a child executes, writes, accesses the network, or
 delegates, the native hook checks its registration and each current ancestor
