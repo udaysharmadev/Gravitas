@@ -1,0 +1,31 @@
+{
+  "version": "1.18.23",
+  "api": "v1",
+  "before": {
+    "input": {
+      "tool": "read",
+      "sessionID": "fixture-session",
+      "callID": "fixture-call"
+    },
+    "output": {
+      "args": {
+        "filePath": "a.py"
+      }
+    }
+  },
+  "after": {
+    "input": {
+      "tool": "read",
+      "sessionID": "fixture-session",
+      "callID": "fixture-call",
+      "args": {
+        "filePath": "a.py"
+      }
+    },
+    "output": {
+      "title": "read",
+      "output": "read content",
+      "metadata": {}
+    }
+  }
+}

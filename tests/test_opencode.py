@@ -1,6 +1,7 @@
-"""OpenCode adapter tests: init scaffolding, guard, shim mapping."""
+"""OpenCode V1.18.23 payload fixtures and adapter tests (V2 shim unsupported)."""
 import hashlib
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -12,6 +13,7 @@ from datetime import datetime, timedelta, timezone
 
 ROOT = Path(__file__).parents[1]
 ADAPTER = ROOT / "adapters" / "opencode"
+OPENCODE_V1_FIXTURE = ROOT / "tests" / "fixtures" / "opencode" / "v1.18.23.json"
 
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "plugins" / "gravitas-antigravity" / "scripts"))
@@ -205,6 +207,14 @@ class GuardTests(unittest.TestCase):
                              {"mode": "implement", "allowed_write_scope": ["."]})
         self.assertEqual(verdict["decision"], "deny")  # force_ask -> deny in shim terms
 
+    def test_task_and_skill_are_visible_only_with_warning(self):
+        contract = {"mode": "implement", "allowed_write_scope": ["."]}
+        for tool in ("task", "skill"):
+            with self.subTest(tool=tool):
+                verdict = self.guard(tool, {"description": "delegated work"}, contract)
+                self.assertEqual(verdict["decision"], "allow")
+                self.assertIn("unknown tool", verdict["warning"])
+
     def test_garbage_envelope_fails_closed(self):
         result = subprocess.run(
             [sys.executable, str(ROOT / "gravitas_cli.py"), "guard",
@@ -275,6 +285,8 @@ class GuardTests(unittest.TestCase):
                          "timestamp": "2026-01-02T00:00:00Z"}
             for line in ("{broken", "null", json.dumps({"tool": "edit"}),
                          json.dumps({"session_id": "session-a", "tool": "unknown",
+                                     "timestamp": "2026-01-03T00:00:00Z"}),
+                         json.dumps({"session_id": "", "tool": "edit",
                                      "timestamp": "2026-01-03T00:00:00Z"})):
                 with self.subTest(line=line):
                     path.write_text(line + "\n")
@@ -333,6 +345,10 @@ class GuardTests(unittest.TestCase):
 
 
 class ShimMappingTests(unittest.TestCase):
+    def run_node(self, script, *, env=None):
+        return subprocess.run(["node", "--input-type=module", "-e", script],
+                              text=True, capture_output=True, check=False, env=env)
+
     def test_mutation_without_session_identity_is_denied_before_guard(self):
         if shutil.which("node") is None:
             self.skipTest("node not available")
@@ -392,8 +408,10 @@ class ShimMappingTests(unittest.TestCase):
                 " args:{command:'echo token=secret > a.py'}},{});"
                 " await hooks['tool.execute.after']({tool:'read',sessionID:'session-a',"
                 " args:{filePath:'a.py'}},{error:'read failed'});"
-                " await hooks['tool.execute.after']({tool:'write',sessionID:'session-b',"
-                " args:{filePath:'b.py'}},{});"
+                " await hooks['tool.execute.after']({tool:'write',session_id:'session-b'},"
+                " {args:{filePath:'b.py'}});"
+                " await hooks['tool.execute.after']({tool:'write',args:{filePath:'unknown.py'}},"
+                " {success:true});"
                 "});"
             )
             result = subprocess.run(
@@ -407,9 +425,10 @@ class ShimMappingTests(unittest.TestCase):
                 .read_text(encoding="utf-8").splitlines()
             ]
             self.assertEqual([event["session_id"] for event in events],
-                             ["session-a", "session-b"])
+                             ["session-a", "session-b", ""])
             self.assertIsNone(events[0]["success"])
             self.assertNotIn("secret", events[0]["args"]["command"])
+            self.assertIsNone(events[2]["success"])
 
     def test_after_hook_records_only_successful_session_reads(self):
         if shutil.which("node") is None:
@@ -449,5 +468,107 @@ class ShimMappingTests(unittest.TestCase):
                 [(row["session"], row["file"]) for row in rows],
                 [("session-a", "a.py")],
             )
+
+    def test_v1_11823_fixture_does_not_infer_read_success(self):
+        if shutil.which("node") is None:
+            self.skipTest("node not available")
+        fixture = json.loads(OPENCODE_V1_FIXTURE.read_text(encoding="utf-8"))
+        self.assertEqual(fixture["version"], "1.18.23")
+        self.assertEqual(fixture["api"], "v1")
+        self.assertEqual(fixture["before"]["output"]["args"]["filePath"], "a.py")
+        self.assertEqual(fixture["after"]["input"]["args"]["filePath"], "a.py")
+        shim = ADAPTER / "plugin" / "gravitas.js"
+        with tempfile.TemporaryDirectory() as directory:
+            (Path(directory) / "a.py").write_text("read content")
+            script = (
+                f"import({json.dumps(shim.as_uri())}).then(async m => {{"
+                f" const hooks = await m.GravitasPlugin({{directory:{json.dumps(directory)}}});"
+                f" const fixture = {json.dumps(fixture)};"
+                " await hooks['tool.execute.after'](fixture.after.input, fixture.after.output);"
+                "});"
+            )
+            result = self.run_node(script)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertFalse((Path(directory) / ".gravitas" / "opencode-reads.jsonl").exists())
+
+    def test_payload_matrix_accepts_both_args_locations_and_session_id_casings(self):
+        if shutil.which("node") is None:
+            self.skipTest("node not available")
+        shim = ADAPTER / "plugin" / "gravitas.js"
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            binary = root / "bin"
+            binary.mkdir()
+            guard_log = root / "guard.jsonl"
+            guard = binary / "gravitas"
+            guard.write_text(
+                "#!/bin/sh\n"
+                "printf '%s\\n' \"$3\" >> \"$GRAVITAS_GUARD_LOG\"\n"
+                "printf '%s\\n' '{\"decision\":\"allow\",\"warning\":\"unknown tool; allowed as visible-only\"}'\n",
+                encoding="utf-8",
+            )
+            guard.chmod(0o755)
+            env = dict(os.environ)
+            env["PATH"] = str(binary) + os.pathsep + env.get("PATH", "")
+            env["GRAVITAS_GUARD_LOG"] = str(guard_log)
+            script = (
+                f"import({json.dumps(shim.as_uri())}).then(async m => {{"
+                f" const hooks = await m.GravitasPlugin({{directory:{json.dumps(directory)}}});"
+                " const warnings = []; console.warn = value => warnings.push(value);"
+                " const keys = ['sessionID', 'sessionId', 'session_id'];"
+                " const tools = ['task', 'skill', 'host_custom_tool'];"
+                " for (const tool of tools) for (const location of ['input', 'output'])"
+                " for (const key of keys) {"
+                "   const input = {tool, callID:'call-1'}; const output = {};"
+                "   input[key] = location + '-' + key;"
+                "   if (location === 'input') input.args = {payload: location};"
+                "   else output.args = {payload: location};"
+                "   await hooks['tool.execute.before'](input, output);"
+                " }"
+                " console.log(JSON.stringify(warnings));"
+                "}).catch(error => { console.error(error.stack); process.exitCode = 1; });"
+            )
+            result = self.run_node(script, env=env)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            warnings = json.loads(result.stdout)
+            self.assertEqual(len(warnings), 18)
+            self.assertTrue(all("unknown tool" in warning for warning in warnings))
+            envelopes = [json.loads(line) for line in guard_log.read_text().splitlines()]
+            self.assertEqual(len(envelopes), 18)
+            self.assertEqual(
+                {entry["conversation_id"] for entry in envelopes},
+                {f"{location}-{key}" for location in ("input", "output")
+                 for key in ("sessionID", "sessionId", "session_id")},
+            )
+            self.assertEqual(
+                {entry["args"]["payload"] for entry in envelopes},
+                {"input", "output"},
+            )
+            self.assertEqual({entry["tool"] for entry in envelopes},
+                             {"task", "skill", "host_custom_tool"})
+
+    def test_unknown_payload_shape_and_conflicting_session_aliases_fail_loudly(self):
+        if shutil.which("node") is None:
+            self.skipTest("node not available")
+        shim = ADAPTER / "plugin" / "gravitas.js"
+        script = (
+            f"import({json.dumps(shim.as_uri())}).then(async m => {{"
+            " const hooks = await m.GravitasPlugin({directory:process.cwd()});"
+            " const errors = [];"
+            " for (const input of ["
+            "   {tool:'read', sessionID:'s', callID:'c'},"
+            "   {tool:'read', sessionID:'s', session_id:'other', callID:'c', args:{filePath:'a'}}"
+            " ]) { try { await hooks['tool.execute.before'](input, {}); }"
+            "   catch (error) { errors.push(error.message); } }"
+            " console.log(JSON.stringify(errors));"
+            "}).catch(error => { console.error(error.stack); process.exitCode = 1; });"
+        )
+        result = self.run_node(script)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        errors = json.loads(result.stdout)
+        self.assertEqual(len(errors), 2)
+        self.assertIn("args", errors[0])
+        self.assertIn("session", errors[1])
+
 if __name__ == "__main__":
     unittest.main()

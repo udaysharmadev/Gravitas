@@ -7,10 +7,11 @@
  * tool.execute.before, so force_ask resolves to a hard deny here -- a
  * documented, deliberate difference from Antigravity.
  *
- * OpenCode V1/V2 both invoke `tool.execute.before` as
- * `(input {tool, sessionID, callID}, output {args})`. Tool arguments live
- * in the SECOND parameter; reading them from `input` yields `{}` and would
- * silently bypass enforcement, so this shim requires `(input, output)`.
+ * Supported host contract: the OpenCode V1 plugin API pinned by the
+ * @opencode-ai/plugin 1.18.23 payload fixture. V1 before hooks receive
+ * `(input {tool, sessionID, callID}, output {args})`; after hooks receive
+ * args on input and `{title, output, metadata}` on output. V2 uses a
+ * different setup()/ctx.tool.hook event API and is not supported here.
  *
  * Failure policy (fail-closed): when protection is enabled, an unreachable
  * guard binary, timeout, nonzero exit, unparseable output, or unknown
@@ -33,10 +34,42 @@ import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { appendFileSync, chmodSync, lstatSync, mkdirSync, readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
+import { isDeepStrictEqual } from "node:util";
 
 const MUTATING_TOOLS = new Set(["bash", "edit", "write", "patch"]);
 const READ_EVIDENCE_TOOLS = new Set(["read"]);
 const COMPLETION_TOOLS = new Set(["bash", "edit", "write", "patch"]);
+const SESSION_ID_KEYS = ["sessionID", "sessionId", "session_id"];
+
+function hookSessionID(input, hookName) {
+  const values = SESSION_ID_KEYS
+    .filter((key) => input?.[key] !== undefined && input?.[key] !== null)
+    .map((key) => input[key]);
+  if (values.some((value) => typeof value !== "string")) {
+    throw new Error(`[gravitas] unsupported OpenCode V1 ${hookName} payload: session id must be a string`);
+  }
+  const nonempty = values.filter((value) => value.trim());
+  if (new Set(nonempty).size > 1) {
+    throw new Error(`[gravitas] ambiguous OpenCode V1 ${hookName} payload: conflicting session id fields`);
+  }
+  return nonempty[0] || "";
+}
+
+function hookArgs(input, output, hookName) {
+  const inputArgs = input?.args;
+  const outputArgs = output?.args;
+  const present = [inputArgs, outputArgs].filter((value) => value !== undefined && value !== null);
+  if (present.some((value) => typeof value !== "object" || Array.isArray(value))) {
+    throw new Error(`[gravitas] unsupported OpenCode V1 ${hookName} payload: args must be an object`);
+  }
+  if (present.length === 0) {
+    throw new Error(`[gravitas] unsupported OpenCode V1 ${hookName} payload: args missing from input.args/output.args`);
+  }
+  if (present.length === 2 && !isDeepStrictEqual(inputArgs, outputArgs)) {
+    throw new Error(`[gravitas] ambiguous OpenCode V1 ${hookName} payload: conflicting args fields`);
+  }
+  return hookName === "before" ? outputArgs ?? inputArgs : inputArgs ?? outputArgs;
+}
 
 function hasMutatingArgs(tool, args) {
   if (!MUTATING_TOOLS.has(tool)) return true;
@@ -162,25 +195,24 @@ function completionArgs(tool, args) {
   return typeof filePath === "string" ? { filePath } : {};
 }
 
-function recordCompletion(directory, input, output) {
+function recordCompletion(directory, input, output, sessionID, args) {
   const tool = input?.tool;
   if (!COMPLETION_TOOLS.has(tool)) return;
-  const sessionID = input?.sessionID || input?.sessionId;
-  if (typeof sessionID !== "string" || !sessionID) {
-    console.error(`[gravitas] cannot record ${tool} completion without a session id`);
-    return;
-  }
   if (typeof directory !== "string" || !directory) {
     console.error(`[gravitas] cannot record ${tool} completion without a workspace directory`);
     return;
   }
-  const args = input?.args ?? output?.args ?? {};
   const result = output && typeof output === "object" ? output : {};
+  if (!sessionID) {
+    // The reader treats unattributed rows as unknown writes for every session,
+    // preserving freshness safety when the host changes its session field.
+    console.error(`[gravitas] cannot attribute ${tool} completion to a session; recording unknown mutation`);
+  }
   const event = {
-    session_id: sessionID,
+    session_id: sessionID || "",
     tool,
     args: completionArgs(tool, args),
-    success: result.error || result.success === false ? false : result.success === true ? true : null,
+    success: !sessionID ? null : result.error || result.success === false ? false : result.success === true ? true : null,
     timestamp: new Date().toISOString(),
   };
   const path = join(directory, ".gravitas", "opencode-completions.jsonl");
@@ -206,10 +238,13 @@ export const GravitasPlugin = async ({ directory }) => {
   return {
     "tool.execute.before": async (input, output) => {
       const tool = input?.tool;
-      const sessionID = input?.sessionID || input?.sessionId || "";
-      const args = output?.args ?? {};
+      const sessionID = hookSessionID(input, "before");
+      const args = hookArgs(input, output, "before");
       if (typeof tool !== "string" || !tool) {
         throw new Error("Gravitas denied call: missing tool name in hook input");
+      }
+      if (!sessionID) {
+        console.error(`[gravitas] ${tool} before-hook payload has no session id; read evidence will not be recorded`);
       }
       if (MUTATING_TOOLS.has(tool) && (typeof sessionID !== "string" || !sessionID.trim())) {
         throw new Error(`Gravitas denied ${tool}: mutating tool requires a session id`);
@@ -228,18 +263,36 @@ export const GravitasPlugin = async ({ directory }) => {
           `[gravitas] prior validator evidence is stale for: ${verdict.stale_validator_criteria.join(", ")}`
         );
       }
+      if (typeof verdict?.warning === "string" && verdict.warning) {
+        console.warn(`[gravitas] ${tool}: ${verdict.warning}`);
+      }
       // Read evidence is recorded only in tool.execute.after on success:
       // recording in .before would authorize writes for reads that then fail.
     },
     "tool.execute.after": async (input, output) => {
       const tool = input?.tool;
-      const sessionID = input?.sessionID || input?.sessionId || "";
-      const args = input?.args ?? output?.args ?? {};
+      let sessionID = "";
+      let args = {};
+      try {
+        sessionID = hookSessionID(input, "after");
+      } catch (error) {
+        console.error(error.message);
+      }
+      if (!sessionID) {
+        console.error(`[gravitas] ${tool || "tool"} after-hook payload has no unambiguous session id`);
+      }
+      try {
+        args = hookArgs(input, output, "after");
+      } catch (error) {
+        // For a known mutation, an empty argument map records an ambiguous
+        // write and invalidates freshness instead of implying a clean result.
+        console.error(error.message);
+      }
       if (typeof tool === "string" && READ_EVIDENCE_TOOLS.has(tool)) {
         const target = readTargetFor(tool, toEnvelope(tool, args, directory, sessionID));
         recordOpencodeRead(directory, sessionID, target, readSucceeded(output));
       }
-      recordCompletion(directory, input, output);
+      recordCompletion(directory, input, output, sessionID, args);
     },
   };
 };
