@@ -70,6 +70,8 @@ sibling delegates under the same lock. An overlapping or unknown active scope
 causes a new implementation child to receive a read-only advisory contract
 and a conflict notice in its prompt. Current native spawn requests inherit the
 parent's full scope, so parallel implementation children usually conflict.
+Before a mutating child acts or hands off, its current scope is checked again
+against active siblings, including older registrations with unknown scope.
 This coordination depends on all state writers using the lock; it does not
 isolate filesystem mutations by a parent, unrelated session, or external process.
 Pending children are bound to their registered mode, scope, criteria, and
