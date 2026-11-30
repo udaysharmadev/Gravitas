@@ -21,6 +21,9 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          # Offline benchmark integration tests archive pinned historical commits.
+          fetch-depth: 0
 
       - name: Setup Python
         uses: actions/setup-python@v5
@@ -34,6 +37,20 @@ jobs:
 
       - name: Install package and benchmark validator dependencies
         run: python -m pip install . -r benchmarks/runner/requirements.txt
+
+      - name: Verify benchmark fixture history
+        run: |
+          python - <<'PY'
+          import json
+          import subprocess
+          from pathlib import Path
+
+          fixture = json.loads(Path('benchmarks/repository_tasks/evidence_freshness/task.json').read_text())
+          context = json.loads(Path('benchmarks/context_eval/cases.json').read_text())
+          for revision in (fixture['base_commit'], '3b65560a8fbd079111e30bc699d56229306420fe', context['commit']):
+              subprocess.run(['git', 'cat-file', '-e', revision + '^{commit}'], check=True)
+              print('Fixture commit available:', revision)
+          PY
 
       - name: Run unit and runtime tests
         run: python -m unittest discover -s tests -v

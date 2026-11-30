@@ -54,7 +54,9 @@ On 2026-11-29, the baseline failed acceptance while all 23 historical
 regression tests passed. The historical fix and a different valid change each
 passed both checks. The automated integration test repeats these checks when
 the local Git history contains the pinned base and historical fix; shallow
-checkouts skip that integration test.
+checkouts skip that integration test. The GRAVITAS Verify CI workflow fetches
+full history and checks these commits before running the suite, so a missing
+fixture revision fails the job instead of silently skipping the integration.
 
 The evaluator file and task are public in this repository. They are excluded
 from the archived candidate workspace and run after candidate preparation,
