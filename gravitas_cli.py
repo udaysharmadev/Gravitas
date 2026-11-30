@@ -4,11 +4,13 @@ from __future__ import annotations
 import argparse
 import json
 import hashlib
+import os
 import shlex
 import shutil
 import subprocess
 import sys
 import sysconfig
+import tempfile
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -72,31 +74,186 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     (sys.prefix/share), or a configured user project (cwd with .gravitas/).
     Each scope is reported separately so failures point at the right layer.
     """
+    project = Path(getattr(args, "root", ".")).resolve()
     native = ROOT / "plugins" / "gravitas-antigravity"
+    adapter = ROOT / "adapters" / "opencode"
     checks = {
         "mode": runtime_mode(),
         "runtime_root": str(ROOT),
+        "python_version": sys.version.split()[0],
         "skill": (ROOT / "skills/gravitas/SKILL.md").is_file(),
         "highstakes_skill": (ROOT / "skills/gravitas-highstakes/SKILL.md").is_file(),
         "plugin_manifest": (native / "plugin.json").is_file(),
         "hooks": (native / "hooks.json").is_file(),
+        "plugin_rules": (native / "rules").is_dir(),
         "validator_runner": (SCRIPTS / "validator_runner.py").is_file(),
         "pre_tool_hook": (SCRIPTS / "pre_tool.py").is_file(),
         "post_tool_hook": (SCRIPTS / "post_tool.py").is_file(),
         "post_invocation_hook": (SCRIPTS / "post_invocation.py").is_file(),
         "stop_gate_hook": (SCRIPTS / "stop_gate.py").is_file(),
         "evidence_chain": (SCRIPTS / "evidence_chain.py").is_file(),
-        "project_session_store": (Path.cwd() / ".gravitas" / "sessions").is_dir(),
-        "adapters": (ROOT / "adapters" / "opencode" / "contract-template.json").is_file(),
-        "adapter_permissions": (ROOT / "adapters" / "opencode" / "permissions" / "balanced.json").is_file(),
-        "project_opencode_contract": (Path.cwd() / ".gravitas" / "opencode-contract.json").is_file(),
-        "project_opencode_skill": (Path.cwd() / ".agents" / "skills" / "gravitas" / "SKILL.md").is_file(),
+        "contract_schema": (ROOT / "schemas" / "contract.json").is_file(),
+        "evidence_schema": (ROOT / "schemas" / "evidence.schema.json").is_file(),
+        "project_session_store": (project / ".gravitas" / "sessions").is_dir(),
+        "adapters": (adapter / "contract-template.json").is_file(),
+        "adapter_permissions": (adapter / "permissions" / "balanced.json").is_file(),
+        "project_opencode_contract": (project / ".gravitas" / "opencode-contract.json").is_file(),
+        "project_opencode_skill": (project / ".agents" / "skills" / "gravitas" / "SKILL.md").is_file(),
+        "project_opencode_plugin": (project / ".opencode" / "plugins" / "gravitas.js").is_file(),
+        "project_opencode_config": (project / "opencode.json").is_file() or (project / "opencode.jsonc").is_file(),
+        "native_bundle_ready": all((ROOT / "dist/gravitas-antigravity" / relative).is_file()
+                                   for relative in ("plugin.json", "hooks.json", "SHA256SUMS",
+                                                    "skills/gravitas/SKILL.md",
+                                                    "skills/gravitas-highstakes/SKILL.md",
+                                                    "scripts/pre_tool.py", "scripts/post_tool.py")),
     }
-    print(json.dumps(checks, indent=2))
-    required = ["skill", "highstakes_skill", "plugin_manifest", "hooks", "validator_runner",
-                "pre_tool_hook", "post_tool_hook", "post_invocation_hook",
-                "stop_gate_hook", "evidence_chain"]
-    return 0 if all(checks[key] for key in required) else 1
+    checks["project_opencode_permission_profile"] = _opencode_permission_profile(project)
+    antigravity_cli = _probe_cli_version("agy")
+    opencode_cli = _probe_cli_version("opencode")
+    plugin_inventory = _antigravity_plugin_inventory(antigravity_cli["available"])
+    native_plugins = [item for item in plugin_inventory.get("plugins", [])
+                      if item.get("name") in ("gravitas-native", "gravitas")]
+    native_installed = bool(native_plugins) if plugin_inventory["status"] == "available" else None
+    native_enabled = (any(item.get("enabled") is True for item in native_plugins)
+                      if native_installed is not None else None)
+    native_hooks = any(item.get("hook_count", 0) > 0 for item in native_plugins)
+    opencode_ready = all((checks["project_opencode_plugin"], checks["project_opencode_contract"]))
+    cli_on_path = shutil.which("gravitas") is not None
+    required = ["skill", "highstakes_skill", "plugin_manifest", "hooks", "plugin_rules",
+                "validator_runner", "pre_tool_hook", "post_tool_hook", "post_invocation_hook",
+                "stop_gate_hook", "evidence_chain", "contract_schema", "evidence_schema"]
+    runtime_ready = all(checks[key] for key in required)
+    actions = []
+    if not antigravity_cli["available"]:
+        actions.append({"code": "antigravity_cli_missing", "action": "Install the Antigravity CLI and ensure `agy` is on PATH to use native hooks."})
+    elif antigravity_cli["probe"] != "ok":
+        actions.append({"code": "antigravity_version_unavailable", "action": "`agy` is on PATH but its version probe failed; run `agy --version` in the host environment."})
+    elif plugin_inventory["status"] == "unavailable":
+        actions.append({"code": "antigravity_plugin_state_unknown", "action": "Run `agy plugin list --json` to inspect installed plugin state."})
+    elif native_installed and not native_enabled:
+        plugin_name = native_plugins[0]["name"]
+        actions.append({"code": "antigravity_plugin_disabled", "action": f"Enable native enforcement with `agy plugin enable {plugin_name}`."})
+    elif not native_installed and checks["native_bundle_ready"]:
+        actions.append({"code": "antigravity_plugin_not_installed", "action": "Install the built bundle with `agy plugin install <path-to>/dist/gravitas-antigravity`."})
+    if not opencode_cli["available"]:
+        actions.append({"code": "opencode_cli_missing", "action": "OpenCode integration is unavailable until `opencode` is installed and on PATH."})
+    elif opencode_cli["probe"] != "ok":
+        actions.append({"code": "opencode_version_unavailable", "action": "OpenCode is on PATH but its version probe failed; run `opencode --version` in the host environment."})
+    elif not opencode_ready:
+        actions.append({"code": "opencode_project_not_initialized", "action": "Run `gravitas init --root <project> --host opencode --profile balanced` to scaffold this project."})
+    elif not cli_on_path:
+        actions.append({"code": "gravitas_cli_not_on_path", "action": "Install Gravitas in the OpenCode environment and ensure `gravitas` is on PATH for the guard shim."})
+    if not runtime_ready:
+        actions.append({"code": "runtime_assets_missing", "action": "Reinstall Gravitas or run `gravitas doctor` from a complete checkout."})
+    limitations = [
+        "OpenCode has no automatic Stop completion hook; use `gravitas proof --verify` or the documented manual completion flow.",
+        "Portable skills provide instructions only; enforcement depends on the detected host integration being installed and enabled.",
+    ]
+    capabilities = {
+        "portable_skill_source": checks["skill"],
+        "project_skill_installed": checks["project_opencode_skill"],
+        "antigravity_native_plugin_installed": native_installed,
+        "antigravity_native_plugin_enabled": native_enabled,
+        "antigravity_native_hooks": bool(native_enabled and native_hooks) if native_enabled is not None else None,
+        "opencode_project_guard_installed": bool(opencode_ready),
+        "opencode_guard_cli_available": bool(opencode_ready and cli_on_path),
+        "automatic_completion_gate": bool(native_enabled and native_hooks) if native_enabled is not None else None,
+    }
+    result = {
+        **checks,
+        "status": "blocked" if not runtime_ready else "ready_with_limitations" if actions else "ready",
+        "project_root": str(project),
+        "runtime": {"mode": checks["mode"], "root": checks["runtime_root"],
+                    "python_version": checks["python_version"]},
+        "hosts": {
+            "antigravity": {"cli": antigravity_cli, "plugin_inventory": plugin_inventory,
+                            "gravitas_plugins": native_plugins},
+            "opencode": {"cli": opencode_cli,
+                         "project_components": {
+                             "permission_config": checks["project_opencode_permission_profile"],
+                             "guard_plugin": checks["project_opencode_plugin"],
+                             "workspace_contract": checks["project_opencode_contract"],
+                             "core_skill": checks["project_opencode_skill"],
+                         }},
+        },
+        "components": checks,
+        "enabled_capabilities": capabilities,
+        "limitations": limitations,
+        "actions": actions,
+    }
+    print(json.dumps(result, indent=2))
+    return 0 if runtime_ready else 1
+
+
+def _probe_cli_version(command: str) -> dict:
+    """Run a bounded, isolated version probe without touching user config."""
+    executable = shutil.which(command)
+    if not executable:
+        return {"available": False, "version": None, "probe": "not_found"}
+    try:
+        with tempfile.TemporaryDirectory(prefix="gravitas-doctor-") as temporary:
+            env = os.environ.copy()
+            root = Path(temporary)
+            env["HOME"] = str(root)
+            env["USERPROFILE"] = str(root)
+            env["APPDATA"] = str(root / "AppData" / "Roaming")
+            env["LOCALAPPDATA"] = str(root / "AppData" / "Local")
+            for variable in ("XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME"):
+                env[variable] = str(root / variable.lower())
+            result = subprocess.run([executable, "--version"], capture_output=True, text=True,
+                                    check=False, timeout=5, env=env)
+    except subprocess.TimeoutExpired:
+        return {"available": True, "version": None, "probe": "timeout"}
+    except (OSError, UnicodeDecodeError):
+        return {"available": True, "version": None, "probe": "failed"}
+    output = (result.stdout or result.stderr).strip()
+    first_line = output.splitlines()[0][:160] if output else None
+    return {"available": True, "version": first_line if result.returncode == 0 else None,
+            "probe": "ok" if result.returncode == 0 and first_line else "failed"}
+
+
+def _antigravity_plugin_inventory(cli_available: bool) -> dict:
+    if not cli_available:
+        return {"status": "unavailable", "plugins": []}
+    executable = shutil.which("agy")
+    if not executable:
+        return {"status": "unavailable", "plugins": []}
+    try:
+        result = subprocess.run([executable, "plugin", "list", "--json"], capture_output=True,
+                                text=True, check=False, timeout=5)
+        plugins = json.loads(result.stdout) if result.returncode == 0 else None
+    except (OSError, UnicodeDecodeError, subprocess.TimeoutExpired, json.JSONDecodeError):
+        plugins = None
+    if not isinstance(plugins, list):
+        return {"status": "unavailable", "plugins": []}
+    safe = []
+    for item in plugins:
+        if not isinstance(item, dict) or not isinstance(item.get("name"), str):
+            continue
+        safe.append({
+            "name": item["name"][:100],
+            "enabled": item.get("enabled") if type(item.get("enabled")) is bool else None,
+            "source": item.get("source") if isinstance(item.get("source"), str) else None,
+            "skills": [name[:100] for name in item.get("skills", []) if isinstance(name, str)]
+            if isinstance(item.get("skills"), list) else [],
+            "agent_count": len(item.get("agents", [])) if isinstance(item.get("agents"), list) else 0,
+            "hook_count": len(item.get("hooks", [])) if isinstance(item.get("hooks"), list) else 0,
+        })
+    return {"status": "available", "plugins": safe}
+
+
+def _opencode_permission_profile(project: Path) -> bool | None:
+    """Report known JSON permission configuration without rewriting JSONC."""
+    path = project / "opencode.json"
+    if path.is_file():
+        try:
+            value = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+            return None
+        return isinstance(value, dict) and isinstance(value.get("permission", value.get("permissions")), (dict, list))
+    if (project / "opencode.jsonc").is_file():
+        return None
+    return False
 
 
 def cmd_bench(args: argparse.Namespace) -> int:
@@ -794,7 +951,9 @@ def cmd_update(args: argparse.Namespace) -> int:
 def main() -> int:
     parser = argparse.ArgumentParser(prog="gravitas")
     sub = parser.add_subparsers(dest="subcommand", required=True)
-    sub.add_parser("doctor").set_defaults(func=cmd_doctor)
+    doctor = sub.add_parser("doctor", help="Check runtime assets, host versions, installed components, and capabilities")
+    doctor.add_argument("--root", default=".", help="Project root to inspect (default: current directory)")
+    doctor.set_defaults(func=cmd_doctor)
     sub.add_parser("status").set_defaults(func=cmd_status)
     verify = sub.add_parser("verify"); verify.add_argument("--session-dir", required=True); verify.add_argument("--backfill-anchors", action="store_true", help="anchor the current head of a pre-existing ledger, then verify"); verify.set_defaults(func=cmd_verify)
     gc = sub.add_parser("gc"); gc.add_argument("--older-than-days", type=int, default=30); gc.add_argument("--apply", action="store_true", help="delete instead of reporting"); gc.set_defaults(func=cmd_gc)
