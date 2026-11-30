@@ -13,8 +13,9 @@ import sys
 from pathlib import Path
 from datetime import datetime, timezone
 from impact_graph import build_impact_graph
+from child_session import claim_pending_child, save_state, state_lock
 from evidence_chain import resolution_matches, verified_resolution_records
-from session_context import session_dir_for_payload
+from session_context import enter_workspace, session_dir_for_payload
 from gravitas_evidence import criterion_states
 
 
@@ -116,14 +117,18 @@ def main():
     except json.JSONDecodeError:
         payload = {}
 
-    session_dir = session_dir_for_payload(payload, create=True)
-    state = load_state(session_dir)
-    state = update_state_from_evidence(state, session_dir)
-    state["last_updated"] = datetime.now(timezone.utc).isoformat()
+    try:
+        enter_workspace(payload)
+    except (OSError, ValueError):
+        print(json.dumps({"injectSteps": [], "terminationBehavior": ""}))
+        return
 
-    state_path = session_dir / "state.json"
-    with open(state_path, "w") as f:
-        json.dump(state, f, indent=2)
+    session_dir = claim_pending_child(payload) or session_dir_for_payload(payload, create=True)
+    with state_lock(session_dir):
+        state = load_state(session_dir)
+        state = update_state_from_evidence(state, session_dir)
+        state["last_updated"] = datetime.now(timezone.utc).isoformat()
+        save_state(session_dir, state)
     print(json.dumps({"injectSteps": [], "terminationBehavior": ""}))
 
 

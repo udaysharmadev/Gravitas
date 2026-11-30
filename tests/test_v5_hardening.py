@@ -3,11 +3,15 @@ import argparse
 import io
 import json
 import os
+import signal
 import shutil
 import subprocess
 import sys
 import tempfile
+import threading
+import time
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import redirect_stdout
 from pathlib import Path
 from unittest.mock import patch
@@ -290,9 +294,158 @@ class EvidenceV5Tests(unittest.TestCase):
         self.assertTrue(out.get("timed_out"))
         self.assertEqual(out.get("verdict"), "FAIL")
 
+    @unittest.skipUnless(os.name == "posix", "POSIX process-group behavior")
+    def test_timed_out_validator_stops_descendant_before_it_writes(self):
+        from validator_runner import run_bounded
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            marker = root / "late-write"
+            child = "import pathlib,time; time.sleep(1.5); pathlib.Path('late-write').write_text('late')"
+            parent = (
+                "import subprocess,sys,time; "
+                f"subprocess.Popen([sys.executable, '-c', {child!r}]); "
+                "time.sleep(10)"
+            )
+            rc, _, _, timed_out, _, _ = run_bounded([sys.executable, "-c", parent], root, 1)
+            self.assertEqual(rc, 124)
+            self.assertTrue(timed_out)
+            time.sleep(1)
+            self.assertFalse(marker.exists(), "validator descendant wrote after timeout")
+
+    @unittest.skipUnless(os.name == "posix", "POSIX process-group behavior")
+    def test_validator_leaving_background_process_is_not_success(self):
+        from validator_runner import run_bounded
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            child = "import pathlib,time; time.sleep(1); pathlib.Path('late-write').write_text('late')"
+            parent = f"import subprocess,sys; subprocess.Popen([sys.executable, '-c', {child!r}])"
+            rc, _, _, timed_out, _, leftovers = run_bounded([sys.executable, "-c", parent], root, 5)
+            self.assertEqual(rc, 0)
+            self.assertFalse(timed_out)
+            self.assertTrue(leftovers)
+            time.sleep(1.2)
+            self.assertFalse((root / "late-write").exists())
+
+    @unittest.skipUnless(os.name == "posix", "POSIX process-group behavior")
+    def test_leftover_process_records_failure_and_actual_exit_code(self):
+        child = "import time; time.sleep(30)"
+        parent = f"import subprocess,sys; subprocess.Popen([sys.executable, '-c', {child!r}])"
+        command = [sys.executable, "-c", parent]
+        session = self.init({"mode": "implement", "objective": "x",
+                             "validators": [{"id": "u", "command": command}]})
+        run = test_runtime.run_script("validator_runner.py", None, "--session-dir", str(session),
+                                      "--validator-id", "u", "--", *command, cwd=self.cwd)
+        self.assertEqual(run.returncode, 1, run.stderr)
+        event = json.loads((session / "evidence.jsonl").read_text().splitlines()[-1])
+        self.assertEqual(event["verdict"], "FAIL")
+        self.assertEqual(event["exit_code"], 0)
+        self.assertTrue(event["leftover_processes"])
+        from jsonschema import Draft7Validator
+        schema = json.loads((ROOT / "schemas/evidence.schema.json").read_text())
+        Draft7Validator(schema).validate(event)
+
+    @unittest.skipUnless(os.name == "posix", "POSIX process-group behavior")
+    def test_keyboard_interrupt_stops_validator_descendant(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            child = ("import pathlib,time; pathlib.Path('ready').write_text('ready'); "
+                     "time.sleep(2); pathlib.Path('late-write').write_text('late')")
+            parent = f"import subprocess,sys,time; subprocess.Popen([sys.executable, '-c', {child!r}]); time.sleep(30)"
+            wrapper = (f"import sys; sys.path.insert(0, {str(SCRIPTS)!r}); "
+                       "from pathlib import Path; from validator_runner import run_bounded; "
+                       f"run_bounded([sys.executable, '-c', {parent!r}], Path.cwd(), 30)")
+            process = subprocess.Popen([sys.executable, "-c", wrapper], cwd=root,
+                                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            try:
+                deadline = time.monotonic() + 5
+                while not (root / "ready").exists() and time.monotonic() < deadline:
+                    time.sleep(0.02)
+                self.assertTrue((root / "ready").exists(), "descendant did not start")
+                process.send_signal(signal.SIGINT)
+                self.assertNotEqual(process.wait(timeout=5), 0)
+                time.sleep(2.1)
+                self.assertFalse((root / "late-write").exists())
+            finally:
+                if process.poll() is None:
+                    process.kill()
+                    process.wait()
+
 
 class EvidenceAnchorFailureTests(unittest.TestCase):
     """Blockers A/B/C: anchor-store failures stay fail-closed without crashing."""
+
+    @unittest.skipIf(os.name == "nt", "POSIX ledger locking regression")
+    def test_concurrent_appends_anchor_in_ledger_order(self):
+        import evidence_chain
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            session = root / "session"
+            anchor = root / "anchors" / "anchor.jsonl"
+            first_in_anchor = threading.Event()
+            release_first = threading.Event()
+            second_in_anchor = threading.Event()
+            original = evidence_chain._append_anchor
+            calls = []
+
+            def delayed_anchor(session_dir, head):
+                calls.append(head)
+                if len(calls) == 1:
+                    first_in_anchor.set()
+                    if not release_first.wait(5):
+                        raise RuntimeError("first anchor was not released")
+                else:
+                    second_in_anchor.set()
+                return original(session_dir, head)
+
+            with patch.object(evidence_chain, "anchor_path", return_value=anchor), \
+                    patch.object(evidence_chain, "_append_anchor", side_effect=delayed_anchor), \
+                    ThreadPoolExecutor(max_workers=2) as pool:
+                first = pool.submit(append_evidence, session, {"source": "read", "file": "a"})
+                try:
+                    self.assertTrue(first_in_anchor.wait(5))
+                    second = pool.submit(append_evidence, session, {"source": "read", "file": "b"})
+                    self.assertFalse(second_in_anchor.wait(0.3), "second append passed the first anchor")
+                finally:
+                    release_first.set()
+                first.result(timeout=5)
+                second.result(timeout=5)
+                self.assertEqual(verify_with_anchor(session), (True, "chain valid; ledger head anchored"))
+
+    @unittest.skipIf(os.name == "nt", "POSIX ledger locking regression")
+    def test_failed_anchor_repairs_hash_before_next_append(self):
+        import evidence_chain
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            session = root / "session"
+            anchor = root / "anchors" / "anchor.jsonl"
+            first_in_anchor = threading.Event()
+            release_first = threading.Event()
+            original = evidence_chain._append_anchor
+            calls = []
+
+            def fail_first(session_dir, head):
+                calls.append(head)
+                if len(calls) == 1:
+                    first_in_anchor.set()
+                    if not release_first.wait(5):
+                        raise RuntimeError("first anchor was not released")
+                    raise OSError("simulated anchor failure")
+                return original(session_dir, head)
+
+            with patch.object(evidence_chain, "anchor_path", return_value=anchor), \
+                    patch.object(evidence_chain, "_append_anchor", side_effect=fail_first), \
+                    ThreadPoolExecutor(max_workers=2) as pool:
+                first = pool.submit(append_evidence, session, {"source": "read", "file": "a"})
+                try:
+                    self.assertTrue(first_in_anchor.wait(5))
+                    second = pool.submit(append_evidence, session, {"source": "read", "file": "b"})
+                finally:
+                    release_first.set()
+                pending = first.result(timeout=5)
+                later = second.result(timeout=5)
+                self.assertTrue(pending["anchor_pending"])
+                self.assertEqual(later["previous_event_hash"], pending["event_hash"])
+                self.assertEqual(verify_with_anchor(session), (True, "chain valid; ledger head anchored"))
 
     def test_broken_anchor_store_marks_pending_and_blocks_gate(self):
         # Blocker B(1): the anchor directory path is blocked by a file, so

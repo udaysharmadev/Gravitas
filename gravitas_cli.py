@@ -157,6 +157,9 @@ def cmd_gc(args: argparse.Namespace) -> int:
 
 
 def cmd_validator(args: argparse.Namespace) -> int:
+    if args.native:
+        print("The --native validator form must be intercepted by the Antigravity PreToolUse hook.", file=sys.stderr)
+        return 2
     command = [sys.executable, str(SCRIPTS / "validator_runner.py"), "--session-dir", args.session_dir, "--validator-id", args.validator_id]
     for criterion in args.criterion_id:
         command.extend(["--criterion-id", criterion])
@@ -753,7 +756,7 @@ def main() -> int:
     sub.add_parser("status").set_defaults(func=cmd_status)
     verify = sub.add_parser("verify"); verify.add_argument("--session-dir", required=True); verify.add_argument("--backfill-anchors", action="store_true", help="anchor the current head of a pre-existing ledger, then verify"); verify.set_defaults(func=cmd_verify)
     gc = sub.add_parser("gc"); gc.add_argument("--older-than-days", type=int, default=30); gc.add_argument("--apply", action="store_true", help="delete instead of reporting"); gc.set_defaults(func=cmd_gc)
-    validator = sub.add_parser("validator"); validator.add_argument("--session-dir", required=True); validator.add_argument("--validator-id", required=True); validator.add_argument("--criterion-id", action="append", default=[]); validator.add_argument("command", nargs=argparse.REMAINDER); validator.set_defaults(func=cmd_validator)
+    validator = sub.add_parser("validator"); validator.add_argument("--native", action="store_true", help=argparse.SUPPRESS); validator.add_argument("--session-dir", required=True); validator.add_argument("--validator-id", required=True); validator.add_argument("--criterion-id", action="append", default=[]); validator.add_argument("command", nargs=argparse.REMAINDER); validator.set_defaults(func=cmd_validator)
     decide = sub.add_parser("decide", help="Emit a planning-policy record (planning, context/verification depth, delegation, reason codes) from --signals JSON")
     decide.add_argument("--signals", default="", help="JSON object of policy signals, e.g. '{\"dependent_files\": true, \"files\": 3}'")
     decide.set_defaults(func=cmd_decide)

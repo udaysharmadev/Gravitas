@@ -18,6 +18,7 @@ if str(SCRIPTS) not in sys.path:
 
 import test_benchmark_runner as bench
 import test_runtime
+from evidence_chain import sha256
 from gravitas_evidence import criterion_states
 import stop_gate
 
@@ -39,13 +40,19 @@ def runtime_contract():
     }
 
 
-def owned(validator_id, verdict, second, criteria=None, command=None):
+def owned(validator_id, verdict, second, criteria=None, command=None, contract=None):
     return {
         "source": "validator", "validator_id": validator_id,
         "criterion_ids": ["AC1"] if criteria is None else criteria,
         "command": command or (UNIT if validator_id == "unit" else LINT),
         "verdict": verdict, "exit_code": 0 if verdict == "PASS" else 1,
         "event_hash": f"event-{second}",
+        "contract_sha256": sha256(runtime_contract() if contract is None else contract),
+        "contract_changed": False,
+        "timed_out": False, "leftover_processes": False,
+        "validation_start_head": None,
+        "git_snapshot_status": "not_git", "working_tree_sha256": None,
+        "source_snapshot_changed": None, "source_snapshot_incomplete": False,
         "timestamp": f"2026-11-03T10:00:{second:02d}+00:00",
     }
 
@@ -67,7 +74,7 @@ class LatestValidatorTests(unittest.TestCase):
     def test_validator_side_assignments_require_all_assigned_checks(self):
         contract = runtime_contract()
         contract["acceptance_criteria"][0].pop("validators")
-        states = criterion_states(contract, [owned("unit", "PASS", 1)])
+        states = criterion_states(contract, [owned("unit", "PASS", 1, contract=contract)])
         self.assertEqual(states["AC1"]["status"], "PENDING")
 
     def test_unlinked_failure_invalidates_earlier_bound_pass(self):
@@ -86,8 +93,8 @@ class LatestValidatorTests(unittest.TestCase):
                                     {"id": "AC2", "statement": "second", "validators": ["unit"]}],
             "validators": [{"id": "unit", "command": UNIT, "criterion_ids": ["AC1", "AC2"]}],
         }
-        states = criterion_states(contract, [owned("unit", "PASS", 1),
-                                             owned("unit", "PASS", 2, criteria=["AC2"])])
+        states = criterion_states(contract, [owned("unit", "PASS", 1, contract=contract),
+                                             owned("unit", "PASS", 2, criteria=["AC2"], contract=contract)])
         self.assertEqual([info["status"] for info in states.values()], ["PASS", "PASS"])
 
     def test_failed_validator_must_recover_each_criterion_binding(self):
@@ -96,9 +103,9 @@ class LatestValidatorTests(unittest.TestCase):
                                     {"id": "AC2", "statement": "second", "validators": ["unit"]}],
             "validators": [{"id": "unit", "command": UNIT, "criterion_ids": ["AC1", "AC2"]}],
         }
-        evidence = [owned("unit", "PASS", 1, criteria=["AC1", "AC2"]),
-                    owned("unit", "FAIL", 2, criteria=[]),
-                    owned("unit", "PASS", 3, criteria=["AC2"])]
+        evidence = [owned("unit", "PASS", 1, criteria=["AC1", "AC2"], contract=contract),
+                    owned("unit", "FAIL", 2, criteria=[], contract=contract),
+                    owned("unit", "PASS", 3, criteria=["AC2"], contract=contract)]
         states = criterion_states(contract, evidence)
         self.assertEqual(states["AC1"]["status"], "PENDING")
         self.assertEqual(states["AC2"]["status"], "PASS")
@@ -121,13 +128,14 @@ class LatestValidatorTests(unittest.TestCase):
 
     def test_legacy_unassigned_criteria_still_accept_owned_evidence(self):
         contract = {"acceptance_criteria": [{"id": "AC1", "statement": "legacy"}]}
-        self.assertEqual(criterion_states(contract, [owned("unit", "PASS", 1)])["AC1"]["status"], "PASS")
+        self.assertEqual(criterion_states(contract, [owned("unit", "PASS", 1, contract=contract)])["AC1"]["status"], "PASS")
 
     def test_legacy_command_requirement_checks_latest_execution(self):
         contract = {"acceptance_criteria": [{"id": "AC1", "statement": "first"}],
                     "required_validators": [shlex.join(LINT)]}
-        evidence = [owned("unit", "PASS", 1), owned("lint", "PASS", 2, criteria=[]),
-                    owned("lint", "FAIL", 3, criteria=[])]
+        evidence = [owned("unit", "PASS", 1, contract=contract),
+                    owned("lint", "PASS", 2, criteria=[], contract=contract),
+                    owned("lint", "FAIL", 3, criteria=[], contract=contract)]
         output = io.StringIO()
         with patch.object(stop_gate, "session_dir_for_payload", return_value=Path("session")), \
              patch.object(stop_gate, "load_contract", return_value=contract), \

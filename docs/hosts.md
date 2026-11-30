@@ -9,6 +9,35 @@
 - Full lifecycle: action lock, scope guard, read-before-write, duplicate
   prevention, evidence ledger, completion gate.
 - Hook payload versions are fixture-pinned (`tests/fixtures/antigravity/`).
+- Plugin hooks select the first `workspacePaths` entry for session state;
+  the list must contain existing absolute directories. Multi-root sessions
+  therefore depend on a stable root order. Missing workspace metadata at
+  plugin-root launch fails closed for the pre-tool and stop hooks. These
+  paths are covered by local subprocess fixtures, not a live host trajectory.
+- A named native conversation with no initialized session receives a Stop
+  continuation instructing it to initialize a contract; legacy payloads
+  without a conversation ID retain their existing no-session behavior.
+- For an enclosing validator run in a native conversation, use the explicit
+  hook-intercepted form:
+
+  ```bash
+  gravitas validator --native --session-dir <current-session> \
+    --validator-id unit --criterion-id AC1 -- pytest -q
+  ```
+
+  PreToolUse checks that the session and exact argv match the contract, then
+  replaces the shell command with the owned runner and a single-use call
+  token. The runner requires a captured Git snapshot; the host call is kept
+  in the foreground so PostToolUse can be ordered after the owned result.
+  This form requires the Antigravity hook and is rejected by direct CLI use.
+- Local tests cover the validator intent → owned run → matching PostToolUse
+  order and reject a post event that arrives before the validator result. No
+  live host trajectory has verified whether all supported Antigravity
+  versions preserve overwritten arguments in PostToolUse.
+- Pre-tool and stop hooks convert unexpected Python exceptions into a deny or
+  continue response. Antigravity documents that nonzero hook exits are
+  ignored, so interpreter startup failures, termination, timeouts, or hooks
+  that never run cannot be made fail-closed by this handler.
 
 ## OpenCode (first-class)
 

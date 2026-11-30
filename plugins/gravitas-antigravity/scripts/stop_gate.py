@@ -16,9 +16,9 @@ import shlex
 import sys
 from pathlib import Path
 from datetime import datetime, timezone
-from session_context import session_dir_for_payload
-from child_session import incomplete_children
-from evidence_chain import verify_with_anchor
+from session_context import conversation_key, enter_workspace, session_dir_for_payload
+from child_session import claim_pending_child, complete_child_handoff, incomplete_children, validate_child_authority
+from evidence_chain import append_evidence, verify_with_anchor
 from evidence_chain import resolution_matches, resolution_records
 from gravitas_evidence import (
     criterion_states,
@@ -26,6 +26,9 @@ from gravitas_evidence import (
     evidence_deficit,
     is_fresh,
     latest_validator_results,
+    matches_contract,
+    native_mutation_events_unreconciled,
+    native_mutations_settled,
     opencode_completion_writes,
     owned_validator_pass,
 )
@@ -150,7 +153,7 @@ def criterion_label(criterion: object, index: int) -> str:
     return criterion.get("statement", criterion.get("id", "")) if isinstance(criterion, dict) else str(criterion)
 
 
-def resolution_deficits(failures: list, evidence: list, contract: dict) -> list[str]:
+def resolution_deficits(failures: list, evidence: list, contract: dict, snapshot_cache: dict | None = None) -> list[str]:
     """Require each resolved failure's declared re-read and validation evidence."""
     from gravitas_evidence import parse_time
     import os
@@ -247,7 +250,9 @@ def resolution_deficits(failures: list, evidence: list, contract: dict) -> list[
                 candidates = [
                     entry for entry in candidates
                     if parse_time(entry.get("timestamp")) > resolved_at
-                    and is_fresh(entry, evidence)
+                    and is_fresh(entry, evidence, snapshot_cache)
+                    and owned_validator_pass(entry)
+                    and matches_contract(entry, contract)
                     and (
                         not validators
                         or (
@@ -271,6 +276,24 @@ def resolution_deficits(failures: list, evidence: list, contract: dict) -> list[
     return deficits
 
 
+def handoff_child(session_dir: Path, contract: dict) -> tuple[str, str] | None:
+    """Complete a child's handoff to its parent, if this is a child session."""
+    parent_session = contract.get("parent_session")
+    if not isinstance(parent_session, str) or not parent_session:
+        return None
+    parent_dir = session_dir.parent / parent_session
+    if not parent_dir.is_dir():
+        return (
+            "unverified",
+            f"parent session {parent_session!r} not found; child work cannot be credited",
+        )
+    try:
+        complete_child_handoff(parent_dir, session_dir)
+    except ValueError as error:
+        return ("continue", f"child handoff not ready: {error}")
+    return None
+
+
 def main():
     try:
         payload = json.load(sys.stdin)
@@ -281,11 +304,50 @@ def main():
                           "reason": "Completion gate: hook payload unparseable; cannot verify completion"}))
         return
 
-    session_dir = session_dir_for_payload(payload)
+    try:
+        enter_workspace(payload)
+    except (OSError, ValueError):
+        print(json.dumps({"decision": "continue",
+                          "reason": "Completion gate: hook workspace unavailable; cannot verify completion"}))
+        return
 
-    # If no session, allow stop (no contract to enforce)
+    session_dir = claim_pending_child(payload) or session_dir_for_payload(payload)
+
+    # Legacy hooks can run before Gravitas is initialized. A named native
+    # conversation, however, must not silently fall back to verified stop.
     if not session_dir:
-        print(json.dumps({"decision": "allow"}))
+        if conversation_key(payload):
+            print(json.dumps({"decision": "continue", "reason":
+                              "Completion gate: native session is not initialized; initialize its contract before stopping"}))
+        else:
+            print(json.dumps({"decision": "allow"}))
+        return
+
+    # Circuit breaker: after 3+ cycles terminate safely as EXPLICITLY
+    # UNVERIFIED (allows the host to stop without ever reporting false PASS).
+    # This check deliberately precedes contract validation: a child session
+    # that never received a contract must not loop forever on the
+    # "contract missing" branch.
+    cycle_count = count_stop_gate_cycles(session_dir)
+    if cycle_count >= 3:
+        contract_cb = load_contract(session_dir)
+        evidence_cb = load_evidence(session_dir)
+        if contract_cb is None:
+            deficit_cb = []
+            detail = "contract missing or invalid"
+        else:
+            states_cb = criterion_states(contract_cb, evidence_cb)
+            deficit_cb = evidence_deficit(contract_cb, states_cb)
+            detail = "; ".join(f"{d['criterion']} ({d['status']})" for d in deficit_cb[:5])
+        reason = ("Completion gate circuit breaker: 3+ verification cycles. "
+                  "Terminating as UNVERIFIED, not as completion: " + detail)
+        record_stop_gate_cycle(session_dir, "allow-unverified", reason)
+        print(json.dumps({
+            "decision": "allow",
+            "unverified": True,
+            "reason": reason,
+            "deficit": deficit_cb,
+        }))
         return
 
     contract = load_contract(session_dir)
@@ -295,7 +357,98 @@ def main():
         print(json.dumps({"decision": "continue", "reason": reason}))
         return
 
+    try:
+        validate_child_authority(session_dir, contract)
+    except (OSError, ValueError):
+        reason = "Completion gate: session delegation authority is missing, changed, or revoked."
+        record_stop_gate_cycle(session_dir, "continue", reason)
+        print(json.dumps({"decision": "continue", "reason": reason}))
+        return
+
+    # Advisory children must wait too: a handoff while asynchronous work is
+    # active could credit the parent before that work has finished.
+    if "fullyIdle" in payload and payload["fullyIdle"] is not True:
+        reason = ("Completion gate: Antigravity reports active background work."
+                  if payload["fullyIdle"] is False else
+                  "Completion gate: Antigravity idle status is invalid; cannot verify completion.")
+        record_stop_gate_cycle(session_dir, "continue", reason)
+        print(json.dumps({"decision": "continue", "reason": reason}))
+        return
+
+    pending_children = incomplete_children(session_dir)
+    if pending_children:
+        reason = ("Completion gate: child session(s) not yet handed off: "
+                  + ", ".join(pending_children[:3])
+                  + (" and more" if len(pending_children) > 3 else "")
+                  + ". Complete the handoff before stopping.")
+        record_stop_gate_cycle(session_dir, "continue", reason)
+        print(json.dumps({"decision": "continue", "reason": reason}))
+        return
+
+    state = load_state(session_dir)
+    running_tasks = [task for task in state.get("background_tasks", []) if task.get("status") == "running"]
+    if running_tasks:
+        reason = f"Completion gate: {len(running_tasks)} background task(s) still running."
+        record_stop_gate_cycle(session_dir, "continue", reason)
+        print(json.dumps({"decision": "continue", "reason": reason}))
+        return
+
+    # A host idle report permits recovery from ambiguous mutations, but only
+    # by recording a write boundary and validating again.
+    if payload.get("fullyIdle") is True:
+        valid, chain_reason = verify_with_anchor(session_dir)
+        if not valid:
+            reason = f"Completion gate: evidence chain invalid ({chain_reason}); refusing completion"
+            record_stop_gate_cycle(session_dir, "continue", reason)
+            print(json.dumps({"decision": "continue", "reason": reason}))
+            return
+        native_evidence = load_evidence(session_dir)
+        if not native_mutations_settled(native_evidence):
+            pending_events = native_mutation_events_unreconciled(native_evidence)
+            if not pending_events:
+                reason = "Completion gate: invalid native mutation recovery history; refusing completion."
+                record_stop_gate_cycle(session_dir, "continue", reason)
+                print(json.dumps({"decision": "continue", "reason": reason}))
+                return
+            append_evidence(session_dir, {"source": "write", "file": None,
+                                          "mutation_kind": "native_host", "mutation_phase": "reconciliation",
+                                          "reconciled_event_hashes": [event["event_hash"] for event in pending_events]})
+            valid, _ = verify_with_anchor(session_dir)
+            reason = ("Completion gate: host reports idle; reconciled uncertain native operations. "
+                      "Run the required validators again." if valid else
+                      "Completion gate: could not anchor idle reconciliation; refusing completion.")
+            record_stop_gate_cycle(session_dir, "continue", reason)
+            print(json.dumps({"decision": "continue", "reason": reason}))
+            return
+
     acceptance_criteria = contract.get("acceptance_criteria")
+    if contract.get("advisory") and (
+        not isinstance(acceptance_criteria, list) or not acceptance_criteria
+    ):
+        valid, chain_reason = verify_with_anchor(session_dir)
+        if not valid:
+            reason = f"Completion gate: evidence chain invalid ({chain_reason}); refusing completion"
+            record_stop_gate_cycle(session_dir, "continue", reason)
+            print(json.dumps({"decision": "continue", "reason": reason}))
+            return
+        handoff = handoff_child(session_dir, contract)
+        if handoff is not None:
+            decision, handoff_reason = handoff
+            if decision == "unverified":
+                record_stop_gate_cycle(session_dir, "allow-unverified", handoff_reason)
+                print(json.dumps({
+                    "decision": "allow",
+                    "unverified": True,
+                    "reason": handoff_reason,
+                }))
+                return
+            record_stop_gate_cycle(session_dir, "continue", handoff_reason)
+            print(json.dumps({"decision": "continue", "reason": handoff_reason}))
+            return
+        record_stop_gate_cycle(session_dir, "allow", "advisory child complete")
+        print(json.dumps({"decision": "allow"}))
+        return
+
     if not isinstance(acceptance_criteria, list) or not acceptance_criteria:
         reason = "Completion gate: contract declares no acceptance criteria; define what done means before stopping"
         record_stop_gate_cycle(session_dir, "continue", reason)
@@ -309,26 +462,7 @@ def main():
             evidence.extend(opencode_completion_writes(
                 Path.cwd() / ".gravitas" / "opencode-completions.jsonl", session_id
             ))
-    state = load_state(session_dir)
     failures = load_failures(session_dir)
-
-    # Delegated work must be handed off before the parent can finish: an
-    # incomplete child means part of the contract is still unverified.
-    pending_children = incomplete_children(session_dir)
-    if pending_children:
-        reason = ("Completion gate: child session(s) not yet handed off: "
-                  + ", ".join(pending_children[:3])
-                  + (" and more" if len(pending_children) > 3 else "")
-                  + ". Complete the handoff before stopping.")
-        record_stop_gate_cycle(session_dir, "continue", reason)
-        print(json.dumps({"decision": "continue", "reason": reason}))
-        return
-
-    if payload.get("fullyIdle") is False:
-        reason = "Completion gate: Antigravity reports active background work."
-        record_stop_gate_cycle(session_dir, "continue", reason)
-        print(json.dumps({"decision": "continue", "reason": reason}))
-        return
 
     # Chain integrity comes first: a rewritten/tampered ledger must not gate
     # allow no matter how convincing the verdicts look.
@@ -339,28 +473,11 @@ def main():
         print(json.dumps({"decision": "continue", "reason": reason}))
         return
 
-    # Circuit breaker: after 3+ cycles terminate safely as EXPLICITLY
-    # UNVERIFIED (allows the host to stop without ever reporting false PASS).
-    cycle_count = count_stop_gate_cycles(session_dir)
-    if cycle_count >= 3:
-        states_cb = criterion_states(contract, evidence)
-        deficit_cb = evidence_deficit(contract, states_cb)
-        reason = ("Completion gate circuit breaker: 3+ verification cycles. "
-                  "Terminating as UNVERIFIED, not as completion: "
-                  + "; ".join(f"{d['criterion']} ({d['status']})" for d in deficit_cb[:5]))
-        record_stop_gate_cycle(session_dir, "allow-unverified", reason)
-        print(json.dumps({
-            "decision": "allow",
-            "unverified": True,
-            "reason": reason,
-            "deficit": deficit_cb,
-        }))
-        return
-
     # Acceptance criteria gate on fresh owned evidence only. Stale PASS
     # (written before the final mutation), SUPPORTED, FAIL, BLOCKED, and
     # UNVERIFIABLE all block with the deficit action attached.
-    states = criterion_states(contract, evidence)
+    snapshot_cache = {}
+    states = criterion_states(contract, evidence, snapshot_cache)
     deficit = {item["criterion"]: item for item in evidence_deficit(contract, states)}
     uncovered = []
     for index, criterion in enumerate(acceptance_criteria, 1):
@@ -380,7 +497,7 @@ def main():
         print(json.dumps({"decision": "continue", "reason": reason}))
         return
 
-    pending_resolutions = resolution_deficits(failures, evidence, contract)
+    pending_resolutions = resolution_deficits(failures, evidence, contract, snapshot_cache)
     if pending_resolutions:
         reason = ("Completion gate: resolved failures still need post-resolution evidence: "
                   + "; ".join(pending_resolutions[:3])
@@ -407,23 +524,18 @@ def main():
         if (current is None
                 or latest.get(current.get("validator_id")) is not current
                 or not owned_validator_pass(current)
-                or not is_fresh(current, evidence)):
+                or not matches_contract(current, contract)
+                or not is_fresh(current, evidence, snapshot_cache)):
             missing_validators.append(requirement)
     missing_validators.extend(
         validator_id for validator_id, validator in declared_validators.items()
         if validator_id not in latest
         or not declared_validator_pass(latest[validator_id], validator)
-        or not is_fresh(latest[validator_id], evidence)
+        or not matches_contract(latest[validator_id], contract)
+        or not is_fresh(latest[validator_id], evidence, snapshot_cache)
     )
     if missing_validators:
         reason = "Completion gate: required validators missing or failing: " + ", ".join(missing_validators)
-        record_stop_gate_cycle(session_dir, "continue", reason)
-        print(json.dumps({"decision": "continue", "reason": reason}))
-        return
-
-    running_tasks = [task for task in state.get("background_tasks", []) if task.get("status") == "running"]
-    if running_tasks:
-        reason = f"Completion gate: {len(running_tasks)} background task(s) still running."
         record_stop_gate_cycle(session_dir, "continue", reason)
         print(json.dumps({"decision": "continue", "reason": reason}))
         return
@@ -440,10 +552,35 @@ def main():
         print(json.dumps({"decision": "continue", "reason": reason}))
         return
 
+    # A child's own verification is only half the contract: hand the result
+    # to the parent before the child can stop. The parent gate remains the
+    # separate authority for parent criteria.
+    handoff = handoff_child(session_dir, contract)
+    if handoff is not None:
+        decision, handoff_reason = handoff
+        if decision == "unverified":
+            record_stop_gate_cycle(session_dir, "allow-unverified", handoff_reason)
+            print(json.dumps({
+                "decision": "allow",
+                "unverified": True,
+                "reason": handoff_reason,
+            }))
+            return
+        record_stop_gate_cycle(session_dir, "continue", handoff_reason)
+        print(json.dumps({"decision": "continue", "reason": handoff_reason}))
+        return
+
     # All checks passed
     record_stop_gate_cycle(session_dir, "allow", "all criteria covered")
     print(json.dumps({"decision": "allow"}))
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except Exception as error:
+        # Antigravity ignores failed hook processes, so return a valid
+        # continuation decision even when session data or the gate fails.
+        print(f"Gravitas Stop internal error: {type(error).__name__}", file=sys.stderr)
+        print(json.dumps({"decision": "continue",
+                          "reason": "Completion gate encountered an internal error; cannot verify completion"}))

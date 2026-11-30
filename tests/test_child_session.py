@@ -5,8 +5,10 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from pathlib import Path
+from unittest.mock import patch
 
 ROOT = Path(__file__).parents[1]
 SCRIPTS = ROOT / "plugins" / "gravitas-antigravity" / "scripts"
@@ -14,6 +16,8 @@ if str(SCRIPTS) not in sys.path:
     sys.path.insert(0, str(SCRIPTS))
 
 import child_session
+import evidence_chain
+from gravitas_evidence import criterion_states
 from child_session import (
     complete_child_handoff,
     derive_child_contract,
@@ -63,6 +67,18 @@ def validator_entry(criterion_ids):
     }
 
 
+def isolate_anchors(test, root):
+    # Match the isolated home used by run_script without touching the user's
+    # actual anchor store when handoff runs in the test process.
+    anchor_root = root / ".test-user-home" / ".gravitas" / "anchors"
+    replacement = patch.object(
+        evidence_chain, "anchor_path",
+        side_effect=lambda session: anchor_root / f"{evidence_chain._session_key(session)}.jsonl",
+    )
+    replacement.start()
+    test.addCleanup(replacement.stop)
+
+
 class DeriveTests(unittest.TestCase):
     def test_valid_child_contract(self):
         child = derive_child_contract(
@@ -110,9 +126,25 @@ class HandoffTests(unittest.TestCase):
         self.parent.mkdir()
         self.child.mkdir()
         (self.parent / "state.json").write_text(json.dumps({}))
+        (self.parent / "contract.json").write_text(json.dumps(PARENT))
+        isolate_anchors(self, self.root)
+        root_patch = patch.object(child_session, "SESSION_ROOT", self.root)
+        root_patch.start()
+        self.addCleanup(root_patch.stop)
 
     def tearDown(self):
         self.temp.cleanup()
+
+    def prepare_handoff_child(self, contract):
+        contract = {"allowed_write_scope": ["."], **contract,
+                    "parent_session": "parent", "child_key": "pending-child"}
+        criteria = [item["id"] for item in contract["acceptance_criteria"]]
+        digest = child_session.authority_digest(contract)
+        register_child(self.parent, "pending-child", criteria, authority=digest)
+        child_session.claim_child(self.parent, "pending-child", "child", criteria, authority=digest)
+        child_session._write_child_session(self.child, contract,
+                                           {"parent_session": "parent", "child_key": "pending-child"})
+        return json.loads((self.child / "contract.json").read_text())
 
     def test_register_and_duplicate(self):
         register_child(self.parent, "child", ["AC1"])
@@ -120,26 +152,176 @@ class HandoffTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "already registered"):
             register_child(self.parent, "child", ["AC1"])
 
+    def test_claim_cannot_replace_parent_criteria_or_alias_another_child(self):
+        register_child(self.parent, "pending-a", ["AC1"])
+        with self.assertRaisesRegex(ValueError, "criteria differ"):
+            child_session.claim_child(self.parent, "pending-a", "actual", ["AC2"])
+        self.assertEqual(incomplete_children(self.parent), ["pending-a"])
+        child_session.claim_child(self.parent, "pending-a", "actual", ["AC1"])
+        child_session.claim_child(self.parent, "pending-a", "actual", ["AC1"])
+        with self.assertRaisesRegex(ValueError, "not registered"):
+            child_session.claim_child(self.parent, "pending-b", "actual", ["AC1"])
+        self.assertEqual(incomplete_children(self.parent), ["actual"])
+
+    def test_failed_claim_does_not_initialize_child_session(self):
+        pending = {"child_key": "pending-a", "parent_session": "parent",
+                   "contract": {"mode": "implement", "allowed_write_scope": ["."], "acceptance_criteria": [{"id": "AC2"}]}}
+        register_child(self.parent, "pending-a", ["AC1"], authority=child_session.authority_digest(pending["contract"]))
+        pending_path = self.root / "pending.json"
+        pending_path.write_text(json.dumps(pending))
+        with patch.object(child_session, "SESSION_ROOT", self.root), \
+             patch.object(child_session, "session_dir_for_payload", return_value=None), \
+             patch.object(child_session, "find_pending_child", return_value=(pending, pending_path)), \
+             patch.object(child_session, "conversation_key", return_value="new-child"):
+            with self.assertRaisesRegex(ValueError, "criteria differ"):
+                child_session.claim_pending_child({})
+        self.assertFalse((self.root / "new-child" / "contract.json").exists())
+        self.assertTrue(pending_path.exists())
+
+    def test_claim_can_resume_after_session_initialization_failure(self):
+        pending = {"child_key": "pending-a", "parent_session": "parent",
+                   "contract": {"mode": "implement", "allowed_write_scope": ["."], "acceptance_criteria": [{"id": "AC1"}]}}
+        register_child(self.parent, "pending-a", ["AC1"], authority=child_session.authority_digest(pending["contract"]))
+        pending_path = self.root / "pending.json"
+        pending_path.write_text(json.dumps(pending))
+        with patch.object(child_session, "SESSION_ROOT", self.root), \
+             patch.object(child_session, "session_dir_for_payload", return_value=None), \
+             patch.object(child_session, "find_pending_child", return_value=(pending, pending_path)), \
+             patch.object(child_session, "conversation_key", return_value="new-child"):
+            with patch.object(child_session, "_write_child_session", side_effect=OSError("interrupted")):
+                with self.assertRaisesRegex(OSError, "interrupted"):
+                    child_session.claim_pending_child({})
+            self.assertEqual(incomplete_children(self.parent), ["new-child"])
+            self.assertFalse((self.root / "new-child" / "contract.json").exists())
+            child_session.claim_pending_child({})
+        self.assertTrue((self.root / "new-child" / "state.json").is_file())
+        self.assertTrue((self.root / "new-child" / "contract.json").is_file())
+
+    def test_claim_rejects_revoked_parent_or_changed_child_authority(self):
+        contract = {"mode": "implement", "allowed_write_scope": ["."],
+                    "acceptance_criteria": [{"id": "AC1"}]}
+        register_child(self.parent, "pending-a", ["AC1"], authority=child_session.authority_digest(contract))
+        pending = {"child_key": "pending-a", "parent_session": "parent", "contract": contract}
+        pending_path = self.root / "pending.json"
+        pending_path.write_text(json.dumps(pending))
+        with patch.object(child_session, "SESSION_ROOT", self.root), \
+             patch.object(child_session, "session_dir_for_payload", return_value=None), \
+             patch.object(child_session, "find_pending_child", return_value=(pending, pending_path)), \
+             patch.object(child_session, "conversation_key", return_value="new-child"):
+            (self.parent / "contract.json").write_text(json.dumps({**PARENT, "mode": "research"}))
+            with self.assertRaisesRegex(ValueError, "mode escalation"):
+                child_session.claim_pending_child({})
+            (self.parent / "contract.json").write_text(json.dumps(PARENT))
+            pending["contract"] = {**contract, "mode": "debug"}
+            with self.assertRaisesRegex(ValueError, "authority differs"):
+                child_session.claim_pending_child({})
+        self.assertEqual(incomplete_children(self.parent), ["pending-a"])
+        self.assertFalse((self.root / "new-child" / "contract.json").exists())
+
+    def test_parent_session_path_cannot_escape_session_root(self):
+        for value in ("../other", "/tmp/other", "..", "dir\\child"):
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                child_session._session_path(value)
+
+    def test_identical_pending_prompts_are_not_claimed_by_digest(self):
+        pending_root = self.root / "pending"
+        pending_root.mkdir()
+        for key in ("child-a", "child-b"):
+            (pending_root / (key + ".json")).write_text(json.dumps({
+                "child_key": key, "prompt_sha256": child_session.prompt_digest("same prompt")
+            }))
+        with patch.object(child_session, "PENDING_ROOT", pending_root):
+            self.assertIsNone(child_session.find_pending_child({"lastUserInput": "same prompt"}))
+            result = child_session.find_pending_child({"lastUserInput": "same prompt [GRAVITAS-CHILD:child-b]"})
+            self.assertEqual(result[0]["child_key"], "child-b")
+            (pending_root / "child-b.json").write_text(json.dumps({"child_key": "child-a"}))
+            self.assertIsNone(child_session.find_pending_child({"lastUserInput": "[GRAVITAS-CHILD:child-b]"}))
+
+    def test_nested_child_rechecks_all_ancestors(self):
+        middle = self.root / "middle"
+        leaf = self.root / "leaf"
+        middle_contract = derive_child_contract(PARENT, scope=["."], criteria=["AC1"],
+                                                mode="implement", parent_session="parent")
+        middle_contract["child_key"] = "pending-middle"
+        register_child(self.parent, "pending-middle", ["AC1"], authority=child_session.authority_digest(middle_contract))
+        child_session.claim_child(self.parent, "pending-middle", "middle", ["AC1"],
+                                  authority=child_session.authority_digest(middle_contract))
+        child_session._write_child_session(middle, middle_contract,
+                                           {"parent_session": "parent", "child_key": "pending-middle"})
+        leaf_contract = derive_child_contract(middle_contract, scope=["."], criteria=["AC1"],
+                                              mode="implement", parent_session="middle")
+        leaf_contract["child_key"] = "pending-leaf"
+        register_child(middle, "pending-leaf", ["AC1"], authority=child_session.authority_digest(leaf_contract))
+        child_session.claim_child(middle, "pending-leaf", "leaf", ["AC1"],
+                                  authority=child_session.authority_digest(leaf_contract))
+        child_session._write_child_session(leaf, leaf_contract,
+                                           {"parent_session": "middle", "child_key": "pending-leaf"})
+        with patch.object(child_session, "SESSION_ROOT", self.root):
+            child_session.validate_child_authority(leaf, leaf_contract)
+            (self.parent / "contract.json").write_text(json.dumps({**PARENT, "mode": "research"}))
+            with self.assertRaisesRegex(ValueError, "mode escalation"):
+                child_session.validate_child_authority(leaf, leaf_contract)
+
     def test_handoff_requires_child_evidence(self):
-        register_child(self.parent, "child", ["AC1"])
-        (self.child / "contract.json").write_text(json.dumps({
+        self.prepare_handoff_child({
             "mode": "implement", "objective": "x",
             "acceptance_criteria": [{"id": "AC1", "statement": "first"}],
-        }))
+        })
         (self.child / "evidence.jsonl").write_text("")
         with self.assertRaisesRegex(ValueError, "no fresh PASS"):
             complete_child_handoff(self.parent, self.child, ["AC1"])
         self.assertEqual(incomplete_children(self.parent), ["child"])
 
     def test_handoff_marks_complete_on_fresh_pass(self):
-        register_child(self.parent, "child", ["AC1"])
-        (self.child / "contract.json").write_text(json.dumps({
+        command = [sys.executable, "-c", "pass"]
+        self.prepare_handoff_child({
             "mode": "implement", "objective": "x",
-            "acceptance_criteria": [{"id": "AC1", "statement": "first"}],
-        }))
-        (self.child / "evidence.jsonl").write_text(json.dumps(validator_entry(["AC1"])) + "\n")
+            "acceptance_criteria": [{"id": "AC1", "statement": "first", "validators": ["unit"]}],
+            "validators": [{"id": "unit", "command": command, "criterion_ids": ["AC1"]}],
+        })
+        result = run_script("validator_runner.py", None, "--session-dir", str(self.child),
+                            "--validator-id", "unit", "--criterion-id", "AC1", "--", *command,
+                            cwd=self.root)
+        self.assertEqual(result.returncode, 0, result.stderr)
         complete_child_handoff(self.parent, self.child, ["AC1"])
         self.assertEqual(incomplete_children(self.parent), [])
+        with self.assertRaisesRegex(ValueError, "not registered"):
+            complete_child_handoff(self.parent, self.child, ["AC1"])
+
+    def test_handoff_rejects_cancelled_or_revoked_delegation(self):
+        command = [sys.executable, "-c", "pass"]
+        self.prepare_handoff_child({
+            "mode": "implement", "objective": "x",
+            "acceptance_criteria": [{"id": "AC1", "statement": "first", "validators": ["unit"]}],
+            "validators": [{"id": "unit", "command": command, "criterion_ids": ["AC1"]}],
+        })
+        result = run_script("validator_runner.py", None, "--session-dir", str(self.child),
+                            "--validator-id", "unit", "--criterion-id", "AC1", "--", *command,
+                            cwd=self.root)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        state_path = self.parent / "state.json"
+        state = json.loads(state_path.read_text())
+        state["child_sessions"][0]["status"] = "cancelled"
+        state_path.write_text(json.dumps(state))
+        with self.assertRaisesRegex(ValueError, "not registered"):
+            complete_child_handoff(self.parent, self.child)
+        self.assertEqual(json.loads(state_path.read_text())["child_sessions"][0]["status"], "cancelled")
+        state["child_sessions"][0]["status"] = "incomplete"
+        state_path.write_text(json.dumps(state))
+        (self.parent / "contract.json").write_text(json.dumps({**PARENT, "mode": "research"}))
+        with self.assertRaisesRegex(ValueError, "mode escalation"):
+            complete_child_handoff(self.parent, self.child)
+        self.assertEqual(incomplete_children(self.parent), ["child"])
+
+    def test_handoff_rejects_forged_child_evidence(self):
+        self.prepare_handoff_child({
+            "mode": "implement", "objective": "x",
+            "acceptance_criteria": [{"id": "AC1", "statement": "first"}],
+        })
+        (self.child / "evidence.jsonl").write_text(json.dumps(validator_entry(["AC1"])) + "\n")
+        with self.assertRaisesRegex(ValueError, "child evidence chain invalid"):
+            complete_child_handoff(self.parent, self.child, ["AC1"])
+        self.assertEqual(incomplete_children(self.parent), ["child"])
 
     def test_handoff_unregistered_child_denied(self):
         (self.child / "contract.json").write_text(json.dumps({
@@ -150,11 +332,44 @@ class HandoffTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "not registered"):
             complete_child_handoff(self.parent, self.child, ["AC1"])
 
+    def test_handoff_cannot_credit_criteria_outside_delegation(self):
+        command = [sys.executable, "-c", "pass"]
+        contract = {
+            "mode": "implement", "objective": "x",
+            "acceptance_criteria": [{"id": "AC1", "statement": "AC1", "validators": ["unit"]}],
+            "validators": [{"id": "unit", "command": command,
+                            "criterion_ids": ["AC1", "AC2"]}],
+        }
+        contract = self.prepare_handoff_child(contract)
+        with patch.object(evidence_chain, "anchor_path", side_effect=lambda session:
+                          self.root / "anchors" / (session.name + ".jsonl")):
+            evidence_chain.append_evidence(self.child, {
+                "source": "validator", "validator_id": "unit",
+                "criterion_ids": ["AC1", "AC2"], "command": command,
+                "verdict": "PASS", "exit_code": 0,
+                "contract_sha256": evidence_chain.sha256(contract), "contract_changed": False,
+                "timed_out": False, "leftover_processes": False,
+                "validation_start_head": None,
+                "git_snapshot_status": "not_git", "working_tree_sha256": None,
+                "source_snapshot_changed": None, "source_snapshot_incomplete": False,
+            })
+            complete_child_handoff(self.parent, self.child, ["AC1"])
+            propagated = child_session.load_evidence(self.parent)
+            states = criterion_states(PARENT, propagated)
+            from jsonschema import Draft7Validator
+            schema = json.loads((ROOT / "schemas/evidence.schema.json").read_text())
+            for entry in propagated:
+                Draft7Validator(schema).validate(entry)
+            self.assertEqual(propagated[0]["criterion_ids"], ["AC1"])
+        self.assertEqual(states["AC1"]["status"], "SUPPORTED")
+        self.assertEqual(states["AC2"]["status"], "PENDING")
+
 
 class ParentGateTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.cwd = Path(self.temp.name)
+        isolate_anchors(self, self.cwd)
 
     def tearDown(self):
         self.temp.cleanup()
@@ -198,6 +413,33 @@ class ParentGateTests(unittest.TestCase):
         self.assertEqual(decision["decision"], "continue")
         self.assertIn("child-a", decision["reason"])
 
+    def test_concurrent_registrations_and_invocation_refresh_preserve_children(self):
+        session = self.init(self.contract(["AC1"]))
+        def register(index):
+            register_child(session, f"child-{index}", ["AC1"])
+        def refresh(_):
+            result = run_script("post_invocation.py", {}, cwd=self.cwd)
+            self.assertEqual(result.returncode, 0, result.stderr)
+        with ThreadPoolExecutor(max_workers=20) as pool:
+            jobs = [pool.submit(register, index) for index in range(40)]
+            jobs += [pool.submit(refresh, index) for index in range(10)]
+            for job in jobs:
+                job.result()
+        self.assertEqual(set(incomplete_children(session)), {f"child-{i}" for i in range(40)})
+        decision = json.loads(run_script("stop_gate.py", {}, cwd=self.cwd).stdout)
+        self.assertEqual(decision["decision"], "continue")
+        self.assertIn("child session(s)", decision["reason"])
+
+    def test_corrupt_child_session_state_cannot_allow_completion(self):
+        session = self.init(self.contract(["AC1"]))
+        self.cover(session, "AC1")
+        state_path = session / "state.json"
+        for broken in ('{"child_sessions": null}', '{"child_sessions": [{}]}', '{invalid'):
+            with self.subTest(broken=broken):
+                state_path.write_text(broken)
+                decision = json.loads(run_script("stop_gate.py", {}, cwd=self.cwd).stdout)
+                self.assertEqual(decision["decision"], "continue")
+
     def test_gate_allows_after_handoff(self):
         session = self.init(self.contract(["AC1", "AC2"]))
         self.cover(session, "AC1")
@@ -214,10 +456,15 @@ class ParentGateTests(unittest.TestCase):
             "command": [sys.executable, "-c", "pass"],
             "criterion_ids": ["AC1"],
         }]
-        (child_dir / "contract.json").write_text(json.dumps(child_contract))
+        child_contract["child_key"] = "pending-child"
+        digest = child_session.authority_digest(child_contract)
+        register_child(session, "pending-child", ["AC1"], authority=digest)
+        child_session.claim_child(session, "pending-child", "child-a", ["AC1"], authority=digest)
+        child_session._write_child_session(child_dir, child_contract,
+                                           {"parent_session": session.name, "child_key": "pending-child"})
         self.cover(child_dir, "AC1")
-        register_child(session, "child-a", ["AC1"])
-        complete_child_handoff(session, child_dir, ["AC1"])
+        with patch.object(child_session, "SESSION_ROOT", session.parent):
+            complete_child_handoff(session, child_dir, ["AC1"])
         decision = json.loads(run_script("stop_gate.py", {}, cwd=self.cwd).stdout)
         self.assertEqual(decision["decision"], "allow")
 

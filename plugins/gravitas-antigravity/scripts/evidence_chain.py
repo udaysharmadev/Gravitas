@@ -22,6 +22,17 @@ def sha256(value: object) -> str:
     return hashlib.sha256(canonical_json(value).encode("utf-8")).hexdigest()
 
 
+def native_operation_id(conversation: str, step: object, tool: str, args: dict) -> str | None:
+    """Identify a native call without retaining its potentially sensitive arguments."""
+    if not conversation or type(step) is not int or step < 0:
+        return None
+    return sha256({"conversation": conversation, "step": step, "tool": tool, "args": args})
+
+
+# Compatibility for callers that used the earlier file-only helper.
+native_file_operation_id = native_operation_id
+
+
 def file_sha256(path: Path) -> str | None:
     """Hash a readable regular file; unavailable hashes never satisfy read guards."""
     try:
@@ -284,7 +295,7 @@ def verified_resolution_records(session_dir: Path) -> dict[str, dict]:
     return resolution_records(evidence)
 
 
-def _last_event_hash(path: Path) -> str | None:
+def last_event_hash(path: Path) -> str | None:
     if not path.exists():
         return None
     last = None
@@ -318,7 +329,7 @@ def append_evidence(session_dir: Path, entry: dict) -> dict:
             fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
         except (ImportError, OSError):
             pass
-        previous = _last_event_hash(path)
+        previous = last_event_hash(path)
         record = dict(entry)
         record.setdefault("timestamp", datetime.now(timezone.utc).isoformat())
         record["previous_event_hash"] = previous
@@ -327,16 +338,20 @@ def append_evidence(session_dir: Path, entry: dict) -> dict:
         handle.write(canonical_json(record) + "\n")
         handle.flush()
         os.fsync(handle.fileno())
+        # Keep the ledger lock until the corresponding anchor or pending
+        # marker is durable. Otherwise concurrent writers can anchor heads
+        # out of order or append after a record before its hash is repaired.
         try:
-            fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
-        except (NameError, OSError):
-            pass
-    try:
-        _append_anchor(session_dir, record["event_hash"])
-    except (OSError, ValueError) as error:
-        patched = _mark_anchor_pending(path, record["event_hash"], str(error))
-        if patched is not None:
-            return patched
+            _append_anchor(session_dir, record["event_hash"])
+        except (OSError, ValueError) as error:
+            patched = _mark_anchor_pending(path, record["event_hash"], str(error))
+            if patched is not None:
+                record = patched
+        finally:
+            try:
+                fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+            except (NameError, OSError):
+                pass
     return record
 
 

@@ -1,6 +1,6 @@
 # GRAVITAS production-readiness gates
 
-Last reviewed: **2026-11-03**. This board distinguishes locally verified
+Last reviewed: **2026-11-29**. This board distinguishes locally verified
 properties from release readiness. The broader source-linked assessment is
 [the project review](project-review-2026-11-03.md). The subsequent
 [pre-push validation](prepush-validation-2026-11-03.md) repairs contributor
@@ -12,9 +12,9 @@ workflow orchestration, user-install lookup, and native agent metadata.
 | Core project scaffolding | TESTED | Non-clobbering/idempotent init paths pass unit tests and clean installed external-workspace checks for both hosts. |
 | Native generated bundle | TESTED | Canonical-source and deterministic SHA-256 manifest parity checks pass; strict agy 1.4.9 loads 2 skills and 3 agents without warnings. |
 | Runtime evidence reduction | TESTED | Latest required-validator failures block completion; assigned coverage and saved recovery state share the reducer. |
-| Full host lifecycle | PARTIAL | Local hook fixtures are tested; enclosing-validator self-staleness remains a known separate issue. No new live model trajectory was executed. |
-| OpenCode adapter | PARTIAL | Guard, scope, and session-read logic have tests; after-hook payload/version mismatch remains. No automatic native-equivalent Stop hook. |
-| Delegated child handoff | PARTIAL | Happy paths are tested; empty mutating scope, caller-selected handoff criteria, and child evidence authentication need hardening. |
+| Full host lifecycle | PARTIAL | Local native validator intent/run/PostToolUse ordering and async-shell reconciliation are tested. Overwritten-argument behavior still needs live Antigravity verification. No new live model trajectory was executed. |
+| OpenCode adapter | PARTIAL | The after-hook reads SDK-shaped input arguments, but the documented output shape does not establish successful reads. No automatic native-equivalent Stop hook or live model trajectory is verified. |
+| Delegated child handoff | PARTIAL | Local tests cover bounded scopes, parent-owned criteria, and anchored child evidence. Live host behavior, cancellation, and parallel conflicts remain to be established. |
 | Wheel/sdist installation | TESTED / PARTIAL | Fresh-venv and actual disposable user installs pass installed-mode and external-workspace init checks. Cross-platform installation coverage remains incomplete. |
 | Python/platform support | PARTIAL | Package preserves Python >=3.9; CI covers Ubuntu 3.9/3.12/3.14 with Node 22. Local full suites passed on macOS/Python 3.12.13 and 3.14.6. Python 3.9 is upstream end-of-life; Windows/live-host certification is not established here. |
 | Benchmark outcome integrity | TESTED | Failed checkpoints/additional mandatory validators prevent a solve; contradictory component values and duplicate criteria are rejected. |
@@ -44,8 +44,8 @@ needed.
 
 ## Release blockers
 
-1. Complete host payload/lifecycle tests and repair the documented validator,
-   OpenCode after-hook, and child-handoff boundaries.
+1. Verify native validator and delegated child behavior in live Antigravity;
+   resolve OpenCode read-success and host-version compatibility boundaries.
 2. Verify clean installed CLI behavior across declared installation schemes
    and supported Python/OS versions.
 3. Execute real licensed pinned tasks with independently held executable

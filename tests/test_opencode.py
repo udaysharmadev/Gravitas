@@ -245,10 +245,10 @@ class GuardTests(unittest.TestCase):
                  "timestamp": datetime.now(timezone.utc).isoformat()},
             ]
             completion_path = gravitas / "opencode-completions.jsonl"
-            completion_path.write_text("corrupt line\n" + "".join(
+            completion_path.write_text("".join(
                 json.dumps(entry) + "\n" for entry in completions
             ))
-            self.assertEqual(len(opencode_completion_writes(completion_path, "session-a")), 1)
+            self.assertEqual(len(opencode_completion_writes(completion_path, "session-a")), 2)
 
             def guard_for(current_session):
                 envelope = {
@@ -266,6 +266,21 @@ class GuardTests(unittest.TestCase):
 
             self.assertEqual(guard_for("session-a")["stale_validator_criteria"], ["AC1"])
             self.assertNotIn("stale_validator_criteria", guard_for("session-b"))
+
+    def test_ambiguous_completion_records_invalidate_freshness(self):
+        from gravitas_evidence import is_fresh
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "completions.jsonl"
+            validator = {"source": "validator", "validation_start_head": None,
+                         "timestamp": "2026-01-02T00:00:00Z"}
+            for line in ("{broken", "null", json.dumps({"tool": "edit"}),
+                         json.dumps({"session_id": "session-a", "tool": "unknown",
+                                     "timestamp": "2026-01-03T00:00:00Z"})):
+                with self.subTest(line=line):
+                    path.write_text(line + "\n")
+                    writes = opencode_completion_writes(path, "session-a")
+                    self.assertEqual(len(writes), 1)
+                    self.assertFalse(is_fresh(validator, [validator, *writes]))
 
     def test_empty_session_read_does_not_authorize_named_session(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -372,7 +387,7 @@ class ShimMappingTests(unittest.TestCase):
             ]
             self.assertEqual([event["session_id"] for event in events],
                              ["session-a", "session-b"])
-            self.assertTrue(events[0]["success"])
+            self.assertIsNone(events[0]["success"])
             self.assertNotIn("secret", events[0]["args"]["command"])
 
     def test_after_hook_records_only_successful_session_reads(self):
@@ -384,11 +399,15 @@ class ShimMappingTests(unittest.TestCase):
                 f"import({json.dumps(shim.as_uri())}).then(async m => {{"
                 f" const hooks = await m.GravitasPlugin({{directory:{json.dumps(directory)}}});"
                 # successful read records session-scoped evidence
-                " await hooks['tool.execute.after']({tool:'read',sessionID:'session-a'},"
-                " {args:{filePath:'a.py'},success:true});"
+                " await hooks['tool.execute.after']({tool:'read',sessionID:'session-a',"
+                " callID:'1',args:{filePath:'a.py'}},{success:true});"
                 # failed read records nothing
-                " await hooks['tool.execute.after']({tool:'read',sessionID:'session-a'},"
-                " {args:{filePath:'b.py'},error:'read failed'});"
+                " await hooks['tool.execute.after']({tool:'read',sessionID:'session-a',"
+                " args:{filePath:'b.py'}},{error:'read failed'});"
+                # SDK 1.18.23 output shape does not establish success
+                " await hooks['tool.execute.after']({tool:'read',sessionID:'session-a',"
+                " callID:'2',args:{filePath:'unknown.py'}},"
+                " {title:'read',output:'content',metadata:{}});"
                 # session-less read records nothing (fail-closed)
                 " await hooks['tool.execute.after']({tool:'read'},"
                 " {args:{filePath:'c.py'},success:true});"
