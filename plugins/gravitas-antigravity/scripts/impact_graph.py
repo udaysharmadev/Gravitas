@@ -72,7 +72,9 @@ def verification_context(root: Path, changed_files: list[str], depth: str = "dep
     root = root.resolve()
     index = get_index(root)
     normalized = [rel for c in changed_files if (rel := _normalize_changed(root, c))]
-    return context_for(index, normalized, depth)
+    context = context_for(index, normalized, depth)
+    context["index_limitations"] = index.get("limitations", [])
+    return context
 
 
 def main():

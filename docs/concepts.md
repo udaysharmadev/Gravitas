@@ -128,8 +128,9 @@ not a sandbox — see `SECURITY.md`.
 
 Validator discovery (project config + binaries, never language
 stereotypes) feeds escalation: targeted → impact → suite → full.
-For changed files that are not indexed, a failed index read, or truncated
-dependency results, `gravitas validators` reports the uncertainty and recommends
+For changed files that are not indexed, a failed index read, source files that
+cannot be indexed, a file-count limit, or truncated dependency results,
+`gravitas validators` reports the uncertainty and recommends
 the discovered suite validators. An empty catalog cannot supply a test suite.
 Dependency edges are heuristic; a graph without these reported problems is not
 proof that every dependency was found. Plans are recommendations, not executed

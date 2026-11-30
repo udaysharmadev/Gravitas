@@ -171,6 +171,7 @@ def compile_context(root: Path, session_dir: Path, changed: list[str], depth: st
     missing_mandatory.extend(missing_instructions)
     result = {"mandatory": mandatory, "files": [], "omitted": [], "missing_targets": missing_targets,
               "retrieval": {"depth": depth, "truncated_paths": ranked.get("omitted_files", []),
+                            "index_limitations": index.get("limitations", []),
                             "limitations": ["Host-level instructions and active skill selection are not discoverable; provide relevant workspace files explicitly."]},
               "missing_mandatory": missing_mandatory,
               "budget": {"input_tokens": input_budget, "output_tokens": output_budget,

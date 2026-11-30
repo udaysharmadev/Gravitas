@@ -247,6 +247,7 @@ def cmd_validators(args: argparse.Namespace) -> int:
     if args.changed:
         try:
             index = get_index(root)
+            graph_uncertainty.extend(index.get("limitations", []))
             for target in args.changed:
                 normalized = _normalize_changed(root, target)
                 if normalized not in index.get("files", {}):
