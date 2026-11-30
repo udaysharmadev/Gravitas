@@ -30,8 +30,9 @@
  */
 
 import { execFileSync } from "node:child_process";
-import { appendFileSync, chmodSync, lstatSync, mkdirSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { createHash } from "node:crypto";
+import { appendFileSync, chmodSync, lstatSync, mkdirSync, readFileSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
 
 const MUTATING_TOOLS = new Set(["bash", "edit", "write", "patch"]);
 const READ_EVIDENCE_TOOLS = new Set(["read"]);
@@ -125,10 +126,11 @@ function recordOpencodeRead(directory, sessionID, file, succeeded) {
     return;
   }
   try {
+    const fileSha256 = createHash("sha256").update(readFileSync(resolve(directory, file))).digest("hex");
     mkdirSync(join(directory, ".gravitas"), { recursive: true });
     appendFileSync(
       join(directory, ".gravitas", "opencode-reads.jsonl"),
-      JSON.stringify({ session: String(sessionID || ""), file: String(file), source: "read" }) + "\n"
+      JSON.stringify({ session: String(sessionID || ""), file: String(file), source: "read", file_sha256: fileSha256 }) + "\n"
     );
   } catch {
     // Telemetry must never block the tool call; the guard stays fail-closed

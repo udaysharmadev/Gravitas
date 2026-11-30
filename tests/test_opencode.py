@@ -170,7 +170,7 @@ class GuardTests(unittest.TestCase):
             reads_dir = Path(tmp) / ".gravitas"
             reads_dir.mkdir()
             (reads_dir / "opencode-reads.jsonl").write_text(
-                json.dumps({"session": "", "file": "a.py", "source": "read"}) + "\n")
+                json.dumps({"session": "", "file": "a.py", "source": "read", "file_sha256": hashlib.sha256(target.read_bytes()).hexdigest()}) + "\n")
             verdict = self.guard("edit", {"filePath": "a.py"},
                                  {"mode": "implement", "allowed_write_scope": ["."]},
                                  cwd=tmp)
@@ -312,7 +312,7 @@ class GuardTests(unittest.TestCase):
             reads_dir = Path(tmp) / ".gravitas"
             reads_dir.mkdir()
             (reads_dir / "opencode-reads.jsonl").write_text(
-                json.dumps({"session": "session-a", "file": "a.py", "source": "read"}) + "\n")
+                json.dumps({"session": "session-a", "file": "a.py", "source": "read", "file_sha256": hashlib.sha256(target.read_bytes()).hexdigest()}) + "\n")
             work = Path(tmp)
             contract_path = work / "contract.json"
             contract_path.write_text(json.dumps(
@@ -327,6 +327,9 @@ class GuardTests(unittest.TestCase):
                 text=True, capture_output=True, cwd=work, check=False)
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual(json.loads(result.stdout)["decision"], "allow")
+            target.write_text("changed externally\n")
+            stale = subprocess.run(result.args, text=True, capture_output=True, cwd=work, check=False)
+            self.assertEqual(json.loads(stale.stdout)["decision"], "deny")
 
 
 class ShimMappingTests(unittest.TestCase):
@@ -395,6 +398,7 @@ class ShimMappingTests(unittest.TestCase):
             self.skipTest("node not available")
         shim = ADAPTER / "plugin" / "gravitas.js"
         with tempfile.TemporaryDirectory() as directory:
+            (Path(directory) / "a.py").write_text("read content")
             script = (
                 f"import({json.dumps(shim.as_uri())}).then(async m => {{"
                 f" const hooks = await m.GravitasPlugin({{directory:{json.dumps(directory)}}});"

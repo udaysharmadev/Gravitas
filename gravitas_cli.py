@@ -429,7 +429,7 @@ def _opencode_tool(tool: str, args: dict) -> tuple[str, dict]:
 def _load_opencode_reads(contract_path: Path, session_id: str) -> set:
     """Load recorded OpenCode reads for read-before-write enforcement.
 
-    The OpenCode shim appends ``{session, file, source}`` rows to
+    The OpenCode shim appends session, file and content-hash rows to
     ``.gravitas/opencode-reads.jsonl`` (cwd first, contract dir fallback).
     Rows from other sessions never satisfy this session's read check
     (exact session match; empty-session rows only match session-less
@@ -439,6 +439,8 @@ def _load_opencode_reads(contract_path: Path, session_id: str) -> set:
         Path.cwd() / ".gravitas" / "opencode-reads.jsonl",
         contract_path.parent / "opencode-reads.jsonl",
     ]
+    from evidence_chain import file_sha256
+
     reads: set = set()
     seen: set = set()
     for candidate in candidates:
@@ -460,7 +462,10 @@ def _load_opencode_reads(contract_path: Path, session_id: str) -> set:
                     continue
                 if row.get("session") != session_id:
                     continue
-                reads.add(str(row["file"]))
+                path = row["file"]
+                if (isinstance(path, str) and isinstance(row.get("file_sha256"), str)
+                        and file_sha256(Path(path)) == row["file_sha256"]):
+                    reads.add(path)
         except OSError:
             continue
     return reads
