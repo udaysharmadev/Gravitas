@@ -38,6 +38,7 @@ class VerificationWorkflowTests(unittest.TestCase):
 
     def test_node_is_explicit_and_current_python_is_tested(self):
         job = workflow("gravitas.yml")["jobs"]["gravitas-verify"]
+        self.assertEqual(job["runs-on"], "ubuntu-24.04")
         versions = [str(version) for version in job["strategy"]["matrix"]["python-version"]]
         self.assertIn("3.9", versions)
         self.assertIn("3.12", versions)
