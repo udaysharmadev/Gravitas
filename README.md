@@ -1,6 +1,6 @@
 # GRAVITAS
 
-Gives Gemini Claude-grade engineering discipline: read before writing, plan in proportion to risk, verify against executed evidence, and report only what the evidence supports.
+Helps coding agents read before writing, plan in proportion to risk, verify against executed evidence, and report what the evidence supports.
 
 GRAVITAS is an open-source reliability runtime for AI coding agents. It ships as portable Agent Skills plus optional host enforcement (an Antigravity plugin and an OpenCode shim) backed by one policy engine. The goal is a coding workflow whose claims can be checked after the fact: scoped changes, executed validators, tamper-evident records, and a completion gate that refuses to pass on stale or missing proof.
 
@@ -160,6 +160,20 @@ bash scripts/build-native-bundle.sh
 
 CI builds the wheel and source distribution, installs the wheel with dependencies into a fresh virtual environment, and checks the console CLI and both host initialization paths in external temporary workspaces. The pre-push review also tested a disposable user installation and repaired its asset resolution. Strict native validation now loads both skills and all three agents. See [pre-push verification](docs/prepush-validation-2026-11-03.md) and [the readiness board](docs/production-readiness.md) for platform and live-host limits.
 
+## Built in India. Open to the world.
+
+Gravitas began as an open-source effort in India to improve the reliability of
+AI-assisted software engineering. Nineteen submitted Instagram links are
+listed on the [community page](COMMUNITY.md); their content and attribution
+are pending verification. Creators can submit or correct a link there.
+
+Submitted links: [1](https://www.instagram.com/reel/DgSUORhv3EB/) ·
+[2](https://www.instagram.com/reel/DgUavq8x8mN/) ·
+[3](https://www.instagram.com/reel/DgSXyweTtWK/) ·
+[4](https://www.instagram.com/reel/DgUAg7eCwBZ/) ·
+[5](https://www.instagram.com/reel/DgPzIcOvV37/) ·
+[6](https://www.instagram.com/reel/DgULqECx5NE/)
+
 ## Star History
 
 <br />
@@ -179,7 +193,7 @@ CI builds the wheel and source distribution, installs the wheel with dependencie
 
 ## Benchmark status
 
-GravitasBench currently holds **48 registered task specifications across 10 planned lanes** (30 core + 5 negative + 5 trap + 8 harvested). The executable runner still rotates five synthetic fixtures; harvested specifications do not yet execute their pinned repositories. That is infrastructure, not results. No solve rates, requirement-coverage numbers, token or latency comparisons, or model rankings are published. The publication gate requires explicit repository provenance, matching experiment inputs, unique run identities, and at least 30 distinct tasks with five valid paired runs each; current smoke/synthetic runners are ineligible regardless of sample size. Declarations still require independent artifact review before release. Methodology and release gates: [docs/benchmark.md](docs/benchmark.md), [docs/production-readiness.md](docs/production-readiness.md). The latest source-linked research and integrity upgrade are in [the 2026-11-03 project review](docs/project-review-2026-11-03.md).
+GravitasBench currently holds **48 registered task specifications across 10 planned lanes** (30 core + 5 negative + 5 trap + 8 harvested). The model runner still rotates five synthetic fixtures; harvested specifications do not yet execute their pinned repositories. A separate [offline repository fixture](benchmarks/repository_tasks/evidence_freshness/README.md) exercises one historical Gravitas bug without a model; its evaluator is public and it is not a blind holdout. That is infrastructure, not comparative results. No solve rates, requirement-coverage numbers, token or latency comparisons, or model rankings are published. The publication gate requires explicit repository provenance, matching experiment inputs, unique run identities, and at least 30 distinct tasks with five valid paired runs each; current smoke/synthetic runners are ineligible regardless of sample size. Declarations still require independent artifact review before release. Methodology and release gates: [docs/benchmark.md](docs/benchmark.md), [docs/production-readiness.md](docs/production-readiness.md). The latest source-linked research and integrity upgrade are in [the 2026-11-03 project review](docs/project-review-2026-11-03.md).
 
 ## Related work
 

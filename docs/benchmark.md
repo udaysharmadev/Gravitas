@@ -104,15 +104,27 @@ this metadata gate.
 - Repeated runs are correlated within tasks. The current episode-level
   bootstrap/McNemar outputs are exploratory; a release study must specify
   its sampling unit and account for task clustering before inference.
+- The separate [offline repository fixture](../benchmarks/repository_tasks/evidence_freshness/README.md)
+  archives a pinned MIT-licensed Gravitas revision and checks one historical
+  bug against evaluator-side acceptance and existing regression tests. Its
+  validator is public and it is not a model episode or a secret holdout.
 
 ## Current status
 
 The registry contains **48 task specifications across 10 lanes**:
 30 core + 5 negative + 5 trap + 8 harvested. The executable fixture factory
 still rotates only five synthetic exercises. HARV metadata does not make
-the implementation runner execute the pinned source repository.
+the implementation runner execute the pinned source repository. The eight
+HARV drafts do not have executable validator artifacts: their historical
+hashes were digests of public task criteria and are now labeled
+`criteria_sha256`, not hidden-validator hashes. A newly supplied validator
+file may be hashed by the harvester, but that does not establish its custody
+or run it against the repository. HARV-001's recorded commit also lacks its
+named `benchmarks/runner/simulated_approver.py` target, so that pin cannot be
+used as the requested baseline without replacing it with a verified task.
 
-No release-grade repository execution pipeline, multi-family paired
+The offline fixture is a single development case, not an expansion of the
+registered benchmark corpus. No release-grade repository execution pipeline, multi-family paired
 experiment, or published comparison is established. Current runners remain
 plumbing-only and publication-ineligible. See
 [the project review](project-review-2026-11-03.md) and
