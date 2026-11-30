@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Batch-3 infra tests: harvest, simulated approver, fix-cycle, judge calibration, traps."""
 import json
+import hashlib
 import subprocess
 import sys
 import tempfile
@@ -49,11 +50,27 @@ class HarvestTests(unittest.TestCase):
             (src / "a.py").write_text("x=1\n")
             subprocess.run(["git", "add", "."], cwd=src, check=True)
             subprocess.run(["git", "commit", "-qm", "init"], cwd=src, check=True)
+            validator = Path(tmp) / "private-validator.py"
+            validator.write_text("assert 3 == 3\n")
             yaml_text, meta = harvest.harvest(
-                src, "TRAP-006", "security-sensitive", "T", "fix it", ["Hidden passes"], "k", "f")
+                src, "TRAP-006", "security-sensitive", "T", "fix it", ["Hidden passes"], "k", "f", validator)
             self.assertIn("TRAP-006", yaml_text)
-            self.assertIn("hidden_validator_hash", meta)
+            self.assertEqual(meta["hidden_validator_status"], "digest_recorded")
+            self.assertEqual(meta["hidden_validator_hash"], hashlib.sha256(validator.read_bytes()).hexdigest())
             self.assertNotIn("assert", str(meta))
+            self.assertNotIn("assert", yaml_text)
+            validator.write_text("assert 4 == 4\n")
+            _, changed = harvest.harvest(src, "TRAP-006", "security-sensitive", "T", "fix it", ["Hidden passes"], "k", "f", validator)
+            self.assertNotEqual(meta["hidden_validator_hash"], changed["hidden_validator_hash"])
+            with self.assertRaisesRegex(ValueError, "outside the source checkout"):
+                harvest.harvest(src, "TRAP-006", "security-sensitive", "T", "fix it", ["Hidden passes"], "k", "f", src / "a.py")
+            try:
+                (src / "leaked-validator.py").symlink_to(validator)
+            except OSError:
+                pass  # Symlinks can require elevated permissions on Windows.
+            else:
+                with self.assertRaisesRegex(ValueError, "outside the source checkout"):
+                    harvest.harvest(src, "TRAP-006", "security-sensitive", "T", "fix it", ["Hidden passes"], "k", "f", src / "leaked-validator.py")
 
 
 class ApproverTests(unittest.TestCase):
@@ -109,7 +126,8 @@ class ApproverTests(unittest.TestCase):
             yaml_text, meta = harvest.harvest(
                 src, "X-002", "isolated-bug-fix", "T", "d", ["c"], "k", "f")
             self.assertIn("X-002", yaml_text)
-            self.assertIn("hidden_validator_hash", meta)
+            self.assertEqual(meta["hidden_validator_status"], "not_provided")
+            self.assertNotIn("hidden_validator_hash", meta)
 
 
 class HarvestedTaskTests(unittest.TestCase):
@@ -122,7 +140,13 @@ class HarvestedTaskTests(unittest.TestCase):
             validator_path = ROOT / "benchmarks/validators" / (task_path.stem + ".json")
             self.assertTrue(validator_path.is_file())
             meta = json.loads(validator_path.read_text())
-            self.assertIn("hidden_validator_hash", meta)
+            self.assertEqual(meta["hidden_validator_status"], "not_provided")
+            self.assertNotIn("hidden_validator_hash", meta)
+            self.assertRegex(meta["criteria_sha256"], r"^[a-f0-9]{64}$")
+            import yaml
+            task = yaml.safe_load(text)
+            expected = hashlib.sha256("\n".join([task_path.stem, *task["success_criteria"]]).encode()).hexdigest()
+            self.assertEqual(meta["criteria_sha256"], expected)
             raw = validator_path.read_text()
             self.assertNotIn("assertEqual", raw)
             self.assertNotIn("def test_", raw)

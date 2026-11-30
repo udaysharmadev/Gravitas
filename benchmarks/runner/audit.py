@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Validate GravitasBench schemas, task registry, and trigger-eval dataset."""
+import hashlib
 import json
+import re
 from pathlib import Path
 
 
@@ -68,7 +70,7 @@ def audit():
             errors.append(f"eval/tasks/{trap}.yaml is missing")
         elif "fail_condition" not in trap_path.read_text():
             errors.append(f"eval/tasks/{trap}.yaml must declare trap.fail_condition")
-    # Harvested-task gate: every HARV-* task needs a trap + solver-blind validator.
+    # Harvested drafts must distinguish public-criteria hashes from validator artifacts.
     harv_tasks = sorted((ROOT / "eval/tasks").glob("HARV-*.yaml"))
     if not harv_tasks:
         errors.append("no harvested tasks found (eval/tasks/HARV-*.yaml)")
@@ -77,15 +79,37 @@ def audit():
             errors.append(f"{harv_path.name} must declare trap.fail_condition")
         validator_path = ROOT / "benchmarks/validators" / (harv_path.stem + ".json")
         if not validator_path.is_file():
-            errors.append(f"benchmarks/validators/{harv_path.stem}.json is missing (solver-blind hash)")
+            errors.append(f"benchmarks/validators/{harv_path.stem}.json is missing (draft metadata)")
             continue
         try:
             meta = json.loads(validator_path.read_text())
         except (OSError, ValueError) as error:
             errors.append(f"benchmarks/validators/{harv_path.stem}.json unreadable: {error}")
             continue
-        if "hidden_validator_hash" not in meta:
-            errors.append(f"benchmarks/validators/{harv_path.stem}.json must contain hidden_validator_hash")
+        if not isinstance(meta, dict):
+            errors.append(f"benchmarks/validators/{harv_path.stem}.json must be an object")
+            continue
+        task = yaml.safe_load(harv_path.read_text())
+        if not isinstance(task, dict):
+            errors.append(f"{harv_path.name} must contain a task object")
+            continue
+        criteria = task.get("success_criteria", [])
+        if not isinstance(criteria, list) or not all(isinstance(item, str) for item in criteria):
+            errors.append(f"{harv_path.name} has invalid success criteria")
+        else:
+            expected = hashlib.sha256("\n".join([harv_path.stem, *criteria]).encode()).hexdigest()
+            if meta.get("criteria_sha256") != expected:
+                errors.append(f"{harv_path.name} criteria digest does not match its public criteria")
+        if meta.get("task_id") != harv_path.stem or meta.get("repo_commit") != task.get("commit"):
+            errors.append(f"{harv_path.name} metadata identity or commit does not match")
+        status = meta.get("hidden_validator_status")
+        digest = meta.get("hidden_validator_hash")
+        if status == "not_provided" and "hidden_validator_hash" in meta:
+            errors.append(f"{harv_path.name} claims a hidden hash without a validator")
+        elif status == "digest_recorded" and (not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest)):
+            errors.append(f"{harv_path.name} has an invalid hidden-validator digest")
+        elif status not in ("not_provided", "digest_recorded"):
+            errors.append(f"{harv_path.name} has an invalid hidden-validator status")
         raw_validator = validator_path.read_text()
         if "assertEqual" in raw_validator or "def test_" in raw_validator:
             errors.append(f"benchmarks/validators/{harv_path.stem}.json must not embed test source")
