@@ -26,9 +26,12 @@ schema). OpenCode v2 uses a different `permissions`-array schema; see
 - `force_ask` resolves to hard deny in the shim (no ask channel).
 - Validator evidence remains manual (`gravitas validator`, `gravitas repro`);
   completion events only dirty freshness and never count as PASS evidence.
-  Successful `edit`, `write`, `patch`, and mutating `bash` completions are
-  recorded in `.gravitas/opencode-completions.jsonl` with their OpenCode
-  session ID. Failed reads are not recorded as successful completion events.
+  `edit`, `write`, `patch`, and mutating `bash` attempts are recorded with
+  their OpenCode session ID and conservatively dirty evidence even if they
+  fail or their result is ambiguous. Read credit requires an explicit success
+  signal. The installed 1.18.23 SDK's after-hook output type does not declare
+  one, so its ordinary payload cannot establish read-before-write credit;
+  live host behavior needs further verification.
 - To include those mutations in freshness checks, bind validator evidence to
   `.gravitas/sessions/opencode-<sha256(session-id)>/` using the exact session
   ID from OpenCode. The guard reports stale criterion IDs; completion events

@@ -17,8 +17,9 @@ import hashlib
 import re
 from datetime import datetime, timezone
 from pathlib import Path
-from session_context import session_dir_for_payload
-from evidence_chain import append_evidence, file_sha256, resolution_links
+from session_context import conversation_key, enter_workspace, session_dir_for_payload
+from child_session import claim_pending_child
+from evidence_chain import append_evidence, file_sha256, native_operation_id, resolution_links, verify_with_anchor
 from gravitas_action import (
     READ_TOOLS,
     WRITE_TOOLS,
@@ -118,12 +119,19 @@ def main():
         print("{}")
         return
 
+    try:
+        enter_workspace(payload)
+    except (OSError, ValueError):
+        print("{}")
+        return
+
     tool_name, tool_input = tool_call(payload)
     tool_output = payload.get("tool_output", "")
     success = payload.get("success", not bool(payload.get("error")))
     timestamp = datetime.now(timezone.utc).isoformat()
+    roots = workspace_roots(antigravity_envelope(payload)[0])
 
-    session_dir = session_dir_for_payload(payload, create=True)
+    session_dir = claim_pending_child(payload) or session_dir_for_payload(payload, create=True)
     fingerprint = action_fingerprint(tool_name, tool_input)
 
     # Record file reads for read-before-write enforcement. The stored path is
@@ -131,7 +139,6 @@ def main():
     if tool_name in READ_TOOLS:
         target = target_file(tool_name, tool_input)
         if target:
-            roots = workspace_roots(antigravity_envelope(payload)[0])
             canonical_target = canonical_path(target, roots)
             content_hash = file_sha256(canonical_target) if success else None
             record_evidence(session_dir, {
@@ -159,6 +166,27 @@ def main():
     # must never satisfy the completion gate. ``validator_runner.py`` owns that.
     if tool_name == "run_command":
         command = tool_input.get("CommandLine", tool_input.get("command", ""))
+        # A native validator wrapper is exempt from the generic shell post
+        # write only when this exact host call matches an anchored pre-intent.
+        call_hash = native_operation_id(conversation_key(payload), payload.get("stepIdx"), tool_name, tool_input)
+        if call_hash and success is True:
+            valid, _ = verify_with_anchor(session_dir)
+            if valid:
+                try:
+                    entries = [json.loads(line) for line in (session_dir / "evidence.jsonl").read_text().splitlines() if line.strip()]
+                except (OSError, ValueError):
+                    entries = []
+                intents = [entry for entry in entries if isinstance(entry, dict)
+                           and entry.get("source") == "write" and entry.get("mutation_kind") == "native_validator"
+                           and entry.get("mutation_phase") == "intent" and entry.get("native_command_sha256") == call_hash]
+                if len(intents) == 1:
+                    record_evidence(session_dir, {"source": "write", "file": None,
+                                                  "mutation_kind": "native_validator", "mutation_phase": "completion",
+                                                  "mutation_id": intents[0].get("mutation_id"),
+                                                  "native_command_sha256": call_hash, "success": True,
+                                                  "timestamp": timestamp})
+                    print("{}")
+                    return
         source = next((name for name, terms in {
             "test_run": ["vitest", "pytest", "jest", "go test", "cargo test", "rspec", "dotnet test", "mvn test"],
             "lint": ["eslint", "ruff", "clippy", "rubocop"],
@@ -183,9 +211,10 @@ def main():
             if classification.get("mutation") in ("mutation", "destructive", "write"):
                 paths = classification.get("paths", [])
                 for path in paths or [None]:
+                    recorded = str(canonical_path(path, roots)) if path else None
                     record_evidence(session_dir, {
                         "source": "write",
-                        "file": path,
+                        "file": recorded,
                         "command": command,
                         "success": success,
                         "timestamp": timestamp,
@@ -194,11 +223,14 @@ def main():
     # Record file writes
     if tool_name in WRITE_TOOLS:
         target = tool_input.get("TargetFile", tool_input.get("target_file", ""))
+        operation = native_operation_id(conversation_key(payload), payload.get("stepIdx"), tool_name, tool_input)
         record_evidence(session_dir, {
             "source": "write",
-            "file": target,
+            "file": str(canonical_path(target, roots)) if target else "",
             "success": success,
-            "timestamp": timestamp
+            "timestamp": timestamp,
+            **({"mutation_phase": "completion", "mutation_kind": "native_file", "mutation_id": operation}
+               if operation else {}),
         })
 
     # Antigravity's PostToolUse contract requires an empty JSON object.

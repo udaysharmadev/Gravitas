@@ -277,26 +277,26 @@ interfaces were checked; no competitor was executed.
 
 ## Remaining work, prioritized
 
-These findings are **not fixed by this batch**. They are recorded to keep a
-focused integrity patch from being mistaken for complete production readiness.
+The items below have local changes and regression coverage, but live host
+behavior remains unverified; this review is not a production-readiness claim.
 
 ### Priority 1: host lifecycle and delegated evidence
 
-- **Validator self-staleness:** normal native PostToolUse can classify the
-  enclosing `gravitas validator` command as a later write and immediately
-  invalidate its own PASS (`post_tool.py`, `validator_runner.py`). The fix
-  needs trusted execution/call correlation or a correct mutation boundary,
-  not a blanket command-name exemption that could hide a subsequent write.
-- **OpenCode after-hook arguments:** the shim reads `output.args`, whereas
-  the locally installed SDK 1.18.23 declares after-hook arguments on
-  `input.args`. Mocked SDK-shaped reads produce no read evidence; current
-  tests use a different shape. This needs versioned fixtures and a scoped
-  adapter fix, not a claim of live compatibility.
-- **Child boundaries:** an empty mutating-child scope can become unrestricted;
-  handoff accepts caller-selected empty criteria and does not verify the
-  child's chain/anchor. Preserve parent scope/registered criteria and prove
-  child evidence before completion credit. Parent criteria remain a separate
-  gate; this finding does not imply a total parent-gate bypass.
+- **Validator self-staleness:** an explicit Antigravity `gravitas validator
+  --native ... -- <argv>` form is now rewritten by PreToolUse into the owned
+  runner and correlated with a single-use intent token, Git snapshot, and the
+  matching PostToolUse command digest. Local tests verify intent → validator
+  result → post-event order and reject an early post event. Live host
+  propagation of overwritten arguments remains unverified; ordinary shell
+  commands receive no validator exemption.
+- **OpenCode after-hook arguments:** the shim now prefers `input.args`, as
+  declared by the locally installed SDK 1.18.23. That SDK's documented output
+  does not establish read success, so those reads cannot authorize writes
+  without an explicit success signal. Live compatibility remains unverified.
+- **Child boundaries:** local changes require bounded nonempty mutating scope,
+  registered parent criteria, and anchored child evidence. Parent criteria
+  remain a separate gate. Live host lifecycle and concurrent mutation conflict
+  handling still require verification.
 
 ### Priority 2: real evaluation and distribution
 

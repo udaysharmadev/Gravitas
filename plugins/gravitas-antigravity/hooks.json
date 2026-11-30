@@ -1,5 +1,12 @@
 {
   "gravitas-runtime": {
+    "SessionStart": [
+      {
+        "type": "command",
+        "command": "python3 scripts/session_start.py",
+        "timeout": 10
+      }
+    ],
     "PreToolUse": [
       {
         "matcher": "*",

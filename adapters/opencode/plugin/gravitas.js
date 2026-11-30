@@ -143,7 +143,7 @@ function readTargetFor(tool, normalizedEnvelope) {
 
 function readSucceeded(output) {
   if (!output || typeof output !== "object") return false;
-  return output.success !== false && !output.error;
+  return output.success === true && !output.error;
 }
 
 function completionArgs(tool, args) {
@@ -178,7 +178,7 @@ function recordCompletion(directory, input, output) {
     session_id: sessionID,
     tool,
     args: completionArgs(tool, args),
-    success: result.success !== false && !result.error,
+    success: result.error || result.success === false ? false : result.success === true ? true : null,
     timestamp: new Date().toISOString(),
   };
   const path = join(directory, ".gravitas", "opencode-completions.jsonl");
@@ -229,7 +229,7 @@ export const GravitasPlugin = async ({ directory }) => {
     "tool.execute.after": async (input, output) => {
       const tool = input?.tool;
       const sessionID = input?.sessionID || input?.sessionId || "";
-      const args = output?.args ?? {};
+      const args = input?.args ?? output?.args ?? {};
       if (typeof tool === "string" && READ_EVIDENCE_TOOLS.has(tool)) {
         const target = readTargetFor(tool, toEnvelope(tool, args, directory, sessionID));
         recordOpencodeRead(directory, sessionID, target, readSucceeded(output));

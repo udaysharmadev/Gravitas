@@ -26,10 +26,68 @@ Deterministic first; no vector database, no whole-repo dumps.
 ## Evidence
 
 Every criterion is PENDING, SUPPORTED, PASS, FAIL, BLOCKED, or
-UNVERIFIABLE. Only **fresh** Gravitas-owned validator evidence (timestamp
-after the final mutation) satisfies the finish gate. Generic test output
+UNVERIFIABLE. Only **fresh** Gravitas-owned validator evidence satisfies
+the finish gate: a recorded write after the validator's starting ledger head
+invalidates it, and its timestamp must be after every recorded write.
+Separately collected OpenCode completions
+are compared by timestamp because they do not share ledger order. Generic test output
 and self-review never count. `gravitas summarize` shows the matrix;
 `gravitas explain` narrates the deficit.
+
+Before an allowed or approval-gated native mutation, the pre-tool hook
+records an anchored mutation intent, invalidating earlier validation even
+if the post-tool hook is absent. This is conservative when an action never
+runs. Native file operations with a conversation ID require a valid host step
+index; their matching post-tool event must precede validator execution. Native
+mutating shell operations also require a valid step index, but their post-hook
+does not prove that an asynchronous process has finished. They remain unsettled
+until the host explicitly reports `fullyIdle: true`, at which point the stop
+gate records an anchored recovery boundary and requires validation again.
+Missing, mismatched, duplicated, or denied operations cannot yield fresh proof.
+Legacy payloads without native conversation identity do not get this in-flight
+protection.
+
+This is deliberately conservative and has a significant current usability
+limit: a validator launched as a native shell command itself creates an
+unsettled shell intent. After the idle boundary, a new validator run must be
+started outside that hooked shell (for example, from a separate local terminal
+against the same session) to obtain completion-grade evidence. Native
+correlation of the enclosing validator remains unresolved; command names alone
+are not exempted. If the host does not supply an idle signal, the shell intent
+cannot be reconciled automatically.
+
+The validator runner records a digest of the starting contract and fails
+the run if the parsed contract differs or is unreadable immediately after
+execution. This comparison cannot detect a change that is reverted before
+the second read. Completion requires the recorded digest to match the current
+contract. Validator records without contract binding, a starting ledger
+head, or snapshot status must be re-run.
+Child validator results are supporting evidence; parent validators must run
+against the parent contract for completion.
+Delegation registration, child claims, handoffs, and post-invocation state
+refreshes serialize their state updates through a per-session lock. Invalid
+or missing child-session state blocks the stop gate rather than being treated
+as an empty child list. This coordination depends on all state writers using
+the lock and does not isolate separate sessions' filesystem mutations.
+Pending children are bound to their registered mode, scope, criteria, and
+advisory status. Before a child executes, writes, accesses the network, or
+delegates, the native hook checks its registration and each current ancestor
+contract. Pre-existing child registrations without this binding cannot exercise
+those capabilities or hand off; recreate the delegation after upgrading. The
+handoff and stop gate also recheck the registration, parent association, and
+current ancestor authority, so cancelled or revoked work cannot be marked
+complete. These checks are
+hook policy, not isolation from external processes or concurrent contract edits.
+
+For Git worktrees, the validator runner compares content-based snapshots
+of the index, tracked files, and unignored untracked files before and after
+execution. An incomplete Git snapshot or a change between snapshots fails
+the run. Completion and recovery recheck that Git identity from the recorded
+working directory, confined to the invoking workspace. Ignored files,
+changes reverted between snapshots, and non-Git workspaces are not covered
+by this comparison. Edits racing the final check can still escape detection. In a
+non-Git workspace the snapshot status is `not_git`, not proof of an unchanged
+tree. Snapshotting is not filesystem isolation.
 
 ## Action policy
 

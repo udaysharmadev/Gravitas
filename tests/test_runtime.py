@@ -2,10 +2,14 @@ import importlib.util
 import hashlib
 import json
 import os
+import shlex
+import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from unittest.mock import patch
 
@@ -220,8 +224,258 @@ class RuntimeTests(unittest.TestCase):
         entry = json.loads((session / "evidence.jsonl").read_text().splitlines()[-1])
         self.assertEqual(entry["exit_code"], 0)
         self.assertEqual(entry["validator_id"], "unit")
+        self.assertEqual(Path(entry["working_directory"]), self.cwd.resolve())
+        from evidence_chain import sha256
+        self.assertEqual(entry["contract_sha256"], sha256(json.loads((session / "contract.json").read_text())))
+        self.assertFalse(entry["contract_changed"])
         self.assertIn("event_hash", entry)
+        schema = json.loads((ROOT / "schemas/evidence.schema.json").read_text())
+        Draft7Validator(schema).validate(entry)
+        without_binding = dict(entry)
+        without_binding.pop("contract_sha256")
+        with self.assertRaises(ValidationError):
+            Draft7Validator(schema).validate(without_binding)
         self.assertEqual(json.loads(run_script("stop_gate.py", {}, cwd=self.cwd).stdout)["decision"], "allow")
+
+    def test_validator_cannot_pass_when_contract_changes_during_execution(self):
+        for action in ("modify", "delete", "corrupt"):
+            with self.subTest(action=action):
+                relative_contract = f".gravitas/sessions/{action}/contract.json"
+                script = (
+                    "import json,pathlib; "
+                    f"p=pathlib.Path({relative_contract!r}); "
+                    + ("data=json.loads(p.read_text()); data['objective']='changed'; "
+                       "p.write_text(json.dumps(data))" if action == "modify" else
+                       "p.unlink()" if action == "delete" else "p.write_text('{')")
+                )
+                command = [sys.executable, "-c", script]
+                session = self.init({
+                    "mode": "implement", "objective": "original",
+                    "acceptance_criteria": [{"id": "AC1", "statement": "pass", "validators": ["unit"]}],
+                    "validators": [{"id": "unit", "command": command, "criterion_ids": ["AC1"]}],
+                }, task_id=action)
+                result = run_script("validator_runner.py", None, "--session-dir", str(session),
+                                    "--validator-id", "unit", "--criterion-id", "AC1",
+                                    "--", *command, cwd=self.cwd)
+                self.assertEqual(result.returncode, 1, result.stderr)
+                entry = json.loads((session / "evidence.jsonl").read_text().splitlines()[-1])
+                self.assertEqual(entry["exit_code"], 0)
+                self.assertEqual(entry["verdict"], "FAIL")
+                self.assertTrue(entry["contract_changed"])
+                Draft7Validator(json.loads((ROOT / "schemas/evidence.schema.json").read_text())).validate(entry)
+                gate = json.loads(run_script("stop_gate.py", {}, cwd=self.cwd).stdout)
+                self.assertEqual(gate["decision"], "continue")
+
+    def test_contract_revision_invalidates_old_validator_until_rerun(self):
+        command = [sys.executable, "-c", "pass"]
+        contract = {
+            "mode": "implement", "objective": "original",
+            "acceptance_criteria": [{"id": "AC1", "statement": "original", "validators": ["unit"]}],
+            "validators": [{"id": "unit", "command": command, "criterion_ids": ["AC1"]}],
+        }
+        session = self.init(contract)
+        def run_validator():
+            return run_script("validator_runner.py", None, "--session-dir", str(session),
+                              "--validator-id", "unit", "--criterion-id", "AC1", "--", *command,
+                              cwd=self.cwd)
+        self.assertEqual(run_validator().returncode, 0)
+        contract["acceptance_criteria"][0]["statement"] = "revised requirement"
+        (session / "contract.json").write_text(json.dumps(contract))
+        self.assertEqual(json.loads(run_script("stop_gate.py", {}, cwd=self.cwd).stdout)["decision"], "continue")
+        self.assertEqual(run_validator().returncode, 0)
+        self.assertEqual(json.loads(run_script("stop_gate.py", {}, cwd=self.cwd).stdout)["decision"], "allow")
+
+    def test_legacy_unbound_validator_requires_rerun(self):
+        import evidence_chain
+        command = [sys.executable, "-c", "pass"]
+        session = self.init({
+            "mode": "implement", "objective": "x",
+            "acceptance_criteria": [{"id": "AC1", "statement": "pass", "validators": ["unit"]}],
+            "validators": [{"id": "unit", "command": command, "criterion_ids": ["AC1"]}],
+        })
+        anchor = self.cwd / ".test-user-home" / ".gravitas" / "anchors" / f"{evidence_chain._session_key(session)}.jsonl"
+        with patch.object(evidence_chain, "anchor_path", return_value=anchor):
+            evidence_chain.append_evidence(session, {
+                "source": "validator", "validator_id": "unit", "criterion_ids": ["AC1"],
+                "command": command, "verdict": "PASS", "exit_code": 0,
+            })
+        self.assertEqual(json.loads(run_script("stop_gate.py", {}, cwd=self.cwd).stdout)["decision"], "continue")
+        result = run_script("validator_runner.py", None, "--session-dir", str(session),
+                            "--validator-id", "unit", "--criterion-id", "AC1", "--", *command,
+                            cwd=self.cwd)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(run_script("stop_gate.py", {}, cwd=self.cwd).stdout)["decision"], "allow")
+
+    def test_clock_rollback_write_stales_validator_until_rerun(self):
+        import evidence_chain
+        command = [sys.executable, "-c", "pass"]
+        session = self.init({
+            "mode": "implement", "objective": "x",
+            "acceptance_criteria": [{"id": "AC1", "statement": "pass", "validators": ["unit"]}],
+            "validators": [{"id": "unit", "command": command, "criterion_ids": ["AC1"]}],
+        })
+        def run_validator():
+            return run_script("validator_runner.py", None, "--session-dir", str(session),
+                              "--validator-id", "unit", "--criterion-id", "AC1", "--", *command,
+                              cwd=self.cwd)
+        self.assertEqual(run_validator().returncode, 0)
+        anchor = self.cwd / ".test-user-home" / ".gravitas" / "anchors" / f"{evidence_chain._session_key(session)}.jsonl"
+        with patch.object(evidence_chain, "anchor_path", return_value=anchor):
+            evidence_chain.append_evidence(session, {
+                "source": "write", "file": "a.py", "timestamp": "2000-01-01T00:00:00Z",
+            })
+        self.assertEqual(json.loads(run_script("stop_gate.py", {}, cwd=self.cwd).stdout)["decision"], "continue")
+        self.assertEqual(run_validator().returncode, 0)
+        self.assertEqual(json.loads(run_script("stop_gate.py", {}, cwd=self.cwd).stdout)["decision"], "allow")
+
+    def test_write_during_validator_run_invalidates_result(self):
+        import evidence_chain
+        script = (
+            "import pathlib,time; pathlib.Path('ready').write_text('ready'); "
+            "deadline=time.monotonic()+10; "
+            "exec(\"while not pathlib.Path('release').exists() and time.monotonic() < deadline:\\n time.sleep(0.01)\"); "
+            "raise SystemExit(0 if pathlib.Path('release').exists() else 1)"
+        )
+        command = [sys.executable, "-c", script]
+        session = self.init({
+            "mode": "implement", "objective": "x",
+            "acceptance_criteria": [{"id": "AC1", "statement": "pass", "validators": ["unit"]}],
+            "validators": [{"id": "unit", "command": command, "criterion_ids": ["AC1"]}],
+        })
+        def run_validator():
+            return run_script("validator_runner.py", None, "--session-dir", str(session),
+                              "--validator-id", "unit", "--criterion-id", "AC1", "--", *command,
+                              cwd=self.cwd)
+        anchor = self.cwd / ".test-user-home" / ".gravitas" / "anchors" / f"{evidence_chain._session_key(session)}.jsonl"
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            future = pool.submit(run_validator)
+            try:
+                deadline = time.monotonic() + 5
+                while not (self.cwd / "ready").exists() and time.monotonic() < deadline:
+                    time.sleep(0.01)
+                self.assertTrue((self.cwd / "ready").exists(), "validator did not start")
+                with patch.object(evidence_chain, "anchor_path", return_value=anchor):
+                    evidence_chain.append_evidence(session, {"source": "write", "file": "a.py"})
+            finally:
+                (self.cwd / "release").write_text("go")
+            self.assertEqual(future.result(timeout=10).returncode, 0)
+        self.assertEqual(json.loads(run_script("stop_gate.py", {}, cwd=self.cwd).stdout)["decision"], "continue")
+        self.assertEqual(run_validator().returncode, 0)
+        self.assertEqual(json.loads(run_script("stop_gate.py", {}, cwd=self.cwd).stdout)["decision"], "allow")
+
+    @unittest.skipUnless(shutil.which("git"), "git unavailable")
+    def test_validator_cannot_pass_after_changing_already_dirty_git_file(self):
+        subprocess.run(["git", "init", "-q"], cwd=self.cwd, check=True)
+        (self.cwd / ".gitignore").write_text(".gravitas/\n.test-user-home/\n")
+        source = self.cwd / "module.py"
+        source.write_text("original\n")
+        subprocess.run(["git", "add", ".gitignore", "module.py"], cwd=self.cwd, check=True)
+        subprocess.run(["git", "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+                        "commit", "-qm", "fixture"], cwd=self.cwd, check=True)
+        source.write_text("first dirty version\n")
+        command = [sys.executable, "-c", "from pathlib import Path; Path('module.py').write_text('second dirty version')"]
+        session = self.init({
+            "mode": "implement", "objective": "x",
+            "acceptance_criteria": [{"id": "AC1", "statement": "pass", "validators": ["unit"]}],
+            "validators": [{"id": "unit", "command": command, "criterion_ids": ["AC1"]}],
+        })
+        result = run_script("validator_runner.py", None, "--session-dir", str(session),
+                            "--validator-id", "unit", "--criterion-id", "AC1", "--", *command,
+                            cwd=self.cwd)
+        self.assertEqual(result.returncode, 1, result.stderr)
+        entry = json.loads((session / "evidence.jsonl").read_text().splitlines()[-1])
+        self.assertEqual(entry["exit_code"], 0)
+        self.assertEqual(entry["verdict"], "FAIL")
+        self.assertTrue(entry["source_snapshot_changed"])
+        self.assertEqual(json.loads(run_script("stop_gate.py", {}, cwd=self.cwd).stdout)["decision"], "continue")
+        rerun = run_script("validator_runner.py", None, "--session-dir", str(session),
+                           "--validator-id", "unit", "--criterion-id", "AC1", "--", *command,
+                           cwd=self.cwd)
+        self.assertEqual(rerun.returncode, 0, rerun.stderr)
+        self.assertEqual(json.loads(run_script("stop_gate.py", {}, cwd=self.cwd).stdout)["decision"], "allow")
+
+    @unittest.skipUnless(shutil.which("git"), "git unavailable")
+    def test_external_git_edit_invalidates_completed_validator_until_rerun(self):
+        subprocess.run(["git", "init", "-q"], cwd=self.cwd, check=True)
+        (self.cwd / ".gitignore").write_text(".gravitas/\n.test-user-home/\n")
+        source = self.cwd / "module.py"
+        source.write_text("before\n")
+        subprocess.run(["git", "add", ".gitignore", "module.py"], cwd=self.cwd, check=True)
+        command = [sys.executable, "-c", "pass"]
+        session = self.init({
+            "mode": "implement", "objective": "x",
+            "acceptance_criteria": [{"id": "AC1", "statement": "pass", "validators": ["unit"]}],
+            "validators": [{"id": "unit", "command": command, "criterion_ids": ["AC1"]}],
+        })
+        def run_validator():
+            return run_script("validator_runner.py", None, "--session-dir", str(session),
+                              "--validator-id", "unit", "--criterion-id", "AC1", "--", *command,
+                              cwd=self.cwd)
+        self.assertEqual(run_validator().returncode, 0)
+        source.write_text("external edit\n")
+        gate = json.loads(run_script("stop_gate.py", {}, cwd=self.cwd).stdout)
+        self.assertEqual(gate["decision"], "continue")
+        run_script("post_invocation.py", {}, cwd=self.cwd)
+        state = json.loads((session / "state.json").read_text())
+        self.assertIn("AC1", state["pending_criteria"])
+        self.assertEqual(run_validator().returncode, 0)
+        self.assertEqual(json.loads(run_script("stop_gate.py", {}, cwd=self.cwd).stdout)["decision"], "allow")
+
+    @unittest.skipUnless(shutil.which("git"), "git unavailable")
+    def test_git_snapshot_tracks_content_index_and_untracked_files(self):
+        from validator_runner import git_snapshot
+        subprocess.run(["git", "init", "-q"], cwd=self.cwd, check=True)
+        (self.cwd / ".gitignore").write_text("ignored.tmp\n")
+        source = self.cwd / "tracked.py"
+        source.write_text("one")
+        subprocess.run(["git", "add", ".gitignore", "tracked.py"], cwd=self.cwd, check=True)
+        baseline = git_snapshot(self.cwd)
+        self.assertEqual(baseline["git_snapshot_status"], "captured")
+        source.write_text("two")
+        changed = git_snapshot(self.cwd)
+        self.assertNotEqual(baseline["working_tree_sha256"], changed["working_tree_sha256"])
+        subprocess.run(["git", "add", "tracked.py"], cwd=self.cwd, check=True)
+        staged = git_snapshot(self.cwd)
+        self.assertNotEqual(changed["working_tree_sha256"], staged["working_tree_sha256"])
+        extra = self.cwd / "extra.py"
+        extra.write_text("first")
+        first = git_snapshot(self.cwd)
+        extra.write_text("other")
+        second = git_snapshot(self.cwd)
+        self.assertNotEqual(first["working_tree_sha256"], second["working_tree_sha256"])
+        (self.cwd / "ignored.tmp").write_text("ignored artifact")
+        self.assertEqual(second, git_snapshot(self.cwd))
+
+    @unittest.skipUnless(shutil.which("git"), "git unavailable")
+    def test_git_snapshot_rejects_symlink_outside_workspace(self):
+        from validator_runner import git_snapshot
+        subprocess.run(["git", "init", "-q"], cwd=self.cwd, check=True)
+        with tempfile.TemporaryDirectory() as outside:
+            target = Path(outside) / "outside.txt"
+            target.write_text("outside")
+            try:
+                (self.cwd / "link.txt").symlink_to(target)
+            except OSError as error:
+                self.skipTest(f"symlinks unavailable: {error}")
+            self.assertEqual(git_snapshot(self.cwd)["git_snapshot_status"], "unavailable")
+            command = [sys.executable, "-c", "pass"]
+            session = self.init({
+                "mode": "implement", "objective": "x",
+                "validators": [{"id": "unit", "command": command}],
+            })
+            result = run_script("validator_runner.py", None, "--session-dir", str(session),
+                                "--validator-id", "unit", "--", *command, cwd=self.cwd)
+            self.assertEqual(result.returncode, 1, result.stderr)
+            entry = json.loads((session / "evidence.jsonl").read_text().splitlines()[-1])
+            self.assertEqual(entry["verdict"], "FAIL")
+            self.assertTrue(entry["source_snapshot_incomplete"])
+
+    @unittest.skipUnless(shutil.which("git"), "git unavailable")
+    def test_non_git_snapshot_is_not_reported_as_empty_tree(self):
+        from validator_runner import git_snapshot
+        snapshot = git_snapshot(self.cwd)
+        self.assertEqual(snapshot["git_snapshot_status"], "not_git")
+        self.assertIsNone(snapshot["working_tree_sha256"])
 
     def test_shell_mutations_emit_write_records(self):
         session = self.init({"mode": "implement", "objective": "x"})
@@ -244,8 +498,333 @@ class RuntimeTests(unittest.TestCase):
         writes = [e for e in entries if e.get("source") == "write"]
         self.assertEqual(len(writes), 3)
         for write in writes:
-            self.assertEqual(write["file"], "a.py")
+            self.assertEqual(write["file"], str((self.cwd / "a.py").resolve()))
             self.assertTrue(write["success"])
+
+    def test_allowed_mutation_stales_evidence_even_without_post_hook(self):
+        command = [sys.executable, "-c", "pass"]
+        session = self.init({
+            "mode": "implement", "objective": "x",
+            "acceptance_criteria": [{"id": "AC1", "statement": "pass", "validators": ["unit"]}],
+            "validators": [{"id": "unit", "command": command, "criterion_ids": ["AC1"]}],
+        })
+        result = run_script("validator_runner.py", None, "--session-dir", str(session),
+                            "--validator-id", "unit", "--criterion-id", "AC1", "--", *command,
+                            cwd=self.cwd)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        payload = {"toolCall": {"name": "write_to_file", "args": {"TargetFile": "new.py"}}}
+        pre = run_script("pre_tool.py", payload, cwd=self.cwd)
+        self.assertEqual(json.loads(pre.stdout)["decision"], "allow", pre.stdout)
+        (self.cwd / "new.py").write_text("changed without post hook")
+        gate = json.loads(run_script("stop_gate.py", {}, cwd=self.cwd).stdout)
+        self.assertEqual(gate["decision"], "continue")
+        entries = [json.loads(line) for line in (session / "evidence.jsonl").read_text().splitlines()]
+        intent = entries[-1]
+        self.assertEqual((intent["source"], intent["mutation_phase"]), ("write", "intent"))
+        Draft7Validator(json.loads((ROOT / "schemas/evidence.schema.json").read_text())).validate(intent)
+        rerun = run_script("validator_runner.py", None, "--session-dir", str(session),
+                           "--validator-id", "unit", "--criterion-id", "AC1", "--", *command,
+                           cwd=self.cwd)
+        self.assertEqual(rerun.returncode, 0, rerun.stderr)
+        self.assertEqual(json.loads(run_script("stop_gate.py", {}, cwd=self.cwd).stdout)["decision"], "allow")
+
+    def test_mutation_intent_anchor_failure_denies_before_action(self):
+        session = self.init({"mode": "implement", "objective": "x"})
+        anchors = self.cwd / ".test-user-home" / ".gravitas" / "anchors"
+        anchors.parent.mkdir(parents=True, exist_ok=True)
+        anchors.write_text("not a directory")
+        payload = {"toolCall": {"name": "write_to_file", "args": {"TargetFile": "new.py"}}}
+        pre = run_script("pre_tool.py", payload, cwd=self.cwd)
+        self.assertEqual(pre.returncode, 0, pre.stderr)
+        self.assertEqual(json.loads(pre.stdout)["decision"], "deny")
+        entry = json.loads((session / "evidence.jsonl").read_text().splitlines()[-1])
+        self.assertEqual(entry["mutation_phase"], "intent")
+        self.assertTrue(entry["anchor_pending"])
+        self.assertFalse((self.cwd / "new.py").exists())
+
+    def test_native_file_write_must_finish_before_validator_starts(self):
+        command = [sys.executable, "-c", "pass"]
+        session = self.init({
+            "mode": "implement", "objective": "x",
+            "acceptance_criteria": [{"id": "AC1", "statement": "pass", "validators": ["unit"]}],
+            "validators": [{"id": "unit", "command": command, "criterion_ids": ["AC1"]}],
+        }, conversation_id="native")
+        payload = {"conversationId": "native", "stepIdx": 8,
+                   "toolCall": {"name": "write_to_file", "args": {"TargetFile": "new.py", "CodeContent": "private content"}}}
+        self.assertEqual(json.loads(run_script("pre_tool.py", payload, cwd=self.cwd).stdout)["decision"], "allow")
+        args = ["--session-dir", str(session), "--validator-id", "unit", "--criterion-id", "AC1", "--", *command]
+        self.assertEqual(run_script("validator_runner.py", None, *args, cwd=self.cwd).returncode, 0)
+        self.assertEqual(json.loads(run_script("stop_gate.py", {"conversationId": "native"}, cwd=self.cwd).stdout)["decision"], "continue")
+        self.assertEqual(json.loads(run_script("post_tool.py", payload, cwd=self.cwd).stdout), {})
+        self.assertEqual(json.loads(run_script("stop_gate.py", {"conversationId": "native"}, cwd=self.cwd).stdout)["decision"], "continue")
+        self.assertEqual(run_script("validator_runner.py", None, *args, cwd=self.cwd).returncode, 0)
+        self.assertEqual(json.loads(run_script("stop_gate.py", {"conversationId": "native"}, cwd=self.cwd).stdout)["decision"], "allow")
+        entries = [json.loads(line) for line in (session / "evidence.jsonl").read_text().splitlines()]
+        events = [e for e in entries if e.get("mutation_kind") == "native_file"]
+        self.assertEqual([e["mutation_phase"] for e in events], ["intent", "completion"])
+        self.assertEqual(events[0]["mutation_id"], events[1]["mutation_id"])
+        self.assertNotIn("private content", (session / "evidence.jsonl").read_text())
+        for event in events:
+            Draft7Validator(json.loads((ROOT / "schemas/evidence.schema.json").read_text())).validate(event)
+
+    def test_native_file_mutation_requires_valid_step(self):
+        session = self.init({"mode": "implement", "objective": "x"}, conversation_id="native")
+        for step in (None, True, -1, "1"):
+            payload = {"conversationId": "native", "stepIdx": step,
+                       "toolCall": {"name": "write_to_file", "args": {"TargetFile": "new.py"}}}
+            self.assertEqual(json.loads(run_script("pre_tool.py", payload, cwd=self.cwd).stdout)["decision"], "deny")
+        self.assertEqual((session / "evidence.jsonl").read_text(), "")
+
+    def test_async_shell_intent_requires_idle_boundary_before_validation(self):
+        command = [sys.executable, "-c", "pass"]
+        session = self.init({
+            "mode": "implement", "objective": "x",
+            "acceptance_criteria": [{"id": "AC1", "statement": "pass", "validators": ["unit"]}],
+            "validators": [{"id": "unit", "command": command, "criterion_ids": ["AC1"]}],
+        }, conversation_id="native")
+        writer = [sys.executable, "-c", "from pathlib import Path; import time\nwhile not Path('release').exists(): time.sleep(0.01)\nPath('later.py').write_text('changed')"]
+        payload = {"conversationId": "native", "stepIdx": 12,
+                   "toolCall": {"name": "run_command", "args": {"CommandLine": shlex.join(writer)}}}
+        self.assertEqual(json.loads(run_script("pre_tool.py", payload, cwd=self.cwd).stdout)["decision"], "allow")
+        process = subprocess.Popen(writer, cwd=self.cwd)
+        self.addCleanup(lambda: process.kill() if process.poll() is None else None)
+        # The host can deliver this before the background writer exits.
+        self.assertEqual(json.loads(run_script("post_tool.py", payload, cwd=self.cwd).stdout), {})
+        args = ["--session-dir", str(session), "--validator-id", "unit", "--criterion-id", "AC1", "--", *command]
+        self.assertEqual(run_script("validator_runner.py", None, *args, cwd=self.cwd).returncode, 0)
+        self.assertIsNone(process.poll())
+        gate = json.loads(run_script("stop_gate.py", {"conversationId": "native"}, cwd=self.cwd).stdout)
+        self.assertEqual(gate["decision"], "continue")
+        (self.cwd / "release").write_text("go")
+        self.assertEqual(process.wait(timeout=5), 0)
+        self.assertEqual((self.cwd / "later.py").read_text(), "changed")
+        gate = json.loads(run_script("stop_gate.py", {"conversationId": "native", "fullyIdle": True}, cwd=self.cwd).stdout)
+        self.assertEqual(gate["decision"], "continue")
+        self.assertIn("reconciled", gate["reason"])
+        self.assertEqual(run_script("validator_runner.py", None, *args, cwd=self.cwd).returncode, 0)
+        gate = json.loads(run_script("stop_gate.py", {"conversationId": "native", "fullyIdle": True}, cwd=self.cwd).stdout)
+        self.assertEqual(gate["decision"], "allow")
+        events = [json.loads(line) for line in (session / "evidence.jsonl").read_text().splitlines()]
+        recorded = [entry for entry in events if entry.get("mutation_kind") in ("native_shell", "native_host")]
+        self.assertEqual([entry["mutation_phase"] for entry in recorded], ["intent", "reconciliation"])
+        schema = Draft7Validator(json.loads((ROOT / "schemas/evidence.schema.json").read_text()))
+        for entry in recorded:
+            schema.validate(entry)
+
+    def test_native_shell_mutation_requires_valid_step(self):
+        session = self.init({"mode": "implement", "objective": "x"}, conversation_id="native")
+        payload = {"conversationId": "native", "toolCall": {"name": "run_command", "args": {"CommandLine": "echo x > new.py"}}}
+        self.assertEqual(json.loads(run_script("pre_tool.py", payload, cwd=self.cwd).stdout)["decision"], "deny")
+        self.assertEqual((session / "evidence.jsonl").read_text(), "")
+
+    def test_shell_post_event_alone_cannot_close_mutation(self):
+        from gravitas_evidence import native_mutations_settled
+        identifier = "a" * 64
+        intent = {"source": "write", "mutation_kind": "native_shell", "mutation_phase": "intent", "mutation_id": identifier, "event_hash": "one"}
+        done = {**intent, "mutation_phase": "completion", "event_hash": "two"}
+        self.assertFalse(native_mutations_settled([intent]))
+        self.assertFalse(native_mutations_settled([intent, done]))
+
+    def test_ambiguous_native_file_events_never_prove_freshness(self):
+        from gravitas_evidence import is_fresh
+        identifier = "a" * 64
+        def event(phase, mutation_id=identifier):
+            return {"source": "write", "mutation_kind": "native_file", "mutation_phase": phase,
+                    "mutation_id": mutation_id, "timestamp": "2026-01-01T00:00:00+00:00"}
+        intent, done = event("intent"), event("completion")
+        for prefix in ([intent], [intent, event("completion", "b" * 64)],
+                       [intent, intent, done], [intent, done, done], [done, intent]):
+            with self.subTest(prefix=prefix):
+                prefix = [{**item, "event_hash": str(index)} for index, item in enumerate(prefix)]
+                validation = {"source": "validator", "validation_start_head": prefix[-1]["event_hash"],
+                              "timestamp": "2026-01-02T00:00:00+00:00"}
+                self.assertFalse(is_fresh(validation, [*prefix, validation]))
+
+    def test_idle_reconciliation_requires_new_validator_and_preserves_later_intents(self):
+        from gravitas_evidence import native_file_operations_settled
+        command = [sys.executable, "-c", "pass"]
+        session = self.init({
+            "mode": "implement", "objective": "x",
+            "acceptance_criteria": [{"id": "AC1", "statement": "pass", "validators": ["unit"]}],
+            "validators": [{"id": "unit", "command": command, "criterion_ids": ["AC1"]}],
+        }, conversation_id="native")
+        payload = {"conversationId": "native", "stepIdx": 8,
+                   "toolCall": {"name": "write_to_file", "args": {"TargetFile": "new.py"}}}
+        self.assertEqual(json.loads(run_script("pre_tool.py", payload, cwd=self.cwd).stdout)["decision"], "allow")
+        args = ["--session-dir", str(session), "--validator-id", "unit", "--criterion-id", "AC1", "--", *command]
+        self.assertEqual(run_script("validator_runner.py", None, *args, cwd=self.cwd).returncode, 0)
+        gate = json.loads(run_script("stop_gate.py", {"conversationId": "native", "fullyIdle": True}, cwd=self.cwd).stdout)
+        self.assertEqual(gate["decision"], "continue")
+        self.assertIn("reconciled", gate["reason"])
+        events = [json.loads(line) for line in (session / "evidence.jsonl").read_text().splitlines()]
+        reconciliation = events[-1]
+        Draft7Validator(json.loads((ROOT / "schemas/evidence.schema.json").read_text())).validate(reconciliation)
+        self.assertTrue(native_file_operations_settled(events))
+        later = {**events[0], "event_hash": "b" * 64}
+        self.assertFalse(native_file_operations_settled([events[0], later, reconciliation]))
+        self.assertEqual(run_script("validator_runner.py", None, *args, cwd=self.cwd).returncode, 0)
+        gate = json.loads(run_script("stop_gate.py", {"conversationId": "native", "fullyIdle": True}, cwd=self.cwd).stdout)
+        self.assertEqual(gate["decision"], "allow")
+
+    def test_denied_mutation_does_not_record_intent(self):
+        session = self.init({"mode": "plan", "objective": "x"})
+        payload = {"toolCall": {"name": "write_to_file", "args": {"TargetFile": "new.py"}}}
+        pre = run_script("pre_tool.py", payload, cwd=self.cwd)
+        self.assertEqual(json.loads(pre.stdout)["decision"], "deny")
+        self.assertEqual((session / "evidence.jsonl").read_text(), "")
+
+    def test_approval_gated_mutation_records_intent_without_command(self):
+        session = self.init({"mode": "implement", "objective": "x"})
+        payload = {"toolCall": {"name": "run_command", "args": {"CommandLine": "rm private.txt"}}}
+        pre = run_script("pre_tool.py", payload, cwd=self.cwd)
+        self.assertEqual(json.loads(pre.stdout)["decision"], "force_ask")
+        entry = json.loads((session / "evidence.jsonl").read_text().splitlines()[-1])
+        self.assertEqual(entry["mutation_phase"], "intent")
+        self.assertNotIn("command", entry)
+
+    def test_uncorrelated_validator_post_remains_conservatively_stale(self):
+        command = [sys.executable, "-c", "pass"]
+        session = self.init({
+            "mode": "implement", "objective": "x",
+            "acceptance_criteria": [{"id": "AC1", "statement": "pass", "validators": ["unit"]}],
+            "validators": [{"id": "unit", "command": command, "criterion_ids": ["AC1"]}],
+        })
+        runner_args = ["--session-dir", str(session), "--validator-id", "unit",
+                       "--criterion-id", "AC1", "--", *command]
+        enclosing = shlex.join([sys.executable, str(SCRIPTS / "validator_runner.py"), *runner_args])
+        payload = {"stepIdx": 3, "toolCall": {"name": "run_command", "args": {"CommandLine": enclosing}}}
+        self.assertEqual(json.loads(run_script("pre_tool.py", payload, cwd=self.cwd).stdout)["decision"], "allow")
+        validator = run_script("validator_runner.py", None, *runner_args, cwd=self.cwd)
+        self.assertEqual(validator.returncode, 0, validator.stderr)
+        self.assertEqual(json.loads(run_script("stop_gate.py", {}, cwd=self.cwd).stdout)["decision"], "allow")
+        self.assertEqual(json.loads(run_script("post_tool.py", payload, cwd=self.cwd).stdout), {})
+        self.assertEqual(json.loads(run_script("stop_gate.py", {}, cwd=self.cwd).stdout)["decision"], "continue")
+
+    @unittest.skipUnless(shutil.which("git"), "git unavailable")
+    def test_native_validator_is_bound_to_synchronous_host_call(self):
+        command = [sys.executable, "-c", "pass"]
+        session = self.init({
+            "mode": "implement", "objective": "x",
+            "acceptance_criteria": [{"id": "AC1", "statement": "pass", "validators": ["unit"]}],
+            "validators": [{"id": "unit", "command": command, "criterion_ids": ["AC1"]}],
+        }, conversation_id="native-validator")
+        (self.cwd / ".gitignore").write_text(".test-user-home/\n")
+        subprocess.run(["git", "init", "-q"], cwd=self.cwd, check=True)
+        user_command = shlex.join([
+            "gravitas", "validator", "--native", "--session-dir", str(session),
+            "--validator-id", "unit", "--criterion-id", "AC1", "--", *command,
+        ])
+        payload = {
+            "conversationId": "native-validator", "stepIdx": 21,
+            "toolCall": {"name": "run_command", "args": {"CommandLine": user_command}},
+        }
+        pre = run_script("pre_tool.py", payload, cwd=self.cwd)
+        self.assertEqual(pre.returncode, 0, pre.stderr)
+        decision = json.loads(pre.stdout)
+        self.assertEqual(decision["decision"], "allow", pre.stdout)
+        rewritten = decision["overwrite"]
+        self.assertEqual(rewritten["WaitMsBeforeAsync"], 310_000)
+        self.assertFalse(rewritten["RunPersistent"])
+
+        env = os.environ.copy()
+        env["HOME"] = str(self.cwd / ".test-user-home")
+        actual = subprocess.run(shlex.split(rewritten["CommandLine"]), cwd=self.cwd,
+                                env=env, text=True, capture_output=True, check=False)
+        self.assertEqual(actual.returncode, 0, actual.stderr + actual.stdout)
+        post_payload = {
+            **payload,
+            "toolCall": {"name": "run_command", "args": {
+                **payload["toolCall"]["args"], **rewritten,
+            }},
+            "success": True,
+        }
+        post = run_script("post_tool.py", post_payload, cwd=self.cwd)
+        self.assertEqual(json.loads(post.stdout), {})
+        gate = json.loads(run_script("stop_gate.py", {"conversationId": "native-validator"}, cwd=self.cwd).stdout)
+        self.assertEqual(gate["decision"], "allow", gate)
+
+        entries = [json.loads(line) for line in (session / "evidence.jsonl").read_text().splitlines()]
+        native = [entry for entry in entries if entry.get("mutation_kind") == "native_validator"]
+        self.assertEqual([entry["mutation_phase"] for entry in native], ["intent", "completion"])
+        validator = next(entry for entry in entries if entry.get("source") == "validator")
+        self.assertLess(entries.index(native[0]), entries.index(validator))
+        self.assertLess(entries.index(validator), entries.index(native[1]))
+        schema = Draft7Validator(json.loads((ROOT / "schemas/evidence.schema.json").read_text()))
+        for entry in [*native, validator]:
+            schema.validate(entry)
+
+    @unittest.skipUnless(shutil.which("git"), "git unavailable")
+    def test_native_validator_post_before_owned_run_cannot_satisfy_freshness(self):
+        command = [sys.executable, "-c", "pass"]
+        session = self.init({
+            "mode": "implement", "objective": "x",
+            "acceptance_criteria": [{"id": "AC1", "statement": "pass", "validators": ["unit"]}],
+            "validators": [{"id": "unit", "command": command, "criterion_ids": ["AC1"]}],
+        }, conversation_id="native-validator-order")
+        (self.cwd / ".gitignore").write_text(".test-user-home/\n")
+        subprocess.run(["git", "init", "-q"], cwd=self.cwd, check=True)
+        user_command = shlex.join([
+            "gravitas", "validator", "--native", "--session-dir", str(session),
+            "--validator-id", "unit", "--criterion-id", "AC1", "--", *command,
+        ])
+        payload = {
+            "conversationId": "native-validator-order", "stepIdx": 22,
+            "toolCall": {"name": "run_command", "args": {"CommandLine": user_command}},
+        }
+        pre = json.loads(run_script("pre_tool.py", payload, cwd=self.cwd).stdout)
+        self.assertEqual(pre["decision"], "allow")
+        post_payload = {
+            **payload,
+            "toolCall": {"name": "run_command", "args": {
+                **payload["toolCall"]["args"], **pre["overwrite"],
+            }},
+            "success": True,
+        }
+        run_script("post_tool.py", post_payload, cwd=self.cwd)
+        env = os.environ.copy()
+        env["HOME"] = str(self.cwd / ".test-user-home")
+        actual = subprocess.run(shlex.split(pre["overwrite"]["CommandLine"]), cwd=self.cwd,
+                                env=env, text=True, capture_output=True, check=False)
+        self.assertNotEqual(actual.returncode, 0)
+        self.assertIn("must start immediately after", actual.stderr)
+        gate = json.loads(run_script("stop_gate.py", {"conversationId": "native-validator-order"}, cwd=self.cwd).stdout)
+        self.assertEqual(gate["decision"], "continue")
+
+    def test_native_validator_form_requires_host_hook(self):
+        result = subprocess.run([
+            sys.executable, str(ROOT / "gravitas_cli.py"), "validator", "--native",
+            "--session-dir", str(self.cwd / ".gravitas" / "sessions" / "missing"),
+            "--validator-id", "unit", "--", sys.executable, "-c", "pass",
+        ], cwd=self.cwd, text=True, capture_output=True, check=False)
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("Antigravity PreToolUse hook", result.stderr)
+
+    @unittest.skipUnless(shutil.which("git"), "git unavailable")
+    def test_sequential_native_validators_preserve_prior_pass(self):
+        command = [sys.executable, "-c", "pass"]
+        session = self.init({
+            "mode": "implement", "objective": "x",
+            "acceptance_criteria": [{"id": "AC1", "statement": "pass", "validators": ["one", "two"]}],
+            "validators": [{"id": name, "command": command, "criterion_ids": ["AC1"]} for name in ("one", "two")],
+        }, conversation_id="native-sequential")
+        (self.cwd / ".gitignore").write_text(".test-user-home/\n")
+        subprocess.run(["git", "init", "-q"], cwd=self.cwd, check=True)
+        env = os.environ.copy()
+        env["HOME"] = str(self.cwd / ".test-user-home")
+        for step, name in enumerate(("one", "two")):
+            user_command = shlex.join(["gravitas", "validator", "--native", "--session-dir", str(session),
+                                       "--validator-id", name, "--criterion-id", "AC1", "--", *command])
+            payload = {"conversationId": "native-sequential", "stepIdx": step,
+                       "toolCall": {"name": "run_command", "args": {"CommandLine": user_command}}}
+            pre = json.loads(run_script("pre_tool.py", payload, cwd=self.cwd).stdout)
+            self.assertEqual(pre["decision"], "allow", pre)
+            actual = subprocess.run(shlex.split(pre["overwrite"]["CommandLine"]), cwd=self.cwd,
+                                    env=env, text=True, capture_output=True, check=False)
+            self.assertEqual(actual.returncode, 0, actual.stderr + actual.stdout)
+            payload["toolCall"]["args"].update(pre["overwrite"])
+            self.assertEqual(json.loads(run_script("post_tool.py", payload, cwd=self.cwd).stdout), {})
+        gate = json.loads(run_script("stop_gate.py", {"conversationId": "native-sequential"}, cwd=self.cwd).stdout)
+        self.assertEqual(gate["decision"], "allow", gate)
 
     def test_shell_mutation_invalidates_prior_validator_pass_end_to_end(self):
         session = self.init({
@@ -380,8 +959,8 @@ class RuntimeTests(unittest.TestCase):
             "source": "read", "file": str(target),
             "file_sha256": hashlib.sha256(target.read_bytes()).hexdigest(),
         }) + "\n")
-        first_payload = {"conversationId": "conversation-a", "toolCall": {"name": "write_to_file", "args": {"TargetFile": "existing.py"}}}
-        second_payload = {"conversationId": "conversation-b", "toolCall": {"name": "write_to_file", "args": {"TargetFile": "existing.py"}}}
+        first_payload = {"conversationId": "conversation-a", "stepIdx": 1, "toolCall": {"name": "write_to_file", "args": {"TargetFile": "existing.py"}}}
+        second_payload = {"conversationId": "conversation-b", "stepIdx": 1, "toolCall": {"name": "write_to_file", "args": {"TargetFile": "existing.py"}}}
         self.assertEqual(json.loads(run_script("pre_tool.py", first_payload, cwd=self.cwd).stdout)["decision"], "allow")
         self.assertEqual(json.loads(run_script("pre_tool.py", second_payload, cwd=self.cwd).stdout)["decision"], "deny")
         self.assertNotEqual(first, second)
@@ -404,6 +983,39 @@ class RuntimeTests(unittest.TestCase):
         self.init({"mode": "implement", "objective": "x"})
         decision = json.loads(run_script("stop_gate.py", {"fullyIdle": False}, cwd=self.cwd).stdout)
         self.assertEqual(decision["decision"], "continue")
+
+    def test_advisory_session_waits_for_idle_before_completion(self):
+        self.init({"mode": "research", "objective": "x", "advisory": True})
+        for idle in (False, None, "true"):
+            with self.subTest(idle=idle):
+                decision = json.loads(run_script("stop_gate.py", {"fullyIdle": idle}, cwd=self.cwd).stdout)
+                self.assertEqual(decision["decision"], "continue")
+                self.assertIn("background work" if idle is False else "idle status is invalid", decision["reason"])
+        # Start a fresh attempt without exhausting the stop circuit breaker.
+        (self.cwd / ".gravitas" / "sessions" / "test-task" / "stop_gate.log").unlink()
+        decision = json.loads(run_script("stop_gate.py", {"fullyIdle": True}, cwd=self.cwd).stdout)
+        self.assertEqual(decision["decision"], "allow")
+        self.assertFalse(decision.get("unverified", False))
+
+    def test_advisory_session_waits_for_registered_work(self):
+        session = self.init({"mode": "research", "objective": "x", "advisory": True})
+        state_path = session / "state.json"
+        state = json.loads(state_path.read_text())
+        state["child_sessions"] = [{"key": "nested-child", "status": "running"}]
+        state_path.write_text(json.dumps(state))
+        decision = json.loads(run_script("stop_gate.py", {"fullyIdle": True}, cwd=self.cwd).stdout)
+        self.assertEqual(decision["decision"], "continue")
+        self.assertIn("nested-child", decision["reason"])
+        state["child_sessions"][0]["status"] = "complete"
+        state["background_tasks"] = [{"status": "running"}]
+        state_path.write_text(json.dumps(state))
+        decision = json.loads(run_script("stop_gate.py", {"fullyIdle": True}, cwd=self.cwd).stdout)
+        self.assertEqual(decision["decision"], "continue")
+        self.assertIn("background task", decision["reason"])
+        state["background_tasks"][0]["status"] = "complete"
+        state_path.write_text(json.dumps(state))
+        decision = json.loads(run_script("stop_gate.py", {"fullyIdle": True}, cwd=self.cwd).stdout)
+        self.assertEqual(decision["decision"], "allow")
 
     def test_state_and_stop_gate_require_external_evidence(self):
         session = self.init({

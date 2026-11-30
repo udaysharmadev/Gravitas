@@ -76,12 +76,23 @@ WRITE_TOOLS = frozenset({
     "write_to_file", "replace_file_content", "multi_replace_file_content",
 })
 
+#: Antigravity collaboration tools. They are visible to policy and to the
+#: child-session lifecycle, but they do not mutate the workspace by themselves.
+DELEGATE_TOOLS = frozenset({"invoke_subagent"})
+TASK_TOOLS = frozenset({
+    "define_subagent", "manage_subagents", "manage_task", "send_message",
+    "schedule", "ask_permission", "list_permissions",
+})
+
 #: Aliases observed on real hosts (fixture-pinned in tests/fixtures/).
 #: Unknown tool names normalize to kind "other": visible, never gated.
 TOOL_ALIASES = {
     "edit_file": "write_to_file",
     "write_file": "write_to_file",
     "create_file": "write_to_file",
+    "invoke_subagents": "invoke_subagent",
+    "browser_subagent": "invoke_subagent",
+    "browser_subagents": "invoke_subagent",
 }
 
 SHELL_TOOLS = frozenset({"run_command"})
@@ -97,6 +108,10 @@ def target_file(tool: str, args: dict) -> str:
         return str(args.get("AbsolutePath", args.get("absolute_path", "")))
     if tool == "list_dir":
         return str(args.get("DirectoryPath", args.get("directory_path", "")))
+    if tool == "grep_search":
+        return str(args.get("SearchPath", args.get("search_path", "")))
+    if tool == "find_by_name":
+        return str(args.get("SearchDirectory", args.get("search_directory", "")))
     return str(args.get("TargetFile", args.get("target_file", "")))
 
 
@@ -804,6 +819,12 @@ def normalize(tool: str, args: dict, *, host_metadata: dict | None = None) -> Ac
                       raw_command=command, mutation=result["mutation"],
                       network_target="network" if result.get("network") else "",
                       host_metadata={**meta, "shell_reason": result.get("reason", "")})
+    if tool in DELEGATE_TOOLS:
+        return Action(kind="other", tool=tool, mutation="none",
+                      host_metadata={**meta, "delegation": True})
+    if tool in TASK_TOOLS:
+        return Action(kind="other", tool=tool, mutation="none",
+                      host_metadata={**meta, "task_control": True})
     return Action(kind="other", tool=tool, mutation="none", host_metadata=meta)
 
 
