@@ -108,6 +108,37 @@ class RepoGraphTests(unittest.TestCase):
         self.assertIn("module.py", index["files"])
         self.assertEqual(index["limitations"], [])
 
+    def test_corrupted_index_cache_is_rebuilt(self):
+        temp, root = make_repo()
+        self.addCleanup(temp.cleanup)
+        valid = get_index(root)
+        cache = root / ".gravitas" / "repo-index.json"
+        cases = [
+            b"{\"version\":", b"\xff",
+            json.dumps({**valid, "files": []}).encode(),
+            json.dumps({**valid, "files": {"module.py": None}}).encode(),
+            json.dumps({**valid, "limitations": [None]}).encode(),
+            json.dumps({**valid, "files": {"../outside.py": valid["files"]["module.py"]}}).encode(),
+            json.dumps({**valid, "files": {"module.py": {**valid["files"]["module.py"], "imports": 1}}}).encode(),
+        ]
+        for data in cases:
+            with self.subTest(data=data[:80]):
+                cache.write_bytes(data)
+                rebuilt = get_index(root, refresh=False)
+                self.assertIn("connect", rebuilt["files"]["module.py"]["symbols"])
+                self.assertEqual(rebuilt["limitations"], [])
+
+    def test_failed_cache_replace_preserves_previous_complete_index(self):
+        temp, root = make_repo()
+        self.addCleanup(temp.cleanup)
+        original = get_index(root)
+        cache = root / ".gravitas" / "repo-index.json"
+        with patch.object(gravitas_repo.os, "replace", side_effect=OSError("interrupted")):
+            with self.assertRaises(OSError):
+                gravitas_repo.save_index(root, {**original, "files": {}})
+        self.assertEqual(json.loads(cache.read_text()), original)
+        self.assertEqual(list(cache.parent.glob(".repo-index.json.*")), [])
+
     def test_unreadable_and_large_sources_are_reported_and_recovered(self):
         temp, root = make_repo()
         self.addCleanup(temp.cleanup)
