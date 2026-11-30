@@ -6,9 +6,9 @@
   reports exactly what was dropped (line counts + digest). Critical
   identifiers are never paraphrased -- they are either kept or the drop
   is declared.
-- :func:`summarize_session`: rebuild the durable compact state from
-  contract.json, state.json, coverage.json, evidence.jsonl, and
-  failures.jsonl. Every structured field from the recovery contract is
+- :func:`summarize_session`: rebuild criterion states from the contract and
+  verified evidence ledger, plus durable state and failure records. Every
+  structured field from the recovery contract is
   present; free-text values are quoted verbatim (truncated, never
   rewritten).
 """
@@ -89,23 +89,34 @@ def summarize_session(session_dir: Path) -> dict:
     session_dir = Path(session_dir)
     contract = _read_json(session_dir / "contract.json", {})
     state = _read_json(session_dir / "state.json", {})
-    coverage = _read_json(session_dir / "coverage.json", {})
     evidence = _read_jsonl(session_dir / "evidence.jsonl")
     failures = _read_jsonl(session_dir / "failures.jsonl")
+
+    from evidence_chain import verify_with_anchor
+    from gravitas_evidence import criterion_states
+
+    if not (session_dir / "evidence.jsonl").is_file():
+        evidence_valid, evidence_reason = False, "evidence ledger is missing"
+    elif session_dir.name.startswith("opencode-"):
+        # The directory contains only a hash of the OpenCode session ID;
+        # without the original ID its separate completion log cannot be
+        # filtered reliably, so recovery must not declare a fresh PASS.
+        evidence_valid, evidence_reason = False, "OpenCode completion identity unavailable during recovery"
+    else:
+        evidence_valid, evidence_reason = verify_with_anchor(session_dir)
+    states = criterion_states(contract, evidence if evidence_valid else [])
 
     criteria = contract.get("acceptance_criteria", [])
     criterion_status = {}
     for index, criterion in enumerate(criteria, 1):
         identifier = criterion.get("id") if isinstance(criterion, dict) else f"AC{index}"
         statement = criterion.get("statement") if isinstance(criterion, dict) else str(criterion)
-        status = coverage.get(identifier, "PENDING")
-        if status not in ("PENDING", "SUPPORTED", "PASS", "FAIL", "BLOCKED", "UNVERIFIABLE"):
-            status = "PENDING"
+        status = states.get(identifier, {}).get("status", "PENDING")
         criterion_status[identifier] = {"statement": statement, "status": status}
 
     validators = []
     latest_evidence = None
-    for entry in evidence:
+    for entry in evidence if evidence_valid else []:
         if entry.get("source") == "validator" and isinstance(entry.get("validator_id"), str):
             validators.append({
                 "validator_id": entry["validator_id"],
@@ -136,6 +147,7 @@ def summarize_session(session_dir: Path) -> dict:
         "session": session_dir.name,
         "objective": contract.get("objective"),
         "mode": contract.get("mode"),
+        "evidence_integrity": {"valid": evidence_valid, "reason": evidence_reason},
         "acceptance_criteria": criterion_status,
         "allowed_scope": contract.get("allowed_write_scope", []),
         "phase": state.get("phase"),

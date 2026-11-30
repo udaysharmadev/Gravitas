@@ -148,7 +148,7 @@ class SummaryTests(unittest.TestCase):
             "error": "pytest exit 1: src/auth/login.py:42 AssertionError"}) + "\n")
         summary = summarize_session(session)
         self.assertEqual(summary["objective"], "fix login redirect")
-        self.assertEqual(summary["acceptance_criteria"]["AC-login"]["status"], "PASS")
+        self.assertEqual(summary["acceptance_criteria"]["AC-login"]["status"], "PENDING")
         self.assertEqual(summary["acceptance_criteria"]["AC-login"]["statement"],
                           "login redirects to /home")
         self.assertEqual(summary["allowed_scope"], ["src/auth/"])
@@ -168,6 +168,81 @@ class SummaryTests(unittest.TestCase):
         self.assertEqual(context["summary"]["objective"], "x")
         self.assertIn("acceptance_criteria", context["summary"])
         self.assertIn("failed_approaches", context["summary"])
+
+    def test_resume_recomputes_freshness_and_rejects_invalid_ledger(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cwd = Path(tmp)
+            command = [sys.executable, "-c", "pass"]
+            session = self.init(cwd, {
+                "mode": "implement", "objective": "verify recovery",
+                "acceptance_criteria": [{"id": "AC1", "statement": "pass", "validators": ["unit"]}],
+                "validators": [{"id": "unit", "command": command, "criterion_ids": ["AC1"]}],
+            })
+            result = test_runtime.run_script("validator_runner.py", None, "--session-dir", str(session),
+                                             "--validator-id", "unit", "--criterion-id", "AC1",
+                                             "--", *command, cwd=cwd)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            def resume():
+                output = test_runtime.run_script("resume_session.py", None, "--session-dir", str(session), cwd=cwd)
+                self.assertEqual(output.returncode, 0, output.stderr)
+                return json.loads(output.stdout)
+            before = resume()
+            self.assertEqual(before["completed_criteria"], ["AC1"])
+            self.assertTrue(before["summary"]["evidence_integrity"]["valid"])
+            test_runtime.run_script("post_tool.py", {"toolCall": {"name": "write_to_file",
+                                     "args": {"TargetFile": "changed.py"}}}, cwd=cwd)
+            (session / "coverage.json").write_text(json.dumps({"AC1": "PASS"}))
+            stale = resume()
+            self.assertEqual(stale["completed_criteria"], [])
+            self.assertEqual(stale["pending_criteria"], ["AC1"])
+            self.assertEqual(stale["summary"]["acceptance_criteria"]["AC1"]["status"], "PENDING")
+            with (session / "evidence.jsonl").open("a") as ledger:
+                ledger.write("corrupt\n")
+            broken = resume()
+            self.assertFalse(broken["summary"]["evidence_integrity"]["valid"])
+            self.assertEqual(broken["completed_criteria"], [])
+            post = test_runtime.run_script("post_invocation.py", {}, cwd=cwd)
+            self.assertEqual(post.returncode, 0, post.stderr)
+            self.assertEqual(json.loads((session / "coverage.json").read_text()), {"AC1": "PENDING"})
+
+    @unittest.skipUnless(shutil.which("git"), "git unavailable")
+    def test_resume_detects_external_source_edit_without_hook_event(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cwd = Path(tmp)
+            subprocess.run(["git", "init", "-q"], cwd=cwd, check=True)
+            (cwd / ".gitignore").write_text(".test-user-home/\n")
+            target = cwd / "source.py"
+            target.write_text("before\n")
+            command = [sys.executable, "-c", "pass"]
+            session = self.init(cwd, {
+                "mode": "implement", "objective": "verify external edit",
+                "acceptance_criteria": [{"id": "AC1", "statement": "pass", "validators": ["unit"]}],
+                "validators": [{"id": "unit", "command": command, "criterion_ids": ["AC1"]}],
+            })
+            result = test_runtime.run_script("validator_runner.py", None, "--session-dir", str(session),
+                                             "--validator-id", "unit", "--criterion-id", "AC1",
+                                             "--", *command, cwd=cwd)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            target.write_text("after\n")
+            output = test_runtime.run_script("resume_session.py", None, "--session-dir", str(session), cwd=cwd)
+            self.assertEqual(output.returncode, 0, output.stderr)
+            resumed = json.loads(output.stdout)
+            self.assertEqual(resumed["completed_criteria"], [])
+            self.assertEqual(resumed["pending_criteria"], ["AC1"])
+
+    def test_opencode_recovery_cannot_assume_completion_log_is_absent(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            session = Path(tmp) / "opencode-abc"
+            session.mkdir()
+            (session / "contract.json").write_text(json.dumps({
+                "acceptance_criteria": [{"id": "AC1", "statement": "pass"}],
+            }))
+            (session / "evidence.jsonl").write_text("")
+            (session / "coverage.json").write_text(json.dumps({"AC1": "PASS"}))
+            summary = summarize_session(session)
+            self.assertFalse(summary["evidence_integrity"]["valid"])
+            self.assertIn("OpenCode", summary["evidence_integrity"]["reason"])
+            self.assertEqual(summary["acceptance_criteria"]["AC1"]["status"], "PENDING")
 
     def test_summarize_cli(self):
         temp = tempfile.TemporaryDirectory()
