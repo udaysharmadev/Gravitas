@@ -722,6 +722,16 @@ def cmd_explain(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_proof(args: argparse.Namespace) -> int:
+    """Build or verify a redacted completion receipt from trusted evidence."""
+    try:
+        from gravitas_proof import main as proof_main
+    except ModuleNotFoundError:
+        print(json.dumps({"error": f"runtime assets not found under {ROOT}"}))
+        return 1
+    return proof_main(args)
+
+
 def cmd_migrate(args: argparse.Namespace) -> int:
     """Normalize legacy session contracts in place (mode aliases only)."""
     try:
@@ -846,6 +856,12 @@ def main() -> int:
     explain.add_argument("--session-dir", required=True)
     explain.add_argument("--json", action="store_true", help="Emit machine-readable summary instead of text")
     explain.set_defaults(func=cmd_explain)
+    proof = sub.add_parser("proof", help="Build or verify a redacted, evidence-bound completion receipt")
+    proof.add_argument("--session-dir", help="Session directory (defaults to the latest session in the current project)")
+    proof.add_argument("--json", action="store_true", help="Emit the full machine-readable receipt")
+    proof.add_argument("--output", help="Write the machine-readable receipt to this file")
+    proof.add_argument("--verify", nargs="?", const="", help="Verify a saved receipt (default: .gravitas/proof.json)")
+    proof.set_defaults(func=cmd_proof)
     migrate = sub.add_parser("migrate", help="Migrate legacy session contracts (mode aliases, schema hygiene)")
     migrate.add_argument("--root", default=".")
     migrate.set_defaults(func=cmd_migrate)
