@@ -128,6 +128,12 @@ not a sandbox — see `SECURITY.md`.
 
 Validator discovery (project config + binaries, never language
 stereotypes) feeds escalation: targeted → impact → suite → full.
+For changed files that are not indexed, a failed index read, or truncated
+dependency results, `gravitas validators` reports the uncertainty and recommends
+the discovered suite validators. An empty catalog cannot supply a test suite.
+Dependency edges are heuristic; a graph without these reported problems is not
+proof that every dependency was found. Plans are recommendations, not executed
+validation evidence.
 Reproduction-first debugging (`gravitas repro --phase before/after`);
 deterministic edge-case expansion for strict/security work. Reproducer
 contracts may pin argv by ID; otherwise the after run must use the exact

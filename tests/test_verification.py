@@ -132,6 +132,22 @@ class EscalationTests(unittest.TestCase):
         self.assertTrue(plan["rungs"]["full"]["validators"])
         self.assertEqual(plan["rungs"]["full"]["ci"], ["ci.yml"])
 
+    def test_uncertain_graph_expands_to_suite_even_at_targeted_depth(self):
+        uncertainty = [{"reason": "target-not-indexed", "target": "deleted.py"}]
+        plan = escalation_plan(self.catalog(), verification_depth="targeted",
+                               changed=["deleted.py"], related={}, graph_uncertainty=uncertainty)
+        self.assertEqual(plan["graph_uncertainty"], uncertainty)
+        self.assertIn("dependency-graph-uncertain", plan["reasons"])
+        self.assertEqual(plan["rungs"]["suite"]["validators"], ["pytest", "ruff"])
+        self.assertFalse(plan["rungs"]["full"]["validators"])
+
+    def test_uncertain_graph_reports_when_no_test_suite_is_available(self):
+        plan = escalation_plan({"validators": [], "ci": []}, verification_depth="targeted",
+                               changed=["deleted.py"], related={},
+                               graph_uncertainty=[{"reason": "index-unavailable"}])
+        self.assertEqual(plan["rungs"]["suite"]["validators"], [])
+        self.assertIn("no test validators discovered", plan["rungs"]["suite"]["note"])
+
 
 class EvidenceStateTests(unittest.TestCase):
     def contract(self):
