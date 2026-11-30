@@ -80,6 +80,45 @@ def isolate_anchors(test, root):
 
 
 class DeriveTests(unittest.TestCase):
+    def test_parallel_spawn_with_overlapping_scope_becomes_explicitly_advisory(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            parent = Path(tmp) / "parent"
+            parent.mkdir()
+            (parent / "state.json").write_text("{}")
+            specs = [{"Role": "coder", "Prompt": "First"}, {"Role": "coder", "Prompt": "Second"}]
+            with patch.object(child_session, "PENDING_ROOT", Path(tmp) / "pending"):
+                pending, updated = child_session.register_pending_spawns(parent, PARENT, specs)
+            self.assertEqual(pending[0]["contract"]["mode"], "implement")
+            self.assertEqual(pending[1]["contract"]["mode"], "research")
+            self.assertEqual(pending[1]["contract"]["allowed_write_scope"], [])
+            self.assertIn("overlapping or unknown write scope", updated[1]["Prompt"])
+            state = json.loads((parent / "state.json").read_text())
+            self.assertEqual([child["scope"] for child in state["child_sessions"]], [["."], []])
+
+    def test_scope_registration_is_atomic_and_detects_containment(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            parent = Path(tmp) / "parent"
+            parent.mkdir()
+            (parent / "state.json").write_text("{}")
+            scope = str(Path(tmp) / "src")
+            def attempt(index):
+                try:
+                    register_child(parent, f"child-{index}", ["AC1"], scope=[scope])
+                    return True
+                except child_session.ChildScopeConflict:
+                    return False
+            with ThreadPoolExecutor(max_workers=8) as pool:
+                results = list(pool.map(attempt, range(8)))
+            self.assertEqual(sum(results), 1)
+            with self.assertRaises(child_session.ChildScopeConflict):
+                register_child(parent, "nested", ["AC1"], scope=[scope + "/nested"])
+            register_child(parent, "separate", ["AC1"], scope=[str(Path(tmp) / "other")])
+            register_child(parent, "reader", [], scope=[])
+
+    def test_scope_overlap_respects_case_insensitive_volumes(self):
+        with patch("gravitas_policy.case_insensitive_fs", return_value=True):
+            self.assertTrue(child_session.scopes_overlap(["src/API"], ["src/api/nested"]))
+
     def test_valid_child_contract(self):
         child = derive_child_contract(
             PARENT, scope=["."], criteria=["AC1"], mode="implement",

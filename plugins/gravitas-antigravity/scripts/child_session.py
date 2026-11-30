@@ -44,11 +44,29 @@ from pathlib import Path
 from evidence_chain import append_evidence, sha256, verify_with_anchor
 from gravitas_action import canonical_path
 from gravitas_evidence import criterion_states
-from gravitas_policy import MODES, MODE_ALIASES, READ_ONLY_MODES, normalize_mode
+from gravitas_policy import MODES, MODE_ALIASES, READ_ONLY_MODES, normalize_mode, target_in_scope
 from session_context import SESSION_ROOT, conversation_key, session_dir_for_payload
 
 PENDING_ROOT = Path(".gravitas") / "pending-children"
 CHILD_MARKER = re.compile(r"\[GRAVITAS-CHILD:([A-Za-z0-9._-]+)\]")
+
+
+class ChildScopeConflict(ValueError):
+    """An active sibling has overlapping or unknown write authority."""
+
+
+def scopes_overlap(first: list, second: list) -> bool:
+    """Conservatively compare canonical file and directory scope entries."""
+    if not isinstance(first, list) or not isinstance(second, list):
+        return True
+    try:
+        if any(not isinstance(item, str) or not item for item in first + second):
+            return True
+        roots = [Path.cwd().resolve()]
+        return any(target_in_scope(a, [b], roots) or target_in_scope(b, [a], roots)
+                   for a in first for b in second)
+    except (OSError, ValueError, RuntimeError):
+        return True
 
 #: Roles whose work is advisory: they may inspect and report, but they do
 #: not own parent acceptance criteria. Anything else is treated as an
@@ -224,6 +242,8 @@ def validate_child_authority(session_dir: Path, contract: dict) -> None:
                 or matching[0].get("pending_key") != contract.get("child_key")
                 or matching[0].get("criteria") != [item["id"] for item in contract["acceptance_criteria"]]):
             raise ValueError("child authority is not registered with its parent")
+        if "scope" in matching[0] and matching[0]["scope"] != contract.get("allowed_write_scope"):
+            raise ValueError("child scope differs from its parent registration")
         session_dir, contract = parent_dir, parent
 
 
@@ -388,6 +408,7 @@ def register_pending_spawns(
             )
         child_key = f"child-{uuid.uuid4().hex[:12]}"
         pending = write_pending_child(parent_session_dir, child_key, contract, prompt)
+        conflict = False
         try:
             register_child(
                 parent_session_dir,
@@ -396,13 +417,23 @@ def register_pending_spawns(
                 label=contract.get("role", ""),
                 status="pending",
                 authority=authority_digest(contract),
+                scope=contract["allowed_write_scope"],
             )
-        except ValueError:
-            pass
+        except ChildScopeConflict:
+            conflict = True
+            contract = plan_child_contract(
+                parent_contract, {**spec, "ReadOnly": True}, parent_session=parent_session_dir.name, index=index
+            )
+            pending = write_pending_child(parent_session_dir, child_key, contract, prompt)
+            register_child(parent_session_dir, child_key, [], label=contract.get("role", ""),
+                           status="pending", authority=authority_digest(contract), scope=[])
         marker = pending["marker"]
         updated = dict(spec)
         if marker not in prompt:
-            updated["Prompt"] = (prompt + "\n\n" + marker).strip()
+            notice = ("\n\nGravitas assigned read-only work because another active child has overlapping "
+                      "or unknown write scope. Do not modify files; report the conflict to the parent."
+                      if conflict else "")
+            updated["Prompt"] = (prompt + notice + "\n\n" + marker).strip()
         else:
             updated["Prompt"] = prompt
         pending_records.append(pending)
@@ -648,6 +679,7 @@ def register_child(
     label: str = "",
     status: str = "incomplete",
     authority: str | None = None,
+    scope: list | None = None,
 ) -> dict:
     """Record a delegated child in the parent state. Child starts incomplete."""
     state = load_state(parent_session_dir)
@@ -659,11 +691,19 @@ def register_child(
         raise ValueError("child session state is invalid")
     if any(isinstance(item, dict) and item.get("key") == child_key for item in children):
         raise ValueError(f"child session {child_key!r} is already registered")
+    if scope is not None:
+        if not isinstance(scope, list) or any(not isinstance(item, str) or not item for item in scope):
+            raise ValueError("child scope must contain non-empty path strings")
+        if scope and any(not isinstance(item, dict) or
+                         (item.get("status") != "complete" and scopes_overlap(scope, item.get("scope")))
+                         for item in children):
+            raise ChildScopeConflict("active child scope overlaps or is unknown")
     children.append({
         "key": child_key,
         "criteria": list(criteria),
         "status": status,
         "label": label,
+        **({"scope": list(scope)} if scope is not None else {}),
         **({"authority_sha256": authority} if authority is not None else {}),
     })
     save_state(parent_session_dir, state)
