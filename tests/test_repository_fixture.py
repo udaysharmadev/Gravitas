@@ -17,6 +17,14 @@ spec.loader.exec_module(fixture)
 
 
 class ArchiveSafetyTests(unittest.TestCase):
+    def test_regression_comparison_does_not_attribute_two_failures(self):
+        for baseline, candidate, expected in (
+            (True, True, "both_passed"), (True, False, "candidate_only_failed"),
+            (False, True, "baseline_only_failed"), (False, False, "both_failed_unattributed"),
+        ):
+            with self.subTest(baseline=baseline, candidate=candidate):
+                self.assertEqual(fixture.regression_comparison({"passed": baseline}, {"passed": candidate}), expected)
+
     def test_rejects_traversal_and_links_without_leaving_workspace(self):
         for name, kind in (("../outside", tarfile.REGTYPE), ("link", tarfile.SYMTYPE)):
             with self.subTest(name=name), tempfile.TemporaryDirectory() as tmp:
@@ -63,6 +71,12 @@ class RealRepositoryFixtureTests(unittest.TestCase):
             baseline = fixture.evaluate(ROOT, first)
             self.assertFalse(baseline["acceptance"]["passed"])
             self.assertTrue(baseline["regression"]["passed"], baseline["regression"]["output"])
+            self.assertFalse(baseline["baseline"]["acceptance"]["passed"])
+            self.assertTrue(baseline["baseline"]["regression"]["passed"])
+            self.assertEqual(baseline["regression_comparison"], "both_passed")
+            self.assertEqual(baseline["runner_sha256"], fixture.digest(Path(fixture.__file__).read_bytes()))
+            self.assertEqual(baseline["regression_suite_sha256"],
+                             fixture.digest((first / "tests/test_verification.py").read_bytes()))
             target = first / fixture.metadata()["target"]
             original = target.read_text()
             signature = "def is_fresh(entry: dict, evidence: list[dict]) -> bool:\n"
@@ -80,6 +94,29 @@ class RealRepositoryFixtureTests(unittest.TestCase):
             self.assertNotEqual(target.read_bytes(), historical)
             target.write_bytes(historical)
             self.assertTrue(fixture.evaluate(ROOT, first)["passed"])
+
+    def test_candidate_regression_failure_is_compared_against_baseline(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            candidate = Path(tmp) / "candidate"
+            fixture.prepare(ROOT, candidate)
+            target = candidate / fixture.metadata()["target"]
+            target.write_text(target.read_text() + "\nraise RuntimeError('candidate import failure')\n")
+            report = fixture.evaluate(ROOT, candidate)
+            self.assertTrue(report["baseline"]["regression"]["passed"])
+            self.assertFalse(report["regression"]["passed"])
+            self.assertFalse(report["passed"])
+            self.assertEqual(report["regression_comparison"], "candidate_only_failed")
+
+    def test_baseline_setup_error_is_not_credited_as_bug_reproduction(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            candidate = Path(tmp) / "candidate"
+            fixture.prepare(ROOT, candidate)
+            error = {"passed": False, "exit_code": 1, "output": "ImportError: missing dependency"}
+            success = {"passed": True, "exit_code": 0, "output": "OK"}
+            with patch.object(fixture, "execute", side_effect=[error, success]) as execute:
+                with self.assertRaisesRegex(ValueError, "did not reproduce"):
+                    fixture.evaluate(ROOT, candidate)
+                self.assertEqual(execute.call_count, 2)
 
     def test_out_of_scope_changes_are_rejected(self):
         with tempfile.TemporaryDirectory() as tmp:

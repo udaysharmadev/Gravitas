@@ -33,6 +33,13 @@ violations. The JSON records the base commit, archive and validator hashes,
 candidate target hash, interpreter version, and observed check results.
 It also reports dependency versions and whether they match the documented
 environment; a mismatch does not automatically change the behavioral result.
+Each evaluation reruns acceptance and regression checks on a fresh pinned
+baseline and the candidate with the same commands. It rejects the run if the
+baseline does not reproduce the expected acceptance-test failure. The report
+includes both sets of outputs, the regression-suite and runner hashes, and a
+whole-suite comparison. If both regression runs fail, the result is marked
+unattributed: suite-level outcomes do not establish whether the same tests
+failed or whether any failure was caused by the patch.
 
 The evaluator compares all files and permissions to a fresh archive of the
 pinned commit before execution and rejects changes outside the allowed target.
