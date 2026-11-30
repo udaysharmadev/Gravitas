@@ -17,11 +17,141 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+import subprocess
+import tempfile
 from pathlib import Path
 
 KEEP_PATTERN = re.compile(
     r"(?i)\b(error|fail|exception|traceback|assert|panic|fatal|denied|violation)\b|"
     r"^\s*(PASS|FAIL|ok|not ok|VERDICT)")
+
+
+def estimate_tokens(value: object) -> int:
+    """Rough JSON UTF-8 byte/4 estimate; actual model tokenization varies."""
+    encoded = (json.dumps(value, indent=2) + "\n").encode("utf-8")
+    return (len(encoded) + 3) // 4
+
+
+def compile_context(root: Path, session_dir: Path, changed: list[str], depth: str,
+                    input_budget: int, output_budget: int) -> dict:
+    """Compile mandatory recovery context and ranked source within an estimated budget."""
+    from impact_graph import _normalize_changed, verification_context
+    from gravitas_repo import get_index
+
+    if type(input_budget) is not int or input_budget <= 0 or type(output_budget) is not int or output_budget <= 0:
+        raise ValueError("input and output budgets must be positive integers")
+    if depth not in ("target", "dependency", "subsystem"):
+        raise ValueError("unknown context depth")
+    if not isinstance(changed, list) or not changed or any(not isinstance(item, str) or not item for item in changed):
+        raise ValueError("changed files must be a non-empty list of paths")
+    root = Path(root).resolve()
+    session = Path(session_dir).resolve()
+    if not session.is_relative_to(root) or not (session / "contract.json").is_file():
+        raise ValueError("session contract must be inside the workspace")
+    for name in ("contract.json", "state.json", "failures.jsonl", "evidence.jsonl"):
+        if not (session / name).resolve().is_relative_to(session):
+            raise ValueError(f"session file {name} escapes the session directory")
+    contract = json.loads((session / "contract.json").read_text(encoding="utf-8"))
+    if not isinstance(contract, dict):
+        raise ValueError("session contract must be an object")
+    state_path = session / "state.json"
+    if state_path.exists() and not isinstance(json.loads(state_path.read_text(encoding="utf-8")), dict):
+        raise ValueError("session state must be an object")
+    mandatory = {"contract": contract, "summary": summarize_session(session)}
+    for name in ("state.json", "failures.jsonl"):
+        path = session / name
+        mandatory[name] = path.read_text(encoding="utf-8") if path.exists() else None
+    try:
+        with tempfile.TemporaryFile() as output:
+            diff = subprocess.run(["git", "diff", "--no-ext-diff", "--no-textconv", "--no-color", "HEAD", "--"],
+                                  cwd=root, stdout=output, stderr=subprocess.DEVNULL, timeout=30, check=False)
+            output.seek(0)
+            data = output.read(4_000_001)
+        available = diff.returncode == 0 and len(data) <= 4_000_000
+        mandatory["git_diff"] = {"available": available,
+                                 "text": data.decode("utf-8") if available else None,
+                                 "scope": "tracked changes against HEAD; untracked files excluded"}
+    except (OSError, UnicodeError, subprocess.TimeoutExpired):
+        mandatory["git_diff"] = {"available": False, "text": None,
+                                 "scope": "tracked changes against HEAD; untracked files excluded"}
+    targets, missing_targets = [], []
+    for raw in dict.fromkeys(changed):
+        try:
+            relative = _normalize_changed(root, raw)
+        except (OSError, RuntimeError):
+            relative = None
+        if relative is None:
+            missing_targets.append(raw)
+        elif relative not in targets:
+            targets.append(relative)
+    ranked = verification_context(root, targets, depth)
+    index = get_index(root, refresh=False)
+    configs = (sorted({path for target in targets
+                       for path in index.get("files", {}).get(target, {}).get("configured_by", [])})
+               if depth in ("dependency", "subsystem") else [])
+    for path in configs:
+        ranked["reasons"][path] = sorted(set(ranked["reasons"].get(path, [])) | {"configures-target"})
+    missing_mandatory = [name + " unavailable" for name in ("state.json", "failures.jsonl", "evidence.jsonl")
+                         if not (session / name).is_file()]
+    if not mandatory["summary"]["evidence_integrity"]["valid"]:
+        missing_mandatory.append("evidence integrity: " + mandatory["summary"]["evidence_integrity"]["reason"])
+    if not mandatory["git_diff"]["available"]:
+        missing_mandatory.append("git diff against HEAD unavailable")
+    result = {"mandatory": mandatory, "files": [], "omitted": [], "missing_targets": missing_targets,
+              "retrieval": {"depth": depth, "truncated_paths": ranked.get("omitted_files", [])},
+              "missing_mandatory": missing_mandatory,
+              "budget": {"input_tokens": input_budget, "output_tokens": output_budget,
+                         "estimator": "JSON UTF-8 bytes divided by four; model tokenization varies",
+                         "estimated_input_tokens": 0}, "status": "ok", "next_action": None}
+
+    def source(relative: str, required: bool) -> dict:
+        path = (root / relative).resolve()
+        if not path.is_relative_to(root) or not path.is_file():
+            raise ValueError("source is unavailable or outside workspace")
+        if path.stat().st_size > 1_000_000:
+            raise ValueError("source exceeds one megabyte")
+        data = path.read_bytes()
+        if len(data) > 1_000_000:
+            raise ValueError("source exceeds one megabyte")
+        return {"path": relative, "required": required, "sha256": hashlib.sha256(data).hexdigest(),
+                "reasons": ["changed-target"] if required else ranked.get("reasons", {}).get(relative, []),
+                "content": data.decode("utf-8")}
+
+    for relative in targets:
+        try:
+            result["files"].append(source(relative, True))
+        except (OSError, ValueError, UnicodeError, RuntimeError) as error:
+            result["missing_targets"].append(f"{relative}: {error}")
+    for relative in dict.fromkeys([*configs, *ranked["files"]]):
+        if relative in targets:
+            continue
+        try:
+            item = source(relative, False)
+        except (OSError, ValueError, UnicodeError, RuntimeError) as error:
+            result["omitted"].append({"path": relative, "reason": str(error)})
+            continue
+        result["files"].append(item)
+        if estimate_tokens(result) > input_budget:
+            result["files"].pop()
+            result["omitted"].append({"path": relative, "reason": "input budget", "sha256": item["sha256"]})
+    if result["missing_targets"] or result["missing_mandatory"]:
+        result["status"] = "incomplete"
+        result["next_action"] = "Resolve missing mandatory context before relying on this compilation."
+    for _ in range(3):
+        result["budget"]["estimated_input_tokens"] = estimate_tokens(result)
+    while (result["budget"]["estimated_input_tokens"] > input_budget
+           and any(not item["required"] for item in result["files"])):
+        item = next(item for item in reversed(result["files"]) if not item["required"])
+        result["files"].remove(item)
+        result["omitted"].append({"path": item["path"], "reason": "input budget", "sha256": item["sha256"]})
+        for _ in range(3):
+            result["budget"]["estimated_input_tokens"] = estimate_tokens(result)
+    if result["budget"]["estimated_input_tokens"] > input_budget:
+        result["status"] = "budget_conflict"
+        result["next_action"] = "Split the task or increase the input budget; mandatory context is retained."
+        for _ in range(3):
+            result["budget"]["estimated_input_tokens"] = estimate_tokens(result)
+    return result
 
 
 def elide_output(text: str, *, budget_lines: int = 60,
