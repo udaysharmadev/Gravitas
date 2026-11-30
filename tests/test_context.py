@@ -8,14 +8,17 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 ROOT = Path(__file__).parents[1]
 SCRIPTS = ROOT / "plugins/gravitas-antigravity/scripts"
 sys.path.insert(0, str(SCRIPTS))
 
 import test_runtime
+import gravitas_repo
 from gravitas_context import compile_context, elide_output, estimate_tokens, summarize_session
 from gravitas_repo import context_for, get_index, rank_related
+from impact_graph import verification_context
 
 MODULE = "def connect(dsn):\n    return dsn\n"
 CONSUMER = "from module import connect\nconnect('x')\n"
@@ -80,6 +83,52 @@ class RepoGraphTests(unittest.TestCase):
         refreshed = get_index(root, refresh=True)
         self.assertIn("added.py", refreshed["files"])
         self.assertIn("fresh", refreshed["files"]["added.py"]["symbols"])
+
+    def test_file_limit_is_reported_on_build_and_cleared_on_refresh(self):
+        temp, root = make_repo()
+        self.addCleanup(temp.cleanup)
+        with patch.object(gravitas_repo, "MAX_FILES", 2):
+            index = get_index(root)
+            self.assertEqual(len(index["files"]), 2)
+            self.assertIn({"reason": "source-file-limit"}, index["limitations"])
+            self.assertIn({"reason": "source-file-limit"}, get_index(root)["limitations"])
+            self.assertIn({"reason": "source-file-limit"},
+                          verification_context(root, ["consumer.py"])["index_limitations"])
+        with patch.object(gravitas_repo, "MAX_FILES", 4):
+            self.assertNotIn({"reason": "source-file-limit"}, get_index(root)["limitations"])
+        self.assertNotIn({"reason": "source-file-limit"}, get_index(root)["limitations"])
+
+    def test_old_index_cache_is_rebuilt_with_completeness_metadata(self):
+        temp, root = make_repo()
+        self.addCleanup(temp.cleanup)
+        cache = root / ".gravitas" / "repo-index.json"
+        cache.parent.mkdir()
+        cache.write_text(json.dumps({"version": 1, "root": str(root.resolve()), "files": {}}))
+        index = get_index(root, refresh=False)
+        self.assertIn("module.py", index["files"])
+        self.assertEqual(index["limitations"], [])
+
+    def test_unreadable_and_large_sources_are_reported_and_recovered(self):
+        temp, root = make_repo()
+        self.addCleanup(temp.cleanup)
+        large = root / "large.py"
+        large.write_text("x" * 1_000_001)
+        original = Path.read_text
+
+        def failing_read(path, *args, **kwargs):
+            if path.name == "module.py":
+                raise PermissionError("unreadable")
+            return original(path, *args, **kwargs)
+
+        with patch.object(Path, "read_text", failing_read):
+            index = get_index(root)
+        self.assertIn({"reason": "source-unreadable", "path": "module.py"}, index["limitations"])
+        self.assertIn({"reason": "source-too-large", "path": "large.py"}, index["limitations"])
+        self.assertEqual(index["files"]["module.py"]["symbols"], [])
+        large.write_text("def small():\n    pass\n")
+        refreshed = get_index(root)
+        self.assertEqual(refreshed["limitations"], [])
+        self.assertIn("connect", refreshed["files"]["module.py"]["symbols"])
 
     def test_index_excludes_external_symlinks_and_refresh_drops_retargeted_link(self):
         temp, root = make_repo()
@@ -323,6 +372,9 @@ class SummaryTests(unittest.TestCase):
         self.assertIn("# changed", full["mandatory"]["git_diff"]["text"])
         self.assertEqual(full["files"][0]["sha256"], hashlib.sha256((root / "module.py").read_bytes()).hexdigest())
         self.assertEqual(full, compile_context(root, session, ["module.py", "module.py"], "dependency", 100000, 500))
+        with patch.object(gravitas_repo, "MAX_FILES", 2):
+            incomplete_index = compile_context(root, session, ["module.py"], "dependency", 100000, 500)
+        self.assertIn({"reason": "source-file-limit"}, incomplete_index["retrieval"]["index_limitations"])
         cli = subprocess.run([
             sys.executable, str(ROOT / "gravitas_cli.py"), "context", "--root", str(root),
             "--changed", "module.py", "--session-dir", str(session), "--input-budget", "100000",

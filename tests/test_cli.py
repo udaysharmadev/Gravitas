@@ -198,6 +198,23 @@ class ValidatorsPlanTests(unittest.TestCase):
                 self.assertIn("dependency-graph-uncertain", plan["reasons"])
                 self.assertTrue(plan["rungs"]["suite"]["note"].startswith("expanded"))
 
+    def test_file_limit_expands_even_when_changed_target_is_indexed(self):
+        import argparse
+        import gravitas_cli
+        import gravitas_repo
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "a.py").write_text("def f(): pass\n")
+            (root / "b.py").write_text("from a import f\n")
+            (root / "Makefile").write_text("test:\n\ttrue\n")
+            args = argparse.Namespace(root=tmp, changed=["a.py"], depth="targeted",
+                                      failure_evidence=False, release=False)
+            with patch.object(gravitas_repo, "MAX_FILES", 1), redirect_stdout(io.StringIO()) as out:
+                self.assertEqual(gravitas_cli.cmd_validators(args), 0)
+            plan = json.loads(out.getvalue())["plan"]
+            self.assertIn({"reason": "source-file-limit"}, plan["graph_uncertainty"])
+            self.assertIn("make-test", plan["rungs"]["suite"]["validators"])
+
 
 if __name__ == "__main__":
     unittest.main()
