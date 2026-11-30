@@ -34,6 +34,12 @@ by timestamp because they do not share ledger order. Generic test output
 and self-review never count. `gravitas summarize` shows the matrix;
 `gravitas explain` narrates the deficit.
 
+Recovery recomputes criterion status from the current contract and anchored
+ledger instead of trusting cached coverage. An invalid or missing ledger
+cannot produce a recovered PASS. OpenCode session directories contain only a
+session ID hash, so recovery cannot filter their separate completion log and
+reports evidence as unverified rather than claiming a PASS.
+
 Before an allowed or approval-gated native mutation, the pre-tool hook
 records an anchored mutation intent, invalidating earlier validation even
 if the post-tool hook is absent. This is conservative when an action never

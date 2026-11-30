@@ -14,7 +14,7 @@ from pathlib import Path
 from datetime import datetime, timezone
 from impact_graph import build_impact_graph
 from child_session import claim_pending_child, save_state, state_lock
-from evidence_chain import resolution_matches, verified_resolution_records
+from evidence_chain import resolution_matches, verified_resolution_records, verify_with_anchor
 from session_context import enter_workspace, session_dir_for_payload
 from gravitas_evidence import criterion_states
 
@@ -38,19 +38,19 @@ def load_state(session_dir: Path) -> dict:
 def update_state_from_evidence(state: dict, session_dir: Path) -> dict:
     """Update state by reading the evidence ledger."""
     evidence_path = session_dir / "evidence.jsonl"
-    if not evidence_path.exists():
-        return state
-
     entries = []
-    with open(evidence_path) as f:
-        for line in f:
-            line = line.strip()
-            if not line:
-                continue
-            try:
-                entries.append(json.loads(line))
-            except json.JSONDecodeError:
-                pass
+    if evidence_path.exists():
+        with open(evidence_path) as f:
+            for line in f:
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    entry = json.loads(line)
+                    if isinstance(entry, dict):
+                        entries.append(entry)
+                except json.JSONDecodeError:
+                    pass
 
     files_touched = set(state.get("files_touched", []))
     read_files = set(state.get("read_files", []))
@@ -66,7 +66,9 @@ def update_state_from_evidence(state: dict, session_dir: Path) -> dict:
 
     contract_path = session_dir / "contract.json"
     contract = json.loads(contract_path.read_text()) if contract_path.exists() else {}
-    states = criterion_states(contract, entries)
+    valid = (evidence_path.is_file() and not session_dir.name.startswith("opencode-")
+             and verify_with_anchor(session_dir)[0])
+    states = criterion_states(contract, entries if valid else [])
     state["completed_criteria"] = sorted(
         identifier for identifier, info in states.items() if info["status"] == "PASS"
     )

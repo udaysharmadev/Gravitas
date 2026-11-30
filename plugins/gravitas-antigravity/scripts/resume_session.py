@@ -40,20 +40,22 @@ def resume_context(session_dir: Path) -> dict:
     state = load_json(session_dir / "state.json")
     contract = load_json(session_dir / "contract.json")
     failures = load_jsonl(session_dir / "failures.jsonl")
+    summary = summarize_session(session_dir)
+    criteria = summary["acceptance_criteria"]
     context = {
         "task_id": state.get("task_id", session_dir.name),
         "objective": contract.get("objective"),
         "mode": contract.get("mode"),
         "phase": state.get("phase"),
-        "completed_criteria": state.get("completed_criteria", []),
-        "pending_criteria": state.get("pending_criteria", []),
+        "completed_criteria": [key for key, value in criteria.items() if value["status"] == "PASS"],
+        "pending_criteria": [key for key, value in criteria.items() if value["status"] != "PASS"],
         "files_touched": state.get("files_touched", []),
         "read_files": state.get("read_files", []),
         "verification_targets": state.get("verification_targets", []),
         "known_failures": [failure.get("error", failure.get("reason", "unknown")) for failure in failures if failure.get("resolved") is not True],
         "next_action": state.get("next_action"),
     }
-    context["summary"] = summarize_session(session_dir)
+    context["summary"] = summary
     return context
 
 
