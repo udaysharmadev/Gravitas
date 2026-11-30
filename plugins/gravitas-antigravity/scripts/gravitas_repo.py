@@ -20,9 +20,11 @@ reasons. Scores are ordinal ranking heuristics, not calibrated weights.
 from __future__ import annotations
 
 import json
+import os
 import re
 import subprocess
-from pathlib import Path
+import tempfile
+from pathlib import Path, PurePosixPath
 
 INDEX_VERSION = 2
 INDEX_NAME = "repo-index.json"
@@ -246,12 +248,35 @@ def load_index(root: Path) -> dict | None:
         return None
     try:
         index = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
+    except (OSError, UnicodeError, json.JSONDecodeError):
         return None
     if not isinstance(index, dict) or index.get("version") != INDEX_VERSION:
         return None
     if index.get("root") != str(root.resolve()):
         return None
+    files, limitations = index.get("files"), index.get("limitations")
+    if not isinstance(files, dict) or not isinstance(limitations, list):
+        return None
+    if any(not isinstance(item, dict) or not isinstance(item.get("reason"), str)
+           or not item["reason"] or ("path" in item and not isinstance(item["path"], str))
+           for item in limitations):
+        return None
+    list_fields = ("symbols", "imports", "imported_by", "callers", "tested_by", "configured_by", "co_changed")
+    for name, info in files.items():
+        if not isinstance(name, str) or not name:
+            return None
+        relative = PurePosixPath(name.replace("\\", "/"))
+        if relative.is_absolute() or not relative.parts or ".." in relative.parts:
+            return None
+        if not isinstance(info, dict) or not isinstance(info.get("test"), bool):
+            return None
+        fingerprint = info.get("fingerprint")
+        if (not isinstance(fingerprint, list) or len(fingerprint) != 2
+                or any(type(value) is not int for value in fingerprint) or fingerprint[1] < 0):
+            return None
+        if any(not isinstance(info.get(field), list)
+               or any(not isinstance(value, str) for value in info[field]) for field in list_fields):
+            return None
     return index
 
 
@@ -326,7 +351,16 @@ def get_index(root: Path, *, refresh: bool = True) -> dict:
 def save_index(root: Path, index: dict) -> None:
     path = index_path(root)
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(index, indent=1), encoding="utf-8")
+    temporary = None
+    try:
+        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent,
+                                         prefix=f".{path.name}.", delete=False) as handle:
+            temporary = Path(handle.name)
+            json.dump(index, handle, indent=1)
+        os.replace(temporary, path)
+    finally:
+        if temporary is not None:
+            temporary.unlink(missing_ok=True)
 
 
 # ---------------------------------------------------------------------------

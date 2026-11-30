@@ -152,6 +152,20 @@ class DoctorTests(unittest.TestCase):
 
 
 class ValidatorsPlanTests(unittest.TestCase):
+    def test_malformed_cached_entry_is_rebuilt(self):
+        import gravitas_cli  # Adds the runtime scripts to the import path.
+        import gravitas_repo
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "module.py").write_text("def f(): pass\n")
+            cache = root / ".gravitas" / "repo-index.json"
+            cache.parent.mkdir()
+            cache.write_text(json.dumps({"version": gravitas_repo.INDEX_VERSION, "root": str(root.resolve()),
+                                         "files": {"module.py": None}, "limitations": []}))
+            result = cli("validators", "--root", tmp, "--changed", "module.py")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(json.loads(result.stdout)["plan"]["graph_uncertainty"], [])
+
     def test_missing_changed_file_expands_suite_and_reports_uncertainty(self):
         with tempfile.TemporaryDirectory() as tmp:
             (Path(tmp) / "Makefile").write_text("test:\n\ttrue\n")
