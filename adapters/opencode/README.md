@@ -43,4 +43,5 @@ schema). OpenCode v2 uses a different `permissions`-array schema; see
 - The shim shells to `gravitas guard` (python3 required). If unreachable,
   mutating calls are denied; run `gravitas doctor`.
 - The workspace contract is shared, while completion evidence is filtered by
-  the exact OpenCode conversation/session ID.
+  the exact OpenCode conversation/session ID. Mutating calls without a
+  nonempty session ID are denied before execution.

@@ -211,6 +211,9 @@ export const GravitasPlugin = async ({ directory }) => {
       if (typeof tool !== "string" || !tool) {
         throw new Error("Gravitas denied call: missing tool name in hook input");
       }
+      if (MUTATING_TOOLS.has(tool) && (typeof sessionID !== "string" || !sessionID.trim())) {
+        throw new Error(`Gravitas denied ${tool}: mutating tool requires a session id`);
+      }
       if (!hasMutatingArgs(tool, args)) {
         throw new Error(
           `Gravitas denied ${tool}: mutating tool called with missing arguments (fail-closed)`

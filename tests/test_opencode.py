@@ -333,6 +333,24 @@ class GuardTests(unittest.TestCase):
 
 
 class ShimMappingTests(unittest.TestCase):
+    def test_mutation_without_session_identity_is_denied_before_guard(self):
+        if shutil.which("node") is None:
+            self.skipTest("node not available")
+        shim = ADAPTER / "plugin" / "gravitas.js"
+        script = (
+            f"import({json.dumps(shim.as_uri())}).then(async m => {{"
+            " const hooks = await m.GravitasPlugin({directory:process.cwd()});"
+            " for (const tool of ['bash','edit','write','patch']) {"
+            "  try { await hooks['tool.execute.before']({tool},{args:{command:'echo ok',filePath:'a'}});"
+            "    throw new Error('missing denial'); }"
+            "  catch (e) { if (!e.message.includes('requires a session id')) throw e; }"
+            " }"
+            "});"
+        )
+        result = subprocess.run(["node", "--input-type=module", "-e", script],
+                                text=True, capture_output=True, check=False)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
     def test_to_envelope_mapping(self):
         if shutil.which("node") is None:
             self.skipTest("node not available")
