@@ -1,0 +1,30 @@
+{
+  "version": 1,
+  "verification_attempt": {
+    "date": "2026-11-29",
+    "method": "Public page requests through the web tool",
+    "result": "All 19 requests returned cache-miss errors; post content and metadata were not available."
+  },
+  "fields_pending_verification": ["creator", "publication_date", "discusses_gravitas", "topic", "language", "public_metrics", "thumbnail_rights"],
+  "entries": [
+    {"url": "https://www.instagram.com/reel/DgSUORhv3EB/", "status": "pending"},
+    {"url": "https://www.instagram.com/reel/DgUavq8x8mN/", "status": "pending"},
+    {"url": "https://www.instagram.com/reel/DgSXyweTtWK/", "status": "pending"},
+    {"url": "https://www.instagram.com/reel/DgUAg7eCwBZ/", "status": "pending"},
+    {"url": "https://www.instagram.com/reel/DgPzIcOvV37/", "status": "pending"},
+    {"url": "https://www.instagram.com/reel/DgULqECx5NE/", "status": "pending"},
+    {"url": "https://www.instagram.com/reel/DgUZFDWSGZh/", "status": "pending"},
+    {"url": "https://www.instagram.com/reel/DgSyLkbTK2n/", "status": "pending"},
+    {"url": "https://www.instagram.com/reel/DgU_TcxN0fj/", "status": "pending"},
+    {"url": "https://www.instagram.com/reel/DgILITNjOfZ/", "status": "pending"},
+    {"url": "https://www.instagram.com/reel/De4FPAuvB-C/", "status": "pending"},
+    {"url": "https://www.instagram.com/reel/DgT98O0zbT4/", "status": "pending"},
+    {"url": "https://www.instagram.com/reel/Dfv0Qc9hBEN/", "status": "pending"},
+    {"url": "https://www.instagram.com/reel/Dfroplxv5lz/", "status": "pending"},
+    {"url": "https://www.instagram.com/reel/DgVAA_euR8p/", "status": "pending"},
+    {"url": "https://www.instagram.com/reel/DgUfmp2yKqE/", "status": "pending"},
+    {"url": "https://www.instagram.com/reel/DgULpUttt8R/", "status": "pending"},
+    {"url": "https://www.instagram.com/reel/DgUwhxYS8P6/", "status": "pending"},
+    {"url": "https://www.instagram.com/reel/De1gbrlt4z7/", "status": "pending"}
+  ]
+}
