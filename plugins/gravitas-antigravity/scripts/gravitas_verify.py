@@ -204,13 +204,14 @@ def _validator_for(tool: str, binary: str, root: Path, scripts: dict,
 def escalation_plan(catalog: dict, *, verification_depth: str,
                     changed: list[str], related: dict,
                     failure_evidence: bool = False,
-                    release_context: bool = False) -> dict:
+                    release_context: bool = False,
+                    graph_uncertainty: list[dict] | None = None) -> dict:
     """Choose validator subsets per escalation rung.
 
     Rungs: targeted (changed-file tests) -> impact (related tests/configs)
     -> suite (project test validators) -> full (everything incl. CI signal).
     Expansion beyond targeted requires a reason: depth, blast radius,
-    failure evidence, or release context.
+    failure evidence, release context, or an incomplete dependency graph.
     """
     validators = {v["id"]: v for v in catalog.get("validators", [])}
     test_ids = sorted(v["id"] for v in validators.values() if v["kind"] == "test")
@@ -220,24 +221,31 @@ def escalation_plan(catalog: dict, *, verification_depth: str,
         reasons.append("failure-evidence")
     if release_context:
         reasons.append("release-context")
+    graph_uncertainty = graph_uncertainty or []
+    if graph_uncertainty:
+        reasons.append("dependency-graph-uncertain")
 
-    plan: dict = {"reasons": sorted(reasons), "rungs": {}}
+    plan: dict = {"reasons": sorted(reasons), "graph_uncertainty": graph_uncertainty,
+                  "graph_limitations": ["Dependency relationships are heuristic and may omit indirect or unsupported dependencies."],
+                  "rungs": {}}
     plan["rungs"]["targeted"] = {
         "validators": test_ids,
         "files": sorted(set(changed)),
         "note": "run test validators scoped to changed files where the runner supports file args",
     }
     impact_files = sorted({p for paths in related.values() for p in paths} | set(changed))
-    expand = (verification_depth in ("impact", "full") or failure_evidence or release_context)
+    expand = (verification_depth in ("impact", "full") or failure_evidence or release_context
+              or bool(graph_uncertainty))
     plan["rungs"]["impact"] = {
         "validators": test_ids if expand else [],
         "files": impact_files if expand else [],
         "note": "expanded" if expand else "skipped: targeted depth, no failure or release signal",
     }
-    suite_expand = verification_depth == "full" or failure_evidence or release_context
+    suite_expand = verification_depth == "full" or failure_evidence or release_context or bool(graph_uncertainty)
     plan["rungs"]["suite"] = {
         "validators": test_ids + other_ids if suite_expand else [],
-        "note": "expanded" if suite_expand else "skipped: no full-depth, failure, or release signal",
+        "note": ("expanded; no dedicated test validators discovered; suite commands may include tests" if suite_expand and not test_ids else
+                 "expanded" if suite_expand else "skipped: no full-depth, failure, release, or graph uncertainty signal"),
     }
     plan["rungs"]["full"] = {
         "validators": test_ids + other_ids if release_context else [],

@@ -236,26 +236,34 @@ def cmd_validators(args: argparse.Namespace) -> int:
     try:
         from gravitas_verify import discover_validators, escalation_plan
         from gravitas_repo import context_for, get_index
+        from impact_graph import _normalize_changed
     except ModuleNotFoundError:
         print(json.dumps({"error": f"runtime assets not found under {ROOT}; reinstall gravitas or run from a checkout"}))
         return 1
     root = Path(args.root)
     catalog = discover_validators(root)
     related: dict = {}
+    graph_uncertainty = []
     if args.changed:
         try:
             index = get_index(root)
             for target in args.changed:
-                context = context_for(index, [target], "dependency")
-                related[target] = [p for p in context["files"] if p != target]
+                normalized = _normalize_changed(root, target)
+                if normalized not in index.get("files", {}):
+                    graph_uncertainty.append({"reason": "target-not-indexed", "target": target})
+                    continue
+                context = context_for(index, [normalized], "dependency")
+                related[target] = [p for p in context["files"] if p != normalized]
+                if context["omitted_files"]:
+                    graph_uncertainty.append({"reason": "dependency-context-truncated", "target": target})
         except OSError:
-            pass
+            graph_uncertainty.append({"reason": "index-unavailable"})
     print(json.dumps({
         "catalog": catalog,
         "plan": escalation_plan(
             catalog, verification_depth=args.depth, changed=args.changed,
             related=related, failure_evidence=args.failure_evidence,
-            release_context=args.release),
+            release_context=args.release, graph_uncertainty=graph_uncertainty),
     }, indent=2))
     return 0
 

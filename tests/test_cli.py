@@ -1,11 +1,14 @@
 """Phase 8 CLI tests: init auto-detect, explain, migrate, update, doctor."""
 import json
+import io
 import shutil
 import subprocess
 import sys
 import tempfile
 import unittest
+from contextlib import redirect_stdout
 from pathlib import Path
+from unittest.mock import patch
 
 ROOT = Path(__file__).parents[1]
 
@@ -146,6 +149,54 @@ class DoctorTests(unittest.TestCase):
         for key in ("adapters", "project_opencode_contract", "project_opencode_skill"):
             self.assertIn(key, checks)
         self.assertTrue(checks["adapters"])
+
+
+class ValidatorsPlanTests(unittest.TestCase):
+    def test_missing_changed_file_expands_suite_and_reports_uncertainty(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / "Makefile").write_text("test:\n\ttrue\n")
+            result = cli("validators", "--root", tmp, "--changed", "deleted.py")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            plan = json.loads(result.stdout)["plan"]
+            self.assertEqual(plan["graph_uncertainty"],
+                             [{"reason": "target-not-indexed", "target": "deleted.py"}])
+            self.assertIn("make-test", plan["rungs"]["suite"]["validators"])
+            self.assertIn("suite commands may include tests", plan["rungs"]["suite"]["note"])
+
+    def test_existing_absolute_target_is_resolved_before_lookup(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            target = Path(tmp) / "module.py"
+            target.write_text("def f():\n    pass\n")
+            result = cli("validators", "--root", tmp, "--changed", str(target))
+            self.assertEqual(result.returncode, 0, result.stderr)
+            plan = json.loads(result.stdout)["plan"]
+            self.assertEqual(plan["graph_uncertainty"], [])
+            self.assertEqual(plan["rungs"]["suite"]["validators"], [])
+
+    def test_index_failure_and_truncated_context_expand_suite(self):
+        import argparse
+        import gravitas_cli
+        import gravitas_repo
+        args = argparse.Namespace(root=".", changed=["gravitas_cli.py"], depth="targeted",
+                                  failure_evidence=False, release=False)
+        for mock_index, mock_context, reason in [
+            (OSError("unreadable"), None, "index-unavailable"),
+            ({"files": {"gravitas_cli.py": {}}},
+             {"files": ["gravitas_cli.py"], "omitted_files": ["other.py"]},
+             "dependency-context-truncated"),
+        ]:
+            with self.subTest(reason=reason), patch.object(gravitas_repo, "get_index") as get_index, \
+                    patch.object(gravitas_repo, "context_for", return_value=mock_context), \
+                    redirect_stdout(io.StringIO()) as out:
+                if isinstance(mock_index, OSError):
+                    get_index.side_effect = mock_index
+                else:
+                    get_index.return_value = mock_index
+                self.assertEqual(gravitas_cli.cmd_validators(args), 0)
+                plan = json.loads(out.getvalue())["plan"]
+                self.assertEqual(plan["graph_uncertainty"][0]["reason"], reason)
+                self.assertIn("dependency-graph-uncertain", plan["reasons"])
+                self.assertTrue(plan["rungs"]["suite"]["note"].startswith("expanded"))
 
 
 if __name__ == "__main__":
