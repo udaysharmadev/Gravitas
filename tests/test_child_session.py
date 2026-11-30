@@ -202,6 +202,44 @@ class HandoffTests(unittest.TestCase):
             child_session.claim_child(self.parent, "pending-b", "actual", ["AC1"])
         self.assertEqual(incomplete_children(self.parent), ["actual"])
 
+    def test_active_legacy_sibling_blocks_child_until_completed(self):
+        contract = self.prepare_handoff_child({
+            "mode": "implement", "allowed_write_scope": ["."],
+            "acceptance_criteria": [{"id": "AC1", "statement": "first"}],
+        })
+        child_session.validate_child_authority(self.child, contract)
+        register_child(self.parent, "legacy-sibling", ["AC1"])
+        with self.assertRaisesRegex(child_session.ChildScopeConflict, "overlaps or is unknown"):
+            child_session.validate_child_authority(self.child, contract)
+        state = json.loads((self.parent / "state.json").read_text())
+        next(item for item in state["child_sessions"] if item["key"] == "legacy-sibling")["status"] = "complete"
+        child_session.save_state(self.parent, state)
+        child_session.validate_child_authority(self.child, contract)
+
+    def test_sibling_scope_alias_change_is_rechecked(self):
+        first, second = self.root / "first", self.root / "second"
+        first.mkdir()
+        second.mkdir()
+        alias = self.root / "alias"
+        try:
+            alias.symlink_to(second, target_is_directory=True)
+        except OSError as error:
+            self.skipTest(f"symlinks unavailable: {error}")
+        (self.parent / "contract.json").write_text(json.dumps({**PARENT, "allowed_write_scope": [str(self.root)]}))
+        contract = self.prepare_handoff_child({
+            "mode": "implement", "allowed_write_scope": [str(first)],
+            "acceptance_criteria": [{"id": "AC1", "statement": "first"}],
+        })
+        state = json.loads((self.parent / "state.json").read_text())
+        state["child_sessions"][0]["scope"] = [str(first)]
+        child_session.save_state(self.parent, state)
+        register_child(self.parent, "sibling", ["AC1"], scope=[str(alias)])
+        child_session.validate_child_authority(self.child, contract)
+        alias.unlink()
+        alias.symlink_to(first, target_is_directory=True)
+        with self.assertRaises(child_session.ChildScopeConflict):
+            child_session.validate_child_authority(self.child, contract)
+
     def test_failed_claim_does_not_initialize_child_session(self):
         pending = {"child_key": "pending-a", "parent_session": "parent",
                    "contract": {"mode": "implement", "allowed_write_scope": ["."], "acceptance_criteria": [{"id": "AC2"}]}}

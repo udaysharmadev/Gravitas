@@ -244,6 +244,14 @@ def validate_child_authority(session_dir: Path, contract: dict) -> None:
             raise ValueError("child authority is not registered with its parent")
         if "scope" in matching[0] and matching[0]["scope"] != contract.get("allowed_write_scope"):
             raise ValueError("child scope differs from its parent registration")
+        # Registrations can predate scope tracking, and symlinks can change
+        # after registration. Recheck active siblings before each action.
+        scope = contract.get("allowed_write_scope")
+        if normalize_mode(contract["mode"]) not in READ_ONLY_MODES and scope:
+            if any(not isinstance(item, dict) or
+                   (item is not matching[0] and item.get("status") != "complete"
+                    and scopes_overlap(scope, item.get("scope"))) for item in children):
+                raise ChildScopeConflict("active sibling scope overlaps or is unknown")
         session_dir, contract = parent_dir, parent
 
 
