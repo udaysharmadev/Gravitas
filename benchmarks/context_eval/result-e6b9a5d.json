@@ -1,0 +1,233 @@
+{
+  "evidence_kind": "development_diagnostic",
+  "publication_eligible": false,
+  "dataset_version": 1,
+  "repository_url": "https://github.com/udaysharmadev/Gravitas",
+  "repository_commit": "e6b9a5d11c5b8335008878c354b3a7263aae79f7",
+  "license": "MIT",
+  "license_sha256": "83669cc544d8b59d2887bf41df9b57fd118381a154a4c4b6969d7bf9c7e0e589",
+  "archive_sha256": "021054b751549b619cf6aa496abc929767588fed260871b241c2e26649b89d6c",
+  "dataset_sha256": "96932585807bb6b01419c6a6baa5c544c0fae8c910f6e3d077ecaae3c22afe34",
+  "evaluator_sha256": "9a67e69a79fee3ccdb97760ad055f782d78e571b82d16ad7a36a0d171d5383d6",
+  "archive_helper_sha256": "f8b2e9dbadbd5b36d9c558f71c73c734b9e2e45b494f23855ede1e3f7da39714",
+  "retriever_sha256": "9979fb8e43887c7c6bff0462f3826c527b64f2be3defaa281ac522df1f2e8739",
+  "python_version": "3.14.6",
+  "git_version": "git version 2.50.1 (Apple Git-155)",
+  "limit": 5,
+  "summary": {
+    "ranked": {
+      "hits": 8,
+      "labels": 19,
+      "micro_recall": 0.42105263157894735,
+      "source_bytes": 541900
+    },
+    "same_directory": {
+      "hits": 2,
+      "labels": 19,
+      "micro_recall": 0.10526315789473684,
+      "source_bytes": 651466
+    }
+  },
+  "limitations": [
+    "Public, non-exhaustive direct-import labels from one repository; not a holdout or model comparison.",
+    "Archived checkout has no Git history, so co-change ranking is unavailable.",
+    "Selectors use equal file counts, not equal token budgets; bytes are reported separately."
+  ],
+  "cases": [
+    {
+      "id": "CTX-001",
+      "target": "plugins/gravitas-antigravity/scripts/gravitas_evidence.py",
+      "relevant": [
+        "plugins/gravitas-antigravity/scripts/child_session.py",
+        "plugins/gravitas-antigravity/scripts/post_invocation.py",
+        "plugins/gravitas-antigravity/scripts/stop_gate.py",
+        "tests/test_verification.py"
+      ],
+      "ranked": {
+        "selected": [
+          "tests/test_child_session.py",
+          "tests/test_opencode.py",
+          "tests/test_runtime.py",
+          "tests/test_upgrade_integrity.py",
+          "tests/test_verification.py"
+        ],
+        "hits": [
+          "tests/test_verification.py"
+        ],
+        "relevant_count": 4,
+        "recall": 0.25,
+        "source_bytes": 173616
+      },
+      "same_directory": {
+        "selected": [
+          "plugins/gravitas-antigravity/scripts/child_session.py",
+          "plugins/gravitas-antigravity/scripts/evidence_chain.py",
+          "plugins/gravitas-antigravity/scripts/gravitas_action.py",
+          "plugins/gravitas-antigravity/scripts/gravitas_context.py",
+          "plugins/gravitas-antigravity/scripts/gravitas_policy.py"
+        ],
+        "hits": [
+          "plugins/gravitas-antigravity/scripts/child_session.py"
+        ],
+        "relevant_count": 4,
+        "recall": 0.25,
+        "source_bytes": 130604
+      }
+    },
+    {
+      "id": "CTX-002",
+      "target": "plugins/gravitas-antigravity/scripts/child_session.py",
+      "relevant": [
+        "plugins/gravitas-antigravity/scripts/pre_tool.py",
+        "plugins/gravitas-antigravity/scripts/post_tool.py",
+        "plugins/gravitas-antigravity/scripts/session_start.py",
+        "plugins/gravitas-antigravity/scripts/stop_gate.py"
+      ],
+      "ranked": {
+        "selected": [
+          "tests/test_child_session.py",
+          "plugins/gravitas-antigravity/scripts/post_invocation.py",
+          "plugins/gravitas-antigravity/scripts/post_tool.py",
+          "plugins/gravitas-antigravity/scripts/pre_tool.py",
+          "plugins/gravitas-antigravity/scripts/session_start.py"
+        ],
+        "hits": [
+          "plugins/gravitas-antigravity/scripts/post_tool.py",
+          "plugins/gravitas-antigravity/scripts/pre_tool.py",
+          "plugins/gravitas-antigravity/scripts/session_start.py"
+        ],
+        "relevant_count": 4,
+        "recall": 0.75,
+        "source_bytes": 60767
+      },
+      "same_directory": {
+        "selected": [
+          "plugins/gravitas-antigravity/scripts/evidence_chain.py",
+          "plugins/gravitas-antigravity/scripts/gravitas_action.py",
+          "plugins/gravitas-antigravity/scripts/gravitas_context.py",
+          "plugins/gravitas-antigravity/scripts/gravitas_evidence.py",
+          "plugins/gravitas-antigravity/scripts/gravitas_policy.py"
+        ],
+        "hits": [],
+        "relevant_count": 4,
+        "recall": 0.0,
+        "source_bytes": 113153
+      }
+    },
+    {
+      "id": "CTX-003",
+      "target": "plugins/gravitas-antigravity/scripts/session_context.py",
+      "relevant": [
+        "plugins/gravitas-antigravity/scripts/pre_tool.py",
+        "plugins/gravitas-antigravity/scripts/post_tool.py",
+        "plugins/gravitas-antigravity/scripts/post_invocation.py",
+        "plugins/gravitas-antigravity/scripts/stop_gate.py"
+      ],
+      "ranked": {
+        "selected": [
+          "tests/test_lifecycle.py",
+          "plugins/gravitas-antigravity/scripts/child_session.py",
+          "plugins/gravitas-antigravity/scripts/init_session.py",
+          "plugins/gravitas-antigravity/scripts/post_invocation.py",
+          "plugins/gravitas-antigravity/scripts/post_tool.py"
+        ],
+        "hits": [
+          "plugins/gravitas-antigravity/scripts/post_invocation.py",
+          "plugins/gravitas-antigravity/scripts/post_tool.py"
+        ],
+        "relevant_count": 4,
+        "recall": 0.5,
+        "source_bytes": 79736
+      },
+      "same_directory": {
+        "selected": [
+          "plugins/gravitas-antigravity/scripts/child_session.py",
+          "plugins/gravitas-antigravity/scripts/evidence_chain.py",
+          "plugins/gravitas-antigravity/scripts/gravitas_action.py",
+          "plugins/gravitas-antigravity/scripts/gravitas_context.py",
+          "plugins/gravitas-antigravity/scripts/gravitas_evidence.py"
+        ],
+        "hits": [],
+        "relevant_count": 4,
+        "recall": 0.0,
+        "source_bytes": 137213
+      }
+    },
+    {
+      "id": "CTX-004",
+      "target": "plugins/gravitas-antigravity/scripts/evidence_chain.py",
+      "relevant": [
+        "plugins/gravitas-antigravity/scripts/validator_runner.py",
+        "plugins/gravitas-antigravity/scripts/pre_tool.py",
+        "plugins/gravitas-antigravity/scripts/stop_gate.py",
+        "plugins/gravitas-antigravity/scripts/child_session.py"
+      ],
+      "ranked": {
+        "selected": [
+          "tests/test_child_session.py",
+          "tests/test_runtime.py",
+          "tests/test_upgrade_integrity.py",
+          "tests/test_v5_hardening.py",
+          "tests/test_verification.py"
+        ],
+        "hits": [],
+        "relevant_count": 4,
+        "recall": 0.0,
+        "source_bytes": 180712
+      },
+      "same_directory": {
+        "selected": [
+          "plugins/gravitas-antigravity/scripts/child_session.py",
+          "plugins/gravitas-antigravity/scripts/gravitas_action.py",
+          "plugins/gravitas-antigravity/scripts/gravitas_context.py",
+          "plugins/gravitas-antigravity/scripts/gravitas_evidence.py",
+          "plugins/gravitas-antigravity/scripts/gravitas_policy.py"
+        ],
+        "hits": [
+          "plugins/gravitas-antigravity/scripts/child_session.py"
+        ],
+        "relevant_count": 4,
+        "recall": 0.25,
+        "source_bytes": 133283
+      }
+    },
+    {
+      "id": "CTX-005",
+      "target": "plugins/gravitas-antigravity/scripts/gravitas_repo.py",
+      "relevant": [
+        "plugins/gravitas-antigravity/scripts/impact_graph.py",
+        "tests/test_context.py",
+        "gravitas_cli.py"
+      ],
+      "ranked": {
+        "selected": [
+          "tests/test_context.py",
+          "plugins/gravitas-antigravity/scripts/gravitas_context.py",
+          "plugins/gravitas-antigravity/scripts/impact_graph.py",
+          "benchmarks/legacy/L1/test_calc.py",
+          "benchmarks/legacy/L10/test_calc.py"
+        ],
+        "hits": [
+          "plugins/gravitas-antigravity/scripts/impact_graph.py",
+          "tests/test_context.py"
+        ],
+        "relevant_count": 3,
+        "recall": 0.6666666666666666,
+        "source_bytes": 47069
+      },
+      "same_directory": {
+        "selected": [
+          "plugins/gravitas-antigravity/scripts/child_session.py",
+          "plugins/gravitas-antigravity/scripts/evidence_chain.py",
+          "plugins/gravitas-antigravity/scripts/gravitas_action.py",
+          "plugins/gravitas-antigravity/scripts/gravitas_context.py",
+          "plugins/gravitas-antigravity/scripts/gravitas_evidence.py"
+        ],
+        "hits": [],
+        "relevant_count": 3,
+        "recall": 0.0,
+        "source_bytes": 137213
+      }
+    }
+  ]
+}
