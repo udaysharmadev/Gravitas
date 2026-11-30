@@ -218,13 +218,14 @@ def cmd_context(args: argparse.Namespace) -> int:
         try:
             result = compile_context(Path(args.root), Path(args.session_dir), args.changed,
                                      args.depth, args.input_budget,
-                                     1024 if args.output_budget is None else args.output_budget)
+                                     1024 if args.output_budget is None else args.output_budget,
+                                     instruction_paths=args.instruction)
         except (OSError, ValueError, RuntimeError) as error:
             print(json.dumps({"error": str(error)}))
             return 1
         print(json.dumps(result, indent=2))
         return 0 if result["status"] == "ok" else 1
-    if args.session_dir or args.output_budget is not None:
+    if args.session_dir or args.output_budget is not None or args.instruction:
         print(json.dumps({"error": "--input-budget is required with session or output budget options"}))
         return 1
     print(json.dumps(verification_context(Path(args.root), args.changed, args.depth), indent=2))
@@ -792,6 +793,7 @@ def main() -> int:
     context.add_argument("--session-dir", help="Session whose mandatory contract and recovery state are included")
     context.add_argument("--input-budget", type=int, help="Estimated input token budget; enables context compilation")
     context.add_argument("--output-budget", type=int, help="Requested output token budget (reported, not enforced by the host; default 1024)")
+    context.add_argument("--instruction", action="append", default=[], help="Workspace instruction or skill file to retain (repeatable)")
     context.set_defaults(func=cmd_context)
     validators = sub.add_parser("validators", help="Discover repo-aware validators and print an escalation plan")
     validators.add_argument("--root", default=".")

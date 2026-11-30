@@ -293,6 +293,7 @@ class SummaryTests(unittest.TestCase):
         self.assertTrue(any(f["path"] == "pyproject.toml" and "configures-target" in f["reasons"] for f in full["files"]))
         self.assertEqual(full["mandatory"]["contract"]["acceptance_criteria"][0]["statement"], "keep this constraint")
         self.assertIn("important failure " * 100, full["mandatory"]["failures.jsonl"])
+        self.assertEqual(full["mandatory"]["evidence.jsonl"], "")
         self.assertIn("# changed", full["mandatory"]["git_diff"]["text"])
         self.assertEqual(full["files"][0]["sha256"], hashlib.sha256((root / "module.py").read_bytes()).hexdigest())
         self.assertEqual(full, compile_context(root, session, ["module.py", "module.py"], "dependency", 100000, 500))
@@ -333,7 +334,23 @@ class SummaryTests(unittest.TestCase):
         self.assertIn("git diff against HEAD unavailable", result["missing_mandatory"])
         with self.assertRaises(ValueError):
             compile_context(root, session, ["module.py"], "target", 100000, 0)
+        (session / "failures.jsonl").write_text("x" * 4_000_001)
+        oversized = compile_context(root, session, ["module.py"], "target", 100000, 500)
+        self.assertIsNone(oversized["mandatory"]["failures.jsonl"])
+        self.assertTrue(any("failures.jsonl unavailable" in item and "exceeds" in item
+                            for item in oversized["missing_mandatory"]))
+        (session / "failures.jsonl").write_text("")
         with tempfile.TemporaryDirectory() as outside:
+            outside_security = Path(outside) / "security.md"
+            outside_security.write_text("external content")
+            try:
+                (root / "SECURITY.md").symlink_to(outside_security)
+            except OSError as error:
+                self.skipTest(f"symlinks unavailable: {error}")
+            unsafe = compile_context(root, session, ["module.py"], "target", 100000, 500)
+            self.assertTrue(any("SECURITY.md" in item and "outside workspace" in item
+                                for item in unsafe["missing_mandatory"]))
+            self.assertNotIn("external content", json.dumps(unsafe))
             state = session / "state.json"
             state.unlink()
             try:
@@ -355,6 +372,52 @@ class SummaryTests(unittest.TestCase):
         context = json.loads(result.stdout)
         self.assertEqual(context["status"], "budget_conflict")
         self.assertEqual(context["mandatory"]["contract"]["objective"], "must remain")
+
+    @unittest.skipUnless(shutil.which("git"), "git unavailable")
+    def test_budgeted_context_preserves_scoped_and_explicit_instructions(self):
+        temp, root = make_repo()
+        self.addCleanup(temp.cleanup)
+        (root / "src").mkdir()
+        (root / "src" / "module.py").write_text("value = 1\n")
+        (root / "AGENTS.md").write_text("root rule\n")
+        (root / "SECURITY.md").write_text("security rule\n")
+        (root / "src" / "AGENTS.md").write_text("local rule\n")
+        (root / "other").mkdir()
+        (root / "other" / "AGENTS.md").write_text("unrelated rule\n")
+        (root / "skill.md").write_text("task procedure\n")
+        subprocess.run(["git", "init", "-q"], cwd=root, check=True)
+        subprocess.run(["git", "add", "."], cwd=root, check=True)
+        subprocess.run(["git", "-c", "user.name=test", "-c", "user.email=test@example.invalid",
+                        "commit", "-qm", "baseline"], cwd=root, check=True)
+        session = self.init(root, {"mode": "implement", "objective": "x"})
+        result = compile_context(root, session, ["src/module.py"], "target", 100000, 500,
+                                 instruction_paths=["skill.md", "skill.md"])
+        self.assertEqual(result["status"], "ok")
+        instructions = result["mandatory"]["instructions"]
+        self.assertEqual({entry["path"] for entry in instructions},
+                         {"AGENTS.md", "SECURITY.md", "src/AGENTS.md", "skill.md"})
+        self.assertEqual(next(item for item in instructions if item["path"] == "src/AGENTS.md")["content"], "local rule\n")
+        self.assertEqual(next(item for item in instructions if item["path"] == "skill.md")["sha256"],
+                         hashlib.sha256(b"task procedure\n").hexdigest())
+        limited = compile_context(root, session, ["src/module.py"], "target", 10, 500,
+                                  instruction_paths=["skill.md"])
+        self.assertEqual(limited["status"], "budget_conflict")
+        self.assertEqual(len(limited["mandatory"]["instructions"]), 4)
+        missing = compile_context(root, session, ["src/module.py"], "target", 100000, 500,
+                                  instruction_paths=["absent.md", "../escape.md"])
+        self.assertEqual(missing["status"], "incomplete")
+        self.assertTrue(any("absent.md" in item for item in missing["missing_mandatory"]))
+        self.assertTrue(any("outside workspace" in item for item in missing["missing_mandatory"]))
+        instruction_target = compile_context(root, session, ["AGENTS.md"], "target", 100000, 500)
+        self.assertEqual(instruction_target["files"][0]["content_ref"], "AGENTS.md")
+        self.assertNotIn("content", instruction_target["files"][0])
+        cli = subprocess.run([
+            sys.executable, str(ROOT / "gravitas_cli.py"), "context", "--root", str(root),
+            "--changed", "src/module.py", "--session-dir", str(session), "--input-budget", "100000",
+            "--instruction", "skill.md",
+        ], text=True, capture_output=True, cwd=root, check=False)
+        self.assertEqual(cli.returncode, 0, cli.stderr + cli.stdout)
+        self.assertIn("skill.md", [item["path"] for item in json.loads(cli.stdout)["mandatory"]["instructions"]])
 
 
 if __name__ == "__main__":
