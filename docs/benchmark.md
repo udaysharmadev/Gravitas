@@ -108,6 +108,10 @@ this metadata gate.
   archives a pinned MIT-licensed Gravitas revision and checks one historical
   bug against evaluator-side acceptance and existing regression tests. Its
   validator is public and it is not a model episode or a secret holdout.
+- The separate [context retrieval diagnostic](../benchmarks/context_eval/README.md)
+  compares ranked files with a same-directory baseline on five public,
+  manually labeled cases from one pinned repository. It is a development
+  diagnostic, not a model comparison or an independent holdout.
 
 ## Current status
 
