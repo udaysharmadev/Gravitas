@@ -150,6 +150,96 @@ class DoctorTests(unittest.TestCase):
             self.assertIn(key, checks)
         self.assertTrue(checks["adapters"])
 
+    def test_doctor_reports_host_versions_and_disabled_native_plugin(self):
+        import argparse
+        import gravitas_cli
+        inventory = {"status": "available", "plugins": [{
+            "name": "gravitas-native", "enabled": False, "source": "antigravity",
+            "skills": ["gravitas"], "agent_count": 3, "hook_count": 1,
+        }]}
+        with tempfile.TemporaryDirectory() as tmp, redirect_stdout(io.StringIO()) as out, \
+                patch.object(gravitas_cli, "_probe_cli_version", side_effect=[
+                    {"available": True, "version": "agy 1.4.9", "probe": "ok"},
+                    {"available": True, "version": "opencode v2.2.5", "probe": "ok"},
+                ]), \
+                patch.object(gravitas_cli, "_antigravity_plugin_inventory", return_value=inventory), \
+                patch.object(gravitas_cli.shutil, "which", return_value="/fake/gravitas"):
+            self.assertEqual(gravitas_cli.cmd_doctor(argparse.Namespace(root=tmp)), 0)
+        result = json.loads(out.getvalue())
+        self.assertEqual(result["project_root"], str(Path(tmp).resolve()))
+        self.assertEqual(result["hosts"]["antigravity"]["cli"]["version"], "agy 1.4.9")
+        self.assertEqual(result["hosts"]["opencode"]["cli"]["version"], "opencode v2.2.5")
+        self.assertFalse(result["enabled_capabilities"]["antigravity_native_hooks"])
+        self.assertIn("antigravity_plugin_disabled", [item["code"] for item in result["actions"]])
+
+    def test_doctor_marks_unavailable_plugin_inventory_as_unknown(self):
+        import argparse
+        import gravitas_cli
+        with tempfile.TemporaryDirectory() as tmp, redirect_stdout(io.StringIO()) as out, \
+                patch.object(gravitas_cli, "_probe_cli_version", return_value={
+                    "available": True, "version": "agy 1.4.9", "probe": "ok",
+                }), \
+                patch.object(gravitas_cli, "_antigravity_plugin_inventory", return_value={
+                    "status": "unavailable", "plugins": [],
+                }), \
+                patch.object(gravitas_cli.shutil, "which", return_value=None):
+            self.assertEqual(gravitas_cli.cmd_doctor(argparse.Namespace(root=tmp)), 0)
+        result = json.loads(out.getvalue())
+        self.assertIsNone(result["enabled_capabilities"]["antigravity_native_plugin_installed"])
+        self.assertIsNone(result["enabled_capabilities"]["antigravity_native_hooks"])
+        self.assertIn("antigravity_plugin_state_unknown", [item["code"] for item in result["actions"]])
+
+    def test_host_version_probe_uses_isolated_config_directories(self):
+        import gravitas_cli
+        completed = subprocess.CompletedProcess(["opencode", "--version"], 0,
+                                                stdout="opencode v2.2.5\n", stderr="")
+        with patch.object(gravitas_cli.shutil, "which", return_value="/fake/opencode"), \
+                patch.object(gravitas_cli.subprocess, "run", return_value=completed) as run:
+            info = gravitas_cli._probe_cli_version("opencode")
+        self.assertEqual(info, {"available": True, "version": "opencode v2.2.5", "probe": "ok"})
+        probe_env = run.call_args.kwargs["env"]
+        self.assertNotEqual(probe_env["HOME"], str(Path.home()))
+        self.assertIn("XDG_DATA_HOME", probe_env)
+
+    def test_host_version_probe_reports_timeout_without_failing_doctor(self):
+        import gravitas_cli
+        with patch.object(gravitas_cli.shutil, "which", return_value="/fake/opencode"), \
+                patch.object(gravitas_cli.subprocess, "run", side_effect=subprocess.TimeoutExpired("opencode", 5)):
+            info = gravitas_cli._probe_cli_version("opencode")
+        self.assertEqual(info, {"available": True, "version": None, "probe": "timeout"})
+
+    def test_doctor_cli_accepts_an_external_project_root(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            result = cli("doctor", "--root", tmp, cwd=ROOT)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            report = json.loads(result.stdout)
+            self.assertEqual(report["project_root"], str(Path(tmp).resolve()))
+            self.assertIn("actions", report)
+
+    def test_jsonc_permission_profile_is_reported_as_unknown(self):
+        import gravitas_cli
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "opencode.jsonc").write_text("{/* user comments */}", encoding="utf-8")
+            self.assertIsNone(gravitas_cli._opencode_permission_profile(root))
+            (root / "opencode.json").write_text(json.dumps({"permission": {"bash": "ask"}}), encoding="utf-8")
+            self.assertTrue(gravitas_cli._opencode_permission_profile(root))
+
+    def test_plugin_inventory_omits_private_install_paths(self):
+        import gravitas_cli
+        completed = subprocess.CompletedProcess(["agy", "plugin", "list", "--json"], 0,
+                                                stdout=json.dumps([{
+                                                    "name": "gravitas-native", "enabled": True,
+                                                    "source": "antigravity", "path": "/Users/private/plugin",
+                                                    "skills": ["gravitas"], "agents": ["review"],
+                                                    "hooks": ["Stop"],
+                                                }]), stderr="")
+        with patch.object(gravitas_cli.shutil, "which", return_value="/fake/agy"), \
+                patch.object(gravitas_cli.subprocess, "run", return_value=completed):
+            inventory = gravitas_cli._antigravity_plugin_inventory(True)
+        self.assertEqual(inventory["plugins"][0]["hook_count"], 1)
+        self.assertNotIn("path", inventory["plugins"][0])
+
 
 class ValidatorsPlanTests(unittest.TestCase):
     def test_malformed_cached_entry_is_rebuilt(self):

@@ -46,3 +46,5 @@ gravitas validators --root . --depth targeted    # discovered validators
 Next: `docs/concepts.md` for the model, `docs/hosts.md` for host differences.
 Export and verify completion receipts with `gravitas proof`; see
 `docs/proof.md` for status meanings and the stale-evidence demonstration.
+Use `gravitas doctor --root <project>` for host versions, installed components,
+enabled capabilities, and actionable setup notes; see `docs/doctor.md`.
