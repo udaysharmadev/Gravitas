@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
 import subprocess
 import tempfile
@@ -33,7 +34,7 @@ def estimate_tokens(value: object) -> int:
 
 
 def compile_context(root: Path, session_dir: Path, changed: list[str], depth: str,
-                    input_budget: int, output_budget: int) -> dict:
+                    input_budget: int, output_budget: int, *, instruction_paths: list[str] | None = None) -> dict:
     """Compile mandatory recovery context and ranked source within an estimated budget."""
     from impact_graph import _normalize_changed, verification_context
     from gravitas_repo import get_index
@@ -44,6 +45,10 @@ def compile_context(root: Path, session_dir: Path, changed: list[str], depth: st
         raise ValueError("unknown context depth")
     if not isinstance(changed, list) or not changed or any(not isinstance(item, str) or not item for item in changed):
         raise ValueError("changed files must be a non-empty list of paths")
+    if instruction_paths is None:
+        instruction_paths = []
+    if not isinstance(instruction_paths, list) or any(not isinstance(item, str) or not item for item in instruction_paths):
+        raise ValueError("instruction paths must be non-empty strings")
     root = Path(root).resolve()
     session = Path(session_dir).resolve()
     if not session.is_relative_to(root) or not (session / "contract.json").is_file():
@@ -51,16 +56,28 @@ def compile_context(root: Path, session_dir: Path, changed: list[str], depth: st
     for name in ("contract.json", "state.json", "failures.jsonl", "evidence.jsonl"):
         if not (session / name).resolve().is_relative_to(session):
             raise ValueError(f"session file {name} escapes the session directory")
-    contract = json.loads((session / "contract.json").read_text(encoding="utf-8"))
+    def bounded_text(path: Path, limit: int) -> str:
+        with path.open("rb") as handle:
+            data = handle.read(limit + 1)
+        if len(data) > limit:
+            raise ValueError(f"{path.name} exceeds {limit} bytes")
+        return data.decode("utf-8")
+
+    contract = json.loads(bounded_text(session / "contract.json", 4_000_000))
     if not isinstance(contract, dict):
         raise ValueError("session contract must be an object")
-    state_path = session / "state.json"
-    if state_path.exists() and not isinstance(json.loads(state_path.read_text(encoding="utf-8")), dict):
+    recovery, unavailable_recovery = {}, []
+    for name in ("state.json", "failures.jsonl", "evidence.jsonl"):
+        try:
+            recovery[name] = bounded_text(session / name, 4_000_000)
+        except (OSError, ValueError, UnicodeError) as error:
+            recovery[name] = None
+            unavailable_recovery.append(f"{name} unavailable: {error}")
+    if recovery["state.json"] is not None and not isinstance(json.loads(recovery["state.json"]), dict):
         raise ValueError("session state must be an object")
-    mandatory = {"contract": contract, "summary": summarize_session(session)}
-    for name in ("state.json", "failures.jsonl"):
-        path = session / name
-        mandatory[name] = path.read_text(encoding="utf-8") if path.exists() else None
+    summary = (summarize_session(session) if not unavailable_recovery else
+               {"evidence_integrity": {"valid": False, "reason": "recovery files unavailable"}})
+    mandatory = {"contract": contract, "summary": summary, **recovery}
     try:
         with tempfile.TemporaryFile() as output:
             diff = subprocess.run(["git", "diff", "--no-ext-diff", "--no-textconv", "--no-color", "HEAD", "--"],
@@ -84,6 +101,61 @@ def compile_context(root: Path, session_dir: Path, changed: list[str], depth: st
             missing_targets.append(raw)
         elif relative not in targets:
             targets.append(relative)
+    # Include applicable repository instructions even when they are untracked
+    # and thus absent from the diff or source index. Explicit references can
+    # identify task-specific skills without guessing which host skills apply.
+    instruction_names = {"AGENTS.md": False, "SECURITY.md": False}
+    missing_instructions = []
+    for raw in [*changed, *targets]:
+        candidate = Path(raw)
+        if not candidate.is_absolute():
+            candidate = root / candidate
+        candidate = Path(os.path.abspath(candidate))
+        try:
+            parent = candidate.parent.relative_to(root)
+        except ValueError:
+            continue
+        for directory in (Path(), *[Path(*parent.parts[:i]) for i in range(1, len(parent.parts) + 1)]):
+            instruction_names[(directory / "AGENTS.md").as_posix()] = False
+    for raw in instruction_paths:
+        candidate = Path(raw)
+        if not candidate.is_absolute():
+            candidate = root / candidate
+        try:
+            relative = Path(os.path.abspath(candidate)).relative_to(root).as_posix()
+        except ValueError:
+            missing_instructions.append(f"{raw}: instruction is outside workspace")
+            continue
+        instruction_names[relative] = True
+    instructions, instruction_files = [], {}
+    for relative in sorted(instruction_names, key=lambda item: (len(Path(item).parts), item)):
+        path = root / relative
+        try:
+            try:
+                path.lstat()
+            except FileNotFoundError:
+                if instruction_names[relative]:
+                    raise ValueError("instruction is missing")
+                continue
+            resolved = path.resolve(strict=True)
+            if not resolved.is_relative_to(root) or not resolved.is_file():
+                raise ValueError("instruction is unavailable or outside workspace")
+            if resolved in instruction_files:
+                instruction_files[resolved]["aliases"].append(relative)
+                continue
+            if resolved.stat().st_size > 1_000_000:
+                raise ValueError("instruction exceeds one megabyte")
+            with resolved.open("rb") as handle:
+                data = handle.read(1_000_001)
+            if len(data) > 1_000_000:
+                raise ValueError("instruction exceeds one megabyte")
+            entry = {"path": relative, "aliases": [], "sha256": hashlib.sha256(data).hexdigest(),
+                     "content": data.decode("utf-8")}
+            instructions.append(entry)
+            instruction_files[resolved] = entry
+        except (OSError, ValueError, UnicodeError, RuntimeError) as error:
+            missing_instructions.append(f"{relative}: {error}")
+    mandatory["instructions"] = instructions
     ranked = verification_context(root, targets, depth)
     index = get_index(root, refresh=False)
     configs = (sorted({path for target in targets
@@ -91,14 +163,15 @@ def compile_context(root: Path, session_dir: Path, changed: list[str], depth: st
                if depth in ("dependency", "subsystem") else [])
     for path in configs:
         ranked["reasons"][path] = sorted(set(ranked["reasons"].get(path, [])) | {"configures-target"})
-    missing_mandatory = [name + " unavailable" for name in ("state.json", "failures.jsonl", "evidence.jsonl")
-                         if not (session / name).is_file()]
+    missing_mandatory = list(unavailable_recovery)
     if not mandatory["summary"]["evidence_integrity"]["valid"]:
         missing_mandatory.append("evidence integrity: " + mandatory["summary"]["evidence_integrity"]["reason"])
     if not mandatory["git_diff"]["available"]:
         missing_mandatory.append("git diff against HEAD unavailable")
+    missing_mandatory.extend(missing_instructions)
     result = {"mandatory": mandatory, "files": [], "omitted": [], "missing_targets": missing_targets,
-              "retrieval": {"depth": depth, "truncated_paths": ranked.get("omitted_files", [])},
+              "retrieval": {"depth": depth, "truncated_paths": ranked.get("omitted_files", []),
+                            "limitations": ["Host-level instructions and active skill selection are not discoverable; provide relevant workspace files explicitly."]},
               "missing_mandatory": missing_mandatory,
               "budget": {"input_tokens": input_budget, "output_tokens": output_budget,
                          "estimator": "JSON UTF-8 bytes divided by four; model tokenization varies",
@@ -110,12 +183,19 @@ def compile_context(root: Path, session_dir: Path, changed: list[str], depth: st
             raise ValueError("source is unavailable or outside workspace")
         if path.stat().st_size > 1_000_000:
             raise ValueError("source exceeds one megabyte")
-        data = path.read_bytes()
+        with path.open("rb") as handle:
+            data = handle.read(1_000_001)
         if len(data) > 1_000_000:
             raise ValueError("source exceeds one megabyte")
-        return {"path": relative, "required": required, "sha256": hashlib.sha256(data).hexdigest(),
-                "reasons": ["changed-target"] if required else ranked.get("reasons", {}).get(relative, []),
-                "content": data.decode("utf-8")}
+        item = {"path": relative, "required": required, "sha256": hashlib.sha256(data).hexdigest(),
+                "reasons": ["changed-target"] if required else ranked.get("reasons", {}).get(relative, [])}
+        if path in instruction_files:
+            if item["sha256"] != instruction_files[path]["sha256"]:
+                raise ValueError("instruction changed during compilation")
+            item["content_ref"] = instruction_files[path]["path"]
+        else:
+            item["content"] = data.decode("utf-8")
+        return item
 
     for relative in targets:
         try:
@@ -129,6 +209,8 @@ def compile_context(root: Path, session_dir: Path, changed: list[str], depth: st
             item = source(relative, False)
         except (OSError, ValueError, UnicodeError, RuntimeError) as error:
             result["omitted"].append({"path": relative, "reason": str(error)})
+            continue
+        if "content_ref" in item:
             continue
         result["files"].append(item)
         if estimate_tokens(result) > input_budget:

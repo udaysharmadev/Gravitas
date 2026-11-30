@@ -25,14 +25,19 @@ Deterministic first; no vector database, no whole-repo dumps.
 
 `gravitas context --root . --changed path.py --session-dir <session> --input-budget 8000 --output-budget 1024`
 enables an opt-in compiler. It keeps the full contract, durable state,
-failure log, tracked Git diff and changed files; related source files are
-selected in deterministic relevance order. Omitted files, missing targets,
+failure and evidence logs, tracked Git diff, changed files, root `SECURITY.md`, and applicable
+root and target-ancestor `AGENTS.md` files when present. Add repeatable
+`--instruction <workspace-path>` options for relevant skill files or other
+instructions. Missing or unsafe explicit references are reported. Host-level
+instructions and active skill selection cannot be discovered by this CLI.
+Related source files are selected in deterministic relevance order. Omitted files, missing targets,
 unavailable diffs and budget conflicts are explicit. The estimate uses
 pretty-printed JSON UTF-8 bytes divided by four, so actual model tokens can
 differ. Output budget is reported for the host to apply; this CLI does not
 enforce the host's context window. Git diffs exclude untracked files, and
 diffs above four megabytes are reported as unavailable. Source files above one
-megabyte or outside the workspace are not included.
+megabyte or outside the workspace are not included. Recovery files above four
+megabytes are reported as unavailable; an oversized contract is rejected.
 
 ## Evidence
 
