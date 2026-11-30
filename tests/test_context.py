@@ -81,6 +81,32 @@ class RepoGraphTests(unittest.TestCase):
         self.assertIn("added.py", refreshed["files"])
         self.assertIn("fresh", refreshed["files"]["added.py"]["symbols"])
 
+    def test_index_excludes_external_symlinks_and_refresh_drops_retargeted_link(self):
+        temp, root = make_repo()
+        self.addCleanup(temp.cleanup)
+        outside = tempfile.TemporaryDirectory()
+        self.addCleanup(outside.cleanup)
+        external = Path(outside.name) / "external.py"
+        external.write_text("def private_symbol():\n    pass\n")
+        link = root / "linked.py"
+        try:
+            link.symlink_to(external)
+        except (OSError, NotImplementedError):
+            self.skipTest("symlinks unavailable")
+        index = get_index(root)
+        self.assertNotIn("linked.py", index["files"])
+        self.assertNotIn("private_symbol", json.dumps(index))
+
+        link.unlink()
+        link.symlink_to(root / "module.py")
+        index = get_index(root)
+        self.assertIn("linked.py", index["files"])
+        link.unlink()
+        link.symlink_to(external)
+        index = get_index(root)
+        self.assertNotIn("linked.py", index["files"])
+        self.assertNotIn("private_symbol", json.dumps(index))
+
     def test_co_changed_from_git_history(self):
         if shutil.which("git") is None:
             self.skipTest("git not available")

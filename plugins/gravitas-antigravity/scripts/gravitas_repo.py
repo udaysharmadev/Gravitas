@@ -53,11 +53,17 @@ IMPORT_PATTERNS = (
 
 
 def iter_source_files(root: Path):
+    root = root.resolve()
     count = 0
     for path in sorted(root.rglob("*")):
         if not path.is_file() or path.suffix not in SOURCE_SUFFIXES:
             continue
         if any(part in SKIP_PARTS for part in path.parts):
+            continue
+        try:
+            if not path.resolve().is_relative_to(root):
+                continue
+        except (OSError, RuntimeError):
             continue
         count += 1
         if count > MAX_FILES:
@@ -242,7 +248,12 @@ def refresh_index(root: Path, index: dict) -> dict:
     root = root.resolve()
     files = index.get("files", {})
     changed = False
+    current = {str(p.relative_to(root)) for p in iter_source_files(root)}
     for relative in list(files):
+        if relative not in current:
+            del files[relative]
+            changed = True
+            continue
         path = root / relative
         try:
             stat = path.stat()
@@ -259,11 +270,6 @@ def refresh_index(root: Path, index: dict) -> dict:
                 "test": is_test_path(relative),
                 "fingerprint": fingerprint,
             })
-            changed = True
-    current = {str(p.relative_to(root)) for p in iter_source_files(root)}
-    for relative in list(files):
-        if relative not in current:
-            del files[relative]
             changed = True
     for relative in current:
         if relative not in files:
