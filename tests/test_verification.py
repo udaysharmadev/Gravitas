@@ -146,7 +146,7 @@ class EscalationTests(unittest.TestCase):
                                changed=["deleted.py"], related={},
                                graph_uncertainty=[{"reason": "index-unavailable"}])
         self.assertEqual(plan["rungs"]["suite"]["validators"], [])
-        self.assertIn("no test validators discovered", plan["rungs"]["suite"]["note"])
+        self.assertIn("no dedicated test validators discovered", plan["rungs"]["suite"]["note"])
 
 
 class EvidenceStateTests(unittest.TestCase):

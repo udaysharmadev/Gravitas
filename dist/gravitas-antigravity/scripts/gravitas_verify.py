@@ -244,7 +244,7 @@ def escalation_plan(catalog: dict, *, verification_depth: str,
     suite_expand = verification_depth == "full" or failure_evidence or release_context or bool(graph_uncertainty)
     plan["rungs"]["suite"] = {
         "validators": test_ids + other_ids if suite_expand else [],
-        "note": ("expanded; no test validators discovered" if suite_expand and not test_ids else
+        "note": ("expanded; no dedicated test validators discovered; suite commands may include tests" if suite_expand and not test_ids else
                  "expanded" if suite_expand else "skipped: no full-depth, failure, release, or graph uncertainty signal"),
     }
     plan["rungs"]["full"] = {

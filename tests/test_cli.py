@@ -161,6 +161,7 @@ class ValidatorsPlanTests(unittest.TestCase):
             self.assertEqual(plan["graph_uncertainty"],
                              [{"reason": "target-not-indexed", "target": "deleted.py"}])
             self.assertIn("make-test", plan["rungs"]["suite"]["validators"])
+            self.assertIn("suite commands may include tests", plan["rungs"]["suite"]["note"])
 
     def test_existing_absolute_target_is_resolved_before_lookup(self):
         with tempfile.TemporaryDirectory() as tmp:
