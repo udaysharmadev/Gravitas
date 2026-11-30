@@ -32,6 +32,10 @@ schema). OpenCode v2 uses a different `permissions`-array schema; see
   signal. The installed 1.18.23 SDK's after-hook output type does not declare
   one, so its ordinary payload cannot establish read-before-write credit;
   live host behavior needs further verification.
+- When an explicit success is available, the shim records a file digest after
+  the read and the guard accepts it only while the file still matches. Older
+  entries without a digest require a new read. The digest is captured after
+  the host call, so it does not prove which bytes the host returned.
 - To include those mutations in freshness checks, bind validator evidence to
   `.gravitas/sessions/opencode-<sha256(session-id)>/` using the exact session
   ID from OpenCode. The guard reports stale criterion IDs; completion events
