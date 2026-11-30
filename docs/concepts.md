@@ -23,6 +23,17 @@ callers, tests, configs, co-change) and returns relevance-ranked,
 depth-bounded file sets (`target` → `dependency` → `subsystem`).
 Deterministic first; no vector database, no whole-repo dumps.
 
+`gravitas context --root . --changed path.py --session-dir <session> --input-budget 8000 --output-budget 1024`
+enables an opt-in compiler. It keeps the full contract, durable state,
+failure log, tracked Git diff and changed files; related source files are
+selected in deterministic relevance order. Omitted files, missing targets,
+unavailable diffs and budget conflicts are explicit. The estimate uses
+pretty-printed JSON UTF-8 bytes divided by four, so actual model tokens can
+differ. Output budget is reported for the host to apply; this CLI does not
+enforce the host's context window. Git diffs exclude untracked files, and
+diffs above four megabytes are reported as unavailable. Source files above one
+megabyte or outside the workspace are not included.
+
 ## Evidence
 
 Every criterion is PENDING, SUPPORTED, PASS, FAIL, BLOCKED, or

@@ -210,6 +210,23 @@ def cmd_context(args: argparse.Namespace) -> int:
     except ModuleNotFoundError:
         print(json.dumps({"error": f"runtime assets not found under {ROOT}; reinstall gravitas or run from a checkout"}))
         return 1
+    if args.input_budget is not None:
+        if not args.session_dir:
+            print(json.dumps({"error": "--session-dir is required with --input-budget"}))
+            return 1
+        from gravitas_context import compile_context
+        try:
+            result = compile_context(Path(args.root), Path(args.session_dir), args.changed,
+                                     args.depth, args.input_budget,
+                                     1024 if args.output_budget is None else args.output_budget)
+        except (OSError, ValueError, RuntimeError) as error:
+            print(json.dumps({"error": str(error)}))
+            return 1
+        print(json.dumps(result, indent=2))
+        return 0 if result["status"] == "ok" else 1
+    if args.session_dir or args.output_budget is not None:
+        print(json.dumps({"error": "--input-budget is required with session or output budget options"}))
+        return 1
     print(json.dumps(verification_context(Path(args.root), args.changed, args.depth), indent=2))
     return 0
 
@@ -772,6 +789,9 @@ def main() -> int:
     context.add_argument("--root", default=".")
     context.add_argument("--changed", nargs="+", required=True)
     context.add_argument("--depth", default="dependency", choices=["target", "dependency", "subsystem"])
+    context.add_argument("--session-dir", help="Session whose mandatory contract and recovery state are included")
+    context.add_argument("--input-budget", type=int, help="Estimated input token budget; enables context compilation")
+    context.add_argument("--output-budget", type=int, help="Requested output token budget (reported, not enforced by the host; default 1024)")
     context.set_defaults(func=cmd_context)
     validators = sub.add_parser("validators", help="Discover repo-aware validators and print an escalation plan")
     validators.add_argument("--root", default=".")

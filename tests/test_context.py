@@ -1,5 +1,6 @@
 """Context Engine tests: repo graph, retrieval, elision, summaries."""
 import json
+import hashlib
 import shutil
 import subprocess
 import sys
@@ -13,7 +14,7 @@ SCRIPTS = ROOT / "plugins/gravitas-antigravity/scripts"
 sys.path.insert(0, str(SCRIPTS))
 
 import test_runtime
-from gravitas_context import elide_output, summarize_session
+from gravitas_context import compile_context, elide_output, estimate_tokens, summarize_session
 from gravitas_repo import context_for, get_index, rank_related
 
 MODULE = "def connect(dsn):\n    return dsn\n"
@@ -267,6 +268,93 @@ class SummaryTests(unittest.TestCase):
         context = json.loads(result.stdout)
         self.assertIn("consumer.py", context["files"])
         self.assertIn("imports-target", context["reasons"]["consumer.py"])
+
+    @unittest.skipUnless(shutil.which("git"), "git unavailable")
+    def test_budgeted_context_preserves_mandatory_data_and_reports_limits(self):
+        temp, root = make_repo()
+        self.addCleanup(temp.cleanup)
+        (root / "consumer.py").write_text(CONSUMER + "# context\n" * 5000)
+        subprocess.run(["git", "init", "-q"], cwd=root, check=True)
+        subprocess.run(["git", "add", "."], cwd=root, check=True)
+        subprocess.run(["git", "-c", "user.name=test", "-c", "user.email=test@example.invalid",
+                        "commit", "-qm", "baseline"], cwd=root, check=True)
+        session = self.init(root, {
+            "mode": "implement", "objective": "do not drop this requirement",
+            "acceptance_criteria": [{"id": "AC1", "statement": "keep this constraint"}],
+        })
+        (root / "module.py").write_text(MODULE + "# changed\n")
+        (session / "failures.jsonl").write_text(json.dumps({"error": "important failure " * 100}) + "\n")
+        full = compile_context(root, session, ["module.py", "module.py"], "dependency", 100000, 500)
+        self.assertEqual(full["status"], "ok")
+        self.assertEqual(full["budget"]["estimated_input_tokens"], estimate_tokens(full))
+        self.assertEqual(full["budget"]["output_tokens"], 500)
+        self.assertEqual([f["path"] for f in full["files"]].count("module.py"), 1)
+        self.assertTrue(any(f["path"] == "consumer.py" and "imports-target" in f["reasons"] for f in full["files"]))
+        self.assertTrue(any(f["path"] == "pyproject.toml" and "configures-target" in f["reasons"] for f in full["files"]))
+        self.assertEqual(full["mandatory"]["contract"]["acceptance_criteria"][0]["statement"], "keep this constraint")
+        self.assertIn("important failure " * 100, full["mandatory"]["failures.jsonl"])
+        self.assertIn("# changed", full["mandatory"]["git_diff"]["text"])
+        self.assertEqual(full["files"][0]["sha256"], hashlib.sha256((root / "module.py").read_bytes()).hexdigest())
+        self.assertEqual(full, compile_context(root, session, ["module.py", "module.py"], "dependency", 100000, 500))
+        cli = subprocess.run([
+            sys.executable, str(ROOT / "gravitas_cli.py"), "context", "--root", str(root),
+            "--changed", "module.py", "--session-dir", str(session), "--input-budget", "100000",
+            "--output-budget", "500",
+        ], text=True, capture_output=True, cwd=root, check=False)
+        self.assertEqual(cli.returncode, 0, cli.stderr + cli.stdout)
+        self.assertEqual(json.loads(cli.stdout)["budget"]["output_tokens"], 500)
+        minimal = compile_context(root, session, ["module.py"], "target", 100000, 500)
+        limited = compile_context(root, session, ["module.py"], "dependency",
+                                  minimal["budget"]["estimated_input_tokens"] + 800, 500)
+        self.assertEqual(limited["status"], "ok")
+        self.assertTrue(any(item["path"] == "consumer.py" and item["reason"] == "input budget"
+                            for item in limited["omitted"]))
+        self.assertLessEqual(limited["budget"]["estimated_input_tokens"], limited["budget"]["input_tokens"])
+        constrained = compile_context(root, session, ["module.py"], "dependency", 10, 500)
+        self.assertEqual(constrained["status"], "budget_conflict")
+        self.assertEqual(constrained["files"][0]["content"], MODULE + "# changed\n")
+        self.assertTrue(constrained["omitted"])
+        self.assertGreater(constrained["budget"]["estimated_input_tokens"], 10)
+        missing = compile_context(root, session, ["missing.py"], "target", 100000, 500)
+        self.assertEqual(missing["status"], "incomplete")
+        self.assertEqual(missing["missing_targets"], ["missing.py"])
+        (root / "module.py").write_text("x" * 4_000_100 + "\n")
+        oversized = compile_context(root, session, ["module.py"], "target", 100000, 500)
+        self.assertEqual(oversized["status"], "incomplete")
+        self.assertFalse(oversized["mandatory"]["git_diff"]["available"])
+        self.assertTrue(any("one megabyte" in item for item in oversized["missing_targets"]))
+
+    def test_budgeted_context_reports_missing_git_and_rejects_session_escape(self):
+        temp, root = make_repo()
+        self.addCleanup(temp.cleanup)
+        session = self.init(root, {"mode": "implement", "objective": "x"})
+        result = compile_context(root, session, ["module.py"], "target", 100000, 500)
+        self.assertEqual(result["status"], "incomplete")
+        self.assertIn("git diff against HEAD unavailable", result["missing_mandatory"])
+        with self.assertRaises(ValueError):
+            compile_context(root, session, ["module.py"], "target", 100000, 0)
+        with tempfile.TemporaryDirectory() as outside:
+            state = session / "state.json"
+            state.unlink()
+            try:
+                state.symlink_to(Path(outside) / "state.json")
+            except OSError as error:
+                self.skipTest(f"symlinks unavailable: {error}")
+            with self.assertRaisesRegex(ValueError, "escapes"):
+                compile_context(root, session, ["module.py"], "target", 100000, 500)
+
+    def test_budgeted_context_cli_returns_failure_on_mandatory_overflow(self):
+        temp, root = make_repo()
+        self.addCleanup(temp.cleanup)
+        session = self.init(root, {"mode": "implement", "objective": "must remain"})
+        result = subprocess.run([
+            sys.executable, str(ROOT / "gravitas_cli.py"), "context", "--root", str(root),
+            "--changed", "module.py", "--session-dir", str(session), "--input-budget", "10",
+        ], text=True, capture_output=True, cwd=root, check=False)
+        self.assertEqual(result.returncode, 1, result.stderr)
+        context = json.loads(result.stdout)
+        self.assertEqual(context["status"], "budget_conflict")
+        self.assertEqual(context["mandatory"]["contract"]["objective"], "must remain")
 
 
 if __name__ == "__main__":

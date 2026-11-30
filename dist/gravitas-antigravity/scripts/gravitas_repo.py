@@ -370,5 +370,6 @@ def context_for(index: dict, changed: list[str], depth: str) -> dict:
     return {
         "depth": depth,
         "files": files[:60],
+        "omitted_files": files[60:],
         "reasons": {path: related[path]["reasons"] for path in files if path in related},
     }
