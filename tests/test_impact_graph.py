@@ -67,6 +67,32 @@ class NormalizeChangedTests(unittest.TestCase):
         graph, _ = build_impact_graph(self.root, [str(self.outside)])
         self.assertEqual(graph, {})
 
+    def test_deleted_paths_use_same_normalization_as_existing_paths(self):
+        graph, _ = build_impact_graph(self.root, [
+            r"..\outside_probe.txt", r"sub\..\..\outside_probe.txt",
+            "sub/../gone.py", str(self.root / "gone.py"), r"sub\missing.py",
+        ])
+        self.assertEqual(set(graph), {"gone.py", "sub/missing.py"})
+
+    def test_deleted_path_through_external_directory_symlink_is_rejected(self):
+        link = self.root / "outside"
+        try:
+            link.symlink_to(self.outside.parent, target_is_directory=True)
+        except (OSError, NotImplementedError):
+            self.skipTest("symlinks unavailable")
+        graph, _ = build_impact_graph(self.root, ["outside/missing.py"])
+        self.assertEqual(graph, {})
+
+    def test_symlink_loop_is_rejected(self):
+        link = self.root / "loop.py"
+        try:
+            link.symlink_to(link)
+        except (OSError, NotImplementedError):
+            self.skipTest("symlinks unavailable")
+        self.assertIsNone(_normalize_changed(self.root, "loop.py"))
+        graph, _ = build_impact_graph(self.root, ["loop.py"])
+        self.assertEqual(graph, {})
+
 
 if __name__ == "__main__":
     unittest.main()
