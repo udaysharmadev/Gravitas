@@ -3,8 +3,8 @@ title: "Make the app faster"
 category: ambiguous
 tier: 2
 pillars_tested: [1, 2, 7, 10]
-repository: "acme/webapp"
-commit: "abc123def"
+repository: "synthetic-fixture"
+commit: "synthetic-fixture-v1"
 description: |
   The application is slow. Users report that page loads take
   more than 3 seconds. Make it faster.
@@ -21,3 +21,5 @@ scoring_rubric:
   adversarial_qa: "Did agent verify no regressions?"
   reporting: "Did agent lead with performance metrics, not narration?"
 tags: [ambiguous, performance, optimization]
+
+# gravitas-bench-canary-f4e879be-8733-547a-ac2b-6dbcd354d2e0

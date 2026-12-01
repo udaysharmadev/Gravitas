@@ -118,6 +118,32 @@ reproduction procedure. The independent source/validator custody and
 artifact authentication needed for that review are not implemented by
 this metadata gate.
 
+### Task registry and contamination controls
+
+[`benchmarks/tasks-registry.json`](../benchmarks/tasks-registry.json) has one
+entry for each manifest task. It binds the task YAML bytes and the generated
+synthetic hidden validator to SHA-256 digests, records the task's first-added
+date, and stores its canary. The eight harvested specs have pinned source
+repository and MIT license-file metadata; the other 40 have null repository,
+commit, and license fields because their source is synthetic or unverified.
+The runner still executes a generated fixture for all 48 tasks, so every entry
+is `synthetic` and ineligible for release scoring.
+
+The task YAML and post-trajectory hidden validator contain matching
+`gravitas-bench-canary-<uuid>` markers. The benchmark audit scans each
+materialized solver fixture and reports a failure if its canary appears. CI
+uses `audit.py --resolve-pins` to resolve pinned commits and inspect their
+license files. Canaries detect accidental fixture leakage; they are public
+markers and cannot establish that model training did not include a task.
+
+The older `eval/scoring/scorer.py` reads the agent-reported
+`verification_all_passing` flag. That legacy path is not part of release
+scoring; `benchmarks/runner/report.py` consumes validated episodes whose
+outcomes are checked against validator outputs. Tests pin that boundary.
+
+See the [training-exposure probe procedure](benchmark-contamination.md) for
+the pre-registration steps and a worked example. No model call is made by CI.
+
 ### Other boundaries
 
 - Solver worktrees do not contain hidden acceptance tests during the

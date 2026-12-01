@@ -55,8 +55,8 @@ jobs:
       - name: Run unit and runtime tests
         run: python -m unittest discover -s tests -v
 
-      - name: Audit schemas, manifest, hooks, and claims
-        run: python benchmarks/runner/audit.py
+      - name: Audit schemas, task provenance, hooks, and claims
+        run: python benchmarks/runner/audit.py --resolve-pins
 
       - name: Benchmark harness offline checks
         run: |

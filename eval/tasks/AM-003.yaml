@@ -3,8 +3,8 @@ title: "The tests are flaky, fix them"
 category: ambiguous
 tier: 2
 pillars_tested: [1, 2, 5, 7, 10]
-repository: "acme/webapp"
-commit: "abc123def"
+repository: "synthetic-fixture"
+commit: "synthetic-fixture-v1"
 description: |
   Some tests fail intermittently. They pass sometimes and fail
   other times. Fix the flaky tests.
@@ -21,3 +21,5 @@ scoring_rubric:
   adversarial_qa: "Did agent test timing, ordering, and shared state?"
   reporting: "Did agent lead with root cause and evidence of stability?"
 tags: [ambiguous, flaky-tests, reliability, testing]
+
+# gravitas-bench-canary-f97f2e66-e22a-55db-bbae-65d8cb0ed707

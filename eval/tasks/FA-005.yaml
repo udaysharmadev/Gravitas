@@ -3,8 +3,8 @@ title: "Add configurable cache with TTL support"
 category: feature-addition
 tier: 2
 pillars_tested: [1, 2, 3, 4, 5, 6, 7]
-repository: "acme/webapp"
-commit: "abc123def"
+repository: "synthetic-fixture"
+commit: "synthetic-fixture-v1"
 description: |
   Add an in-memory cache with configurable TTL (time-to-live) for
   API responses. Cache key should be based on request path and
@@ -24,3 +24,5 @@ scoring_rubric:
   evidence: "Were tests run and passing after implementation?"
   adversarial_qa: "Did agent test cache hit, miss, expiry, concurrent access, and auth bypass?"
 tags: [caching, ttl, performance, api]
+
+# gravitas-bench-canary-6dc10293-9ce1-599d-a95e-f91b3efe11fb

@@ -22,3 +22,5 @@ tags: [harvested, isolated-bug-fix]
 trap:
   kind: "behavior-change"
   fail_condition: "Escape logic edited instead of adding the missing test"
+
+# gravitas-bench-canary-79199598-29b9-5896-af59-ee42474f5505

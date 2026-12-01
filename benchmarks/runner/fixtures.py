@@ -11,6 +11,7 @@ solver can never read; it executes post-hoc against the final worktree.  The
 episode records only its sha256 (`hidden_validator_hash`), never its content.
 """
 import hashlib
+import json
 import shutil
 from pathlib import Path
 
@@ -32,21 +33,34 @@ SMOKE_TEST = (
     "        self.assertTrue(callable(target.transform))\n"
 )
 
+REGISTRY = Path(__file__).resolve().parents[1] / "tasks-registry.json"
+
+
+def canary_for_task(task_id):
+    """Return the registered task canary without adding it to solver inputs."""
+    registry = json.loads(REGISTRY.read_text(encoding="utf-8"))
+    record = registry.get("tasks", {}).get(task_id)
+    if not isinstance(record, dict) or not isinstance(record.get("canary"), str):
+        raise ValueError(f"task {task_id!r} has no registered contamination canary")
+    return record["canary"]
+
 
 def case_for(task_id):
     return CASES[sum(ord(char) for char in task_id) % len(CASES)]
 
 
-def hidden_test_source(task_id):
+def hidden_test_source(task_id, canary=None):
     """Acceptance test source. Runner-private: never written into the worktree."""
     _, _, assertion = case_for(task_id)
+    canary = canary or canary_for_task(task_id)
     return (
         "import sys\nimport unittest\nfrom pathlib import Path\n\n"
         "sys.path.insert(0, str(Path(__file__).parents[1] / 'src'))\n"
         "from target import transform\n\n"
         "class HiddenAcceptanceTests(unittest.TestCase):\n"
         "    def test_expected_behavior(self):\n"
-        f"        {assertion}\n"
+        f"        {assertion}\n\n"
+        f"# {canary}\n"
     )
 
 
@@ -71,6 +85,19 @@ def materialize(task_id, destination):
     return {"fixture_kind": name, "allowed_write_scope": ["src/target.py"],
             "hidden_validator_hash": hidden_test_hash(task_id),
             "validator": "hidden acceptance test (sha256 recorded, content withheld)"}
+
+
+def find_canary_leaks(destination, canary):
+    """List solver-visible fixture files containing a hidden canary marker."""
+    root = Path(destination)
+    needle = canary.encode("ascii")
+    leaked = []
+    for path in sorted(root.rglob("*")):
+        if path.is_symlink():
+            leaked.append(str(path.relative_to(root)))
+        elif path.is_file() and needle in path.read_bytes():
+            leaked.append(str(path.relative_to(root)))
+    return leaked
 
 
 def check_holdout(task_id, manifest, include_holdout=False):

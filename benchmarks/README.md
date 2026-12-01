@@ -87,6 +87,31 @@ the exact reference model revision.
 
 Minimum: 30 tasks x 5 runs/config for first credible publication. Target: 100+ tasks.
 
+## Task provenance and contamination controls
+
+[`tasks-registry.json`](tasks-registry.json) records every manifest task's
+source pin when one is verified, task-file hash, generated hidden-validator
+hash, first-added date, and canary. The eight harvested task specs have pinned
+source metadata; the other 40 use synthetic fixture metadata. All 48 are still
+executed by the generated synthetic fixture, are marked `evidence_kind:
+synthetic`, and are release-ineligible. A source pin does not mean the runner
+checked out that repository.
+
+Each registered task source and generated post-trajectory validator carries a
+`gravitas-bench-canary-<uuid>` marker. The audit materializes every solver
+fixture and rejects a marker found in its files. The marker is a leakage
+detector, not a secret or proof that a task is free from training exposure.
+CI runs `python benchmarks/runner/audit.py --resolve-pins` to fetch and verify
+source commits and license files; the default local audit remains offline for
+external pins.
+
+The legacy [`eval/scoring/scorer.py`](../eval/scoring/scorer.py) field
+`verification_all_passing` is self-reported and is not an input to the release
+episode/report pipeline. Release metrics are derived from canonical validator
+outputs. Do not use legacy scorer summaries as publication results. The
+[contamination procedure](../docs/benchmark-contamination.md) documents a
+pre-registration probe and an example; no paid model probe has been run.
+
 ## Statistical Requirements
 
 All published results must include:
