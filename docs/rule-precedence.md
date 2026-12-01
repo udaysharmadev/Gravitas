@@ -10,7 +10,7 @@ system containment.
 
 | Bucket | Meaning |
 |---|---|
-| A — hook-enforced | A host hook checks the relevant action or completion event. Its coverage and host limits are stated in the row. |
+| A — hook/runtime-enforced | A host hook or a shared runtime boundary checks the relevant action, persisted record, or completion event. Its coverage and host limits are stated in the row. |
 | B — machine-checkable, not enforced | The rule has a deterministic representation or observable input, but GRAVITAS does not yet require or check it at the relevant boundary. |
 | C — judgment-only | The rule depends on task interpretation, quality, or intent that has no dependable deterministic signal. Keep it as guidance and mark any decision record as supporting context. |
 
@@ -18,6 +18,7 @@ system containment.
 
 | Rule | Bucket | Current enforcement or evidence |
 |---|---|---|
+| Append only evidence that matches `schemas/evidence.schema.json`. | A | The shared `append_evidence` boundary validates every new, hash-linked record before writing it. Hook, CLI, validator, and reproducer callers use this boundary. See `tests/test_runtime.py::test_evidence_append_enforces_schema_without_skill_rule_text`. |
 | Report what happened, not what was intended. | B | `gravitas proof` computes a structured evidence status. The host does not validate the agent's final free-form response against that receipt. |
 | Keep answer/research/plan/review modes read-only and implementation writes scoped. | A | The policy engine denies writes in read-only modes and checks declared write scope for observable paths. See `tests/test_policy.py::test_write_denied_in_read_only_modes`, `tests/test_runtime.py::test_scope_uses_path_boundaries`, and `docs/hosts.md`. |
 | Require a user checkpoint for migration-mode work. | B | Destructive actions request host confirmation, but the `migration` mode itself does not establish a checkpoint for every scoped edit. |
@@ -29,7 +30,7 @@ system containment.
 | Mark claims that cannot be verified as uncertain. | B | `gravitas explain --json` and `gravitas proof --json` expose criterion and receipt states, including incomplete or unverified outcomes. There is no final-response linter that binds natural-language claims to those states. |
 | Emit a planning-policy record before risky or multi-file work. | B | `gravitas decide` emits machine-readable levels and reason codes, covered by `tests/test_policy.py::test_decide_command_emits_record`. The hook does not require a decision record before the first mutation. |
 | Store a compact policy decision in a constrained record. | B | Record shape is machine-checkable, but the runtime does not require a policy decision to be stored with the session. |
-| Do not store hidden reasoning in arbitrary text or artifacts. | C | The evidence schema declares `additionalProperties: false` when a caller validates a record, but the append path does not invoke it. No semantic check can reliably distinguish hidden reasoning from other free-form text. |
+| Do not store hidden reasoning in arbitrary text or artifacts. | C | The append boundary rejects undeclared fields such as `reasoning`, but valid free-form fields can still contain text whose intent cannot be inferred reliably. This structural check does not inspect or certify prose. |
 | Emit a decision record before non-trivial actions. | B | The skill gives a checkable format, but no hook requires or validates that record before an action. |
 | Include action, reason, evidence, risk, and contract permission in the decision record. | B | These fields have a defined shape in the skill example, but the runtime does not validate or require the record. |
 | Choose verification depth using the verification hierarchy. | C | Validators and evidence are machine-checkable; deciding whether they adequately test a particular claim requires task-specific judgment. |
@@ -61,13 +62,12 @@ Related completed work includes #58 reproducer binding and #80 re-verification
 after failure resolution. #65 remains an OpenCode host-observability gap; see
 the [host limits](hosts.md).
 
-The first code migrations target the checkable gaps: validate evidence-ledger
-records at append time, validate structured policy-decision records, and
-validate the evidence-bound completion receipt. These checks can tighten
-machine-generated artifacts; they cannot certify the truth of arbitrary final
-prose or detect hidden reasoning in arbitrary text. Each migration requires a
-regression test and a remove-the-rule-text spot check before it is counted
-complete.
+The first code migration validates evidence-ledger records at append time.
+Next, validate structured policy-decision records and the evidence-bound
+completion receipt. These checks can tighten machine-generated artifacts;
+they cannot certify the truth of arbitrary final prose or detect hidden
+reasoning in arbitrary text. Each migration requires a regression test and a
+remove-the-rule-text spot check before it is counted complete.
 
 ## Remove-the-text spot check
 

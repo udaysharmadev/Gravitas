@@ -17,6 +17,7 @@ import importlib.util
 import os
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -40,6 +41,7 @@ CANONICAL_ROOTS = (
 CANONICAL_FILES = (
     ("plugins/gravitas-antigravity/plugin.json", "plugin.json"),
     ("plugins/gravitas-antigravity/hooks.json", "hooks.json"),
+    ("schemas/evidence.schema.json", "scripts/evidence.schema.json"),
 )
 
 
@@ -291,6 +293,40 @@ class TrackedBundleTests(unittest.TestCase):
             "bundle contents do not match the canonical sources",
         )
 
+    def test_standalone_bundle_runtime_resolves_adjacent_evidence_schema(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            scripts = root / "plugin/scripts"
+            shutil.copytree(BUNDLE / "scripts", scripts)
+            session = root / "session"
+            command = (
+                "import sys\n"
+                "from pathlib import Path\n"
+                "sys.path.insert(0, sys.argv[1])\n"
+                "from evidence_chain import append_evidence\n"
+                "try:\n"
+                "    append_evidence(Path(sys.argv[2]), {'source': 'read', 'file': 'x.py', 'unknown': True})\n"
+                "except ValueError as error:\n"
+                "    assert 'schema' in str(error)\n"
+                "    print('bundle schema enforced')\n"
+                "else:\n"
+                "    raise SystemExit('invalid record was accepted')\n"
+            )
+            env = os.environ.copy()
+            env["HOME"] = str(root / "home")
+            if os.name == "nt":
+                env["USERPROFILE"] = env["HOME"]
+            result = subprocess.run(
+                [sys.executable, "-c", command, str(scripts), str(session)],
+                text=True,
+                capture_output=True,
+                cwd=root,
+                env=env,
+                check=False,
+            )
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertIn("bundle schema enforced", result.stdout)
+
     def test_interpreter_check_precedes_bundle_deletion(self):
         script = (ROOT / "scripts" / "build-native-bundle.sh").read_text(encoding="utf-8")
         self.assertLess(
@@ -311,7 +347,7 @@ class BuildGuardTests(unittest.TestCase):
     def _sandbox(self, base):
         repo = base / "repo"
         repo.mkdir()
-        for rel in ("scripts", "plugins", "skills"):
+        for rel in ("scripts", "plugins", "skills", "schemas"):
             shutil.copytree(
                 ROOT / rel, repo / rel, ignore=shutil.ignore_patterns("__pycache__")
             )

@@ -33,6 +33,31 @@ class TraceLinterTests(unittest.TestCase):
         with patch.dict(os.environ, {"HOME": str(self.home)}):
             append_evidence(self.session, entry)
 
+    def append_validator_evidence(self):
+        self.append_evidence({
+            "source": "validator",
+            "validator_id": "unit",
+            "criterion_ids": ["AC1"],
+            "command": ["python3", "-c", "pass"],
+            "command_sha256": "0" * 64,
+            "contract_sha256": "0" * 64,
+            "contract_changed": False,
+            "validation_start_head": None,
+            "working_directory": str(self.root),
+            "exit_code": 0,
+            "stdout_sha256": "0" * 64,
+            "stderr_sha256": "0" * 64,
+            "working_tree_sha256": None,
+            "git_snapshot_status": "not_git",
+            "source_snapshot_changed": None,
+            "source_snapshot_incomplete": False,
+            "duration_ms": 0,
+            "timed_out": False,
+            "leftover_processes": False,
+            "evidence": "validator unit exited 0",
+            "verdict": "PASS",
+        })
+
     def lint(self, **kwargs):
         with patch.dict(os.environ, {"HOME": str(self.home)}):
             return lint_trace(self.session, **kwargs)
@@ -126,8 +151,7 @@ class TraceLinterTests(unittest.TestCase):
         self.assertNotIn("unchanged_repeated_reads", {item["pattern"] for item in result["findings"]})
 
     def test_write_after_latest_validator_pass_is_reported(self):
-        self.append_evidence({"source": "validator", "validator_id": "unit", "criterion_ids": ["AC1"],
-                              "verdict": "PASS"})
+        self.append_validator_evidence()
         self.append_evidence({"source": "write", "file": "src/app.py"})
 
         result = self.lint()
@@ -143,8 +167,7 @@ class TraceLinterTests(unittest.TestCase):
 
     def test_validator_after_write_is_not_reported_stale(self):
         self.append_evidence({"source": "write", "file": "src/app.py"})
-        self.append_evidence({"source": "validator", "validator_id": "unit", "criterion_ids": ["AC1"],
-                              "verdict": "PASS"})
+        self.append_validator_evidence()
 
         result = self.lint()
         self.assertNotIn("stale_validator_pass", {item["pattern"] for item in result["findings"]})

@@ -210,6 +210,41 @@ class RuntimeTests(unittest.TestCase):
         with self.assertRaises(ValidationError):
             Draft7Validator(schema).validate({"source": "test_run", "timestamp": "2026-01-01T00:00:00Z"})
 
+    def test_evidence_append_enforces_schema_without_skill_rule_text(self):
+        import evidence_chain
+
+        rule = "Validate every evidence entry against schemas/evidence.schema.json before appending it."
+        skill = (ROOT / "skills/gravitas/SKILL.md").read_text(encoding="utf-8")
+        self.assertEqual(skill.count(rule), 1)
+        outcomes = []
+        contract = {"mode": "implement", "objective": "schema spot check"}
+
+        for with_rule in (True, False):
+            workspace = self.cwd / ("rule-present" if with_rule else "rule-removed")
+            skill_copy = workspace / ".agents/skills/gravitas/SKILL.md"
+            skill_copy.parent.mkdir(parents=True)
+            skill_copy.write_text(
+                skill if with_rule else skill.replace(rule, ""), encoding="utf-8"
+            )
+            session = workspace / ".gravitas/sessions/schema-spotcheck"
+            session.mkdir(parents=True)
+            (session / "contract.json").write_text(json.dumps(contract), encoding="utf-8")
+            home = workspace / "home"
+            with patch.object(evidence_chain.Path, "home", return_value=home):
+                with self.assertRaisesRegex(ValueError, "schema") as raised:
+                    evidence_chain.append_evidence(session, {
+                        "source": "read",
+                        "file": "src/example.py",
+                        "reasoning": "unrecognized free-form field",
+                    })
+            outcomes.append(str(raised.exception))
+            ledger = session / "evidence.jsonl"
+            self.assertTrue(ledger.is_file())
+            self.assertEqual(ledger.read_text(encoding="utf-8"), "")
+            self.assertFalse((home / ".gravitas/anchors").exists())
+
+        self.assertEqual(outcomes[0], outcomes[1])
+
     def test_validator_runner_records_hash_linked_exit_code_evidence(self):
         session = self.init({
             "mode": "implement", "objective": "x",
@@ -286,19 +321,17 @@ class RuntimeTests(unittest.TestCase):
         self.assertEqual(json.loads(run_script("stop_gate.py", {}, cwd=self.cwd).stdout)["decision"], "allow")
 
     def test_legacy_unbound_validator_requires_rerun(self):
-        import evidence_chain
         command = [sys.executable, "-c", "pass"]
         session = self.init({
             "mode": "implement", "objective": "x",
             "acceptance_criteria": [{"id": "AC1", "statement": "pass", "validators": ["unit"]}],
             "validators": [{"id": "unit", "command": command, "criterion_ids": ["AC1"]}],
         })
-        anchor = self.cwd / ".test-user-home" / ".gravitas" / "anchors" / f"{evidence_chain._session_key(session)}.jsonl"
-        with patch.object(evidence_chain, "anchor_path", return_value=anchor):
-            evidence_chain.append_evidence(session, {
-                "source": "validator", "validator_id": "unit", "criterion_ids": ["AC1"],
-                "command": command, "verdict": "PASS", "exit_code": 0,
-            })
+        # This deliberately simulates a pre-schema legacy ledger entry.
+        (session / "evidence.jsonl").write_text(json.dumps({
+            "source": "validator", "validator_id": "unit", "criterion_ids": ["AC1"],
+            "command": command, "verdict": "PASS", "exit_code": 0,
+        }) + "\n", encoding="utf-8")
         self.assertEqual(json.loads(run_script("stop_gate.py", {}, cwd=self.cwd).stdout)["decision"], "continue")
         result = run_script("validator_runner.py", None, "--session-dir", str(session),
                             "--validator-id", "unit", "--criterion-id", "AC1", "--", *command,
@@ -915,22 +948,38 @@ class RuntimeTests(unittest.TestCase):
 
     def test_stop_gate_rejects_forged_validator_command(self):
         declared_command = [sys.executable, "-c", "pass"]
-        session = self.init({
+        contract = {
             "mode": "implement", "objective": "x",
             "acceptance_criteria": [{"id": "tests", "statement": "tests pass", "validators": ["unit"]}],
             "validators": [{"id": "unit", "command": declared_command, "criterion_ids": ["tests"]}],
-        })
+        }
+        session = self.init(contract)
+        forged_command = ["attacker-never-ran"]
+        from evidence_chain import append_evidence, sha256
         forged = {
             "source": "validator",
             "validator_id": "unit",
             "criterion_ids": ["tests"],
-            "command": ["attacker-never-ran"],
+            "command": forged_command,
+            "command_sha256": sha256(forged_command),
+            "contract_sha256": sha256(contract),
+            "contract_changed": False,
+            "validation_start_head": None,
+            "working_directory": str(self.cwd.resolve()),
             "exit_code": 0,
             "verdict": "PASS",
+            "evidence": "validator unit exited 0",
+            "stdout_sha256": hashlib.sha256(b"").hexdigest(),
+            "stderr_sha256": hashlib.sha256(b"").hexdigest(),
+            "working_tree_sha256": None,
+            "git_snapshot_status": "not_git",
+            "source_snapshot_changed": None,
+            "source_snapshot_incomplete": False,
+            "duration_ms": 0,
+            "timed_out": False,
+            "leftover_processes": False,
             "timestamp": "2999-01-01T00:00:00+00:00",
-            "previous_event_hash": None,
         }
-        from evidence_chain import append_evidence
         with patch.dict(
             os.environ, {"HOME": str(self.cwd / ".test-user-home"),
                          "USERPROFILE": str(self.cwd / ".test-user-home")}

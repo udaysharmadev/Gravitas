@@ -1,7 +1,9 @@
 """Packaging integrity: the wheel must ship the runtime the CLI checks."""
 import json
+import shutil
 import subprocess
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -26,6 +28,7 @@ class PackagingTests(unittest.TestCase):
         for pattern in patterns:
             shipped.update(path.relative_to(ROOT).as_posix() for path in ROOT.glob(pattern))
         for asset in [
+            "schemas/evidence.schema.json",
             "plugins/gravitas-antigravity/plugin.json",
             "plugins/gravitas-antigravity/hooks.json",
             "plugins/gravitas-antigravity/scripts/pre_tool.py",
@@ -98,6 +101,42 @@ class InstalledAssetsTests(unittest.TestCase):
             expected / "plugins/gravitas-antigravity/scripts",
             Path("/isolated/user/share/gravitas/plugins/gravitas-antigravity/scripts"),
         }), expected)
+
+    def test_installed_runtime_resolves_shipped_evidence_schema(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary) / "share/gravitas"
+            scripts = root / "plugins/gravitas-antigravity/scripts"
+            scripts.mkdir(parents=True)
+            shutil.copy(
+                ROOT / "plugins/gravitas-antigravity/scripts/evidence_chain.py",
+                scripts / "evidence_chain.py",
+            )
+            schema = root / "schemas/evidence.schema.json"
+            schema.parent.mkdir(parents=True)
+            shutil.copy(ROOT / "schemas/evidence.schema.json", schema)
+            session = Path(temporary) / "session"
+            command = (
+                "import sys\n"
+                "from pathlib import Path\n"
+                "sys.path.insert(0, sys.argv[1])\n"
+                "from evidence_chain import append_evidence\n"
+                "try:\n"
+                "    append_evidence(Path(sys.argv[2]), {'source': 'read', 'file': 'x.py', 'unknown': True})\n"
+                "except ValueError as error:\n"
+                "    assert 'schema' in str(error)\n"
+                "    print('installed schema enforced')\n"
+                "else:\n"
+                "    raise SystemExit('invalid record was accepted')\n"
+            )
+            result = subprocess.run(
+                [sys.executable, "-c", command, str(scripts), str(session)],
+                text=True,
+                capture_output=True,
+                cwd=temporary,
+                check=False,
+            )
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertIn("installed schema enforced", result.stdout)
 
     def test_unrelated_module_does_not_search_user_runtime(self):
         self.assertIsNone(self.resolver(Path("/another/location"), {

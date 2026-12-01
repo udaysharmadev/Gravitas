@@ -116,6 +116,10 @@ VERDICT: PASS
 or
 VERDICT: FAIL -- [reason] with failing output
 
+### Evidence records
+
+Validate every evidence entry against schemas/evidence.schema.json before appending it.
+
 See `references/verification.md` for validator discovery and escalation
 (targeted -> neighborhood -> regression -> full CI).
 

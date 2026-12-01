@@ -17,6 +17,7 @@ Say: `Use Gravitas to fix this bug and verify the result.`
 ```bash
 git clone --depth 1 https://github.com/udaysharmadev/Gravitas.git
 cd Gravitas
+python3 -m pip install --user 'jsonschema>=4.0.0'
 bash scripts/build-native-bundle.sh
 agy plugin install "$PWD/dist/gravitas-antigravity"
 agy plugin validate "$PWD/dist/gravitas-antigravity"
