@@ -29,6 +29,7 @@ class PackagingTests(unittest.TestCase):
             shipped.update(path.relative_to(ROOT).as_posix() for path in ROOT.glob(pattern))
         for asset in [
             "schemas/evidence.schema.json",
+            "schemas/policy-decision.schema.json",
             "plugins/gravitas-antigravity/plugin.json",
             "plugins/gravitas-antigravity/hooks.json",
             "plugins/gravitas-antigravity/scripts/pre_tool.py",
@@ -102,7 +103,7 @@ class InstalledAssetsTests(unittest.TestCase):
             Path("/isolated/user/share/gravitas/plugins/gravitas-antigravity/scripts"),
         }), expected)
 
-    def test_installed_runtime_resolves_shipped_evidence_schema(self):
+    def test_installed_runtime_resolves_shipped_schemas(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary) / "share/gravitas"
             scripts = root / "plugins/gravitas-antigravity/scripts"
@@ -111,22 +112,40 @@ class InstalledAssetsTests(unittest.TestCase):
                 ROOT / "plugins/gravitas-antigravity/scripts/evidence_chain.py",
                 scripts / "evidence_chain.py",
             )
+            for name in ("gravitas_action.py", "gravitas_policy.py"):
+                shutil.copy(
+                    ROOT / "plugins/gravitas-antigravity/scripts" / name,
+                    scripts / name,
+                )
             schema = root / "schemas/evidence.schema.json"
             schema.parent.mkdir(parents=True)
             shutil.copy(ROOT / "schemas/evidence.schema.json", schema)
+            shutil.copy(
+                ROOT / "schemas/policy-decision.schema.json",
+                schema.parent / "policy-decision.schema.json",
+            )
             session = Path(temporary) / "session"
             command = (
                 "import sys\n"
                 "from pathlib import Path\n"
                 "sys.path.insert(0, sys.argv[1])\n"
                 "from evidence_chain import append_evidence\n"
+                "from gravitas_policy import decide, validate_decision_record\n"
                 "try:\n"
                 "    append_evidence(Path(sys.argv[2]), {'source': 'read', 'file': 'x.py', 'unknown': True})\n"
                 "except ValueError as error:\n"
                 "    assert 'schema' in str(error)\n"
-                "    print('installed schema enforced')\n"
+                "    pass\n"
                 "else:\n"
                 "    raise SystemExit('invalid record was accepted')\n"
+                "record = decide({'security': True})\n"
+                "try:\n"
+                "    validate_decision_record({**record, 'unknown': True})\n"
+                "except ValueError as error:\n"
+                "    assert 'schema violation' in str(error)\n"
+                "    print('installed schemas enforced')\n"
+                "else:\n"
+                "    raise SystemExit('invalid policy record was accepted')\n"
             )
             result = subprocess.run(
                 [sys.executable, "-c", command, str(scripts), str(session)],
@@ -136,7 +155,7 @@ class InstalledAssetsTests(unittest.TestCase):
                 check=False,
             )
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-            self.assertIn("installed schema enforced", result.stdout)
+            self.assertIn("installed schemas enforced", result.stdout)
 
     def test_unrelated_module_does_not_search_user_runtime(self):
         self.assertIsNone(self.resolver(Path("/another/location"), {

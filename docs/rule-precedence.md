@@ -29,7 +29,8 @@ system containment.
 | Satisfy the task contract's acceptance criteria and required validators. | A | Contract validation and the Stop gate enforce the declared criteria and validators. The gate proves only the contract that was declared. See `tests/test_runtime.py::test_stop_gate_rejects_contract_without_acceptance_criteria` and `::test_failed_required_validator_blocks_stop`. |
 | Mark claims that cannot be verified as uncertain. | B | `gravitas explain --json` and `gravitas proof --json` expose criterion and receipt states, including incomplete or unverified outcomes. There is no final-response linter that binds natural-language claims to those states. |
 | Emit a planning-policy record before risky or multi-file work. | B | `gravitas decide` emits machine-readable levels and reason codes, covered by `tests/test_policy.py::test_decide_command_emits_record`. The hook does not require a decision record before the first mutation. |
-| Store a compact policy decision in a constrained record. | B | Record shape is machine-checkable, but the runtime does not require a policy decision to be stored with the session. |
+| Emit policy decisions with a schema-constrained shape. | A | `decide` and `policy_record_for_contract` validate returned records against `schemas/policy-decision.schema.json`. See `tests/test_policy.py::test_generated_decision_records_match_published_schema` and `::test_policy_record_schema_enforcement_survives_rule_removal`. |
+| Store policy decisions in session state before non-trivial work. | B | The API returns a validated record, but the runtime does not persist or require it before the first mutation. |
 | Do not store hidden reasoning in arbitrary text or artifacts. | C | The append boundary rejects undeclared fields such as `reasoning`, but valid free-form fields can still contain text whose intent cannot be inferred reliably. This structural check does not inspect or certify prose. |
 | Emit a decision record before non-trivial actions. | B | The skill gives a checkable format, but no hook requires or validates that record before an action. |
 | Include action, reason, evidence, risk, and contract permission in the decision record. | B | These fields have a defined shape in the skill example, but the runtime does not validate or require the record. |
@@ -62,9 +63,10 @@ Related completed work includes #58 reproducer binding and #80 re-verification
 after failure resolution. #65 remains an OpenCode host-observability gap; see
 the [host limits](hosts.md).
 
-The first code migration validates evidence-ledger records at append time.
-Next, validate structured policy-decision records and the evidence-bound
-completion receipt. These checks can tighten machine-generated artifacts;
+Evidence-ledger writes and policy-decision output shapes now use published
+schemas at their runtime boundaries. Policy records are still not required to
+be persisted before an action. The remaining code migration validates the
+evidence-bound completion receipt. These checks can tighten machine-generated artifacts;
 they cannot certify the truth of arbitrary final prose or detect hidden
 reasoning in arbitrary text. Each migration requires a regression test and a
 remove-the-rule-text spot check before it is counted complete.

@@ -1,0 +1,86 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "Gravitas Policy Decision Record",
+  "description": "Constrained machine-readable output from Gravitas' deterministic planning policy.",
+  "type": "object",
+  "required": [
+    "planning",
+    "context_depth",
+    "verification_depth",
+    "delegation",
+    "reason_codes"
+  ],
+  "properties": {
+    "planning": {
+      "type": "string",
+      "enum": ["direct", "compact", "deep", "replan"]
+    },
+    "context_depth": {
+      "type": "string",
+      "enum": ["target", "dependency", "subsystem"]
+    },
+    "verification_depth": {
+      "type": "string",
+      "enum": ["targeted", "impact", "full"]
+    },
+    "delegation": {
+      "type": "string",
+      "enum": ["none", "investigator", "test-adversary", "impact-auditor", "reviewer"]
+    },
+    "reason_codes": {
+      "type": "array",
+      "minItems": 1,
+      "uniqueItems": true,
+      "items": {
+        "type": "string",
+        "enum": [
+          "read-only-or-trivial",
+          "trivial-localized",
+          "assumptions-invalidated",
+          "scope-expanded",
+          "repeated-failure",
+          "validator-changed-diagnosis",
+          "destructive",
+          "security",
+          "auth",
+          "migration",
+          "broad-fanout",
+          "high-uncertainty",
+          "dependent-files",
+          "shared-module",
+          "multiple-files",
+          "medium-uncertainty",
+          "single-file-low-uncertainty",
+          "localization-uncertain",
+          "strict-security",
+          "blast-radius-uncertain",
+          "risky-implementation",
+          "parallel-workstreams-require-explicit-split"
+        ]
+      }
+    },
+    "mode": {
+      "type": "string",
+      "enum": [
+        "answer", "research", "plan", "review", "security-review",
+        "implement", "debug", "migration"
+      ]
+    },
+    "policy_dimensions": {
+      "type": "object",
+      "required": [
+        "action_risk", "reversibility", "uncertainty", "blast_radius",
+        "verification_depth"
+      ],
+      "properties": {
+        "action_risk": {"type": ["string", "null"], "enum": ["read-only", "scoped-write", "mutation", "destructive", null]},
+        "reversibility": {"type": ["string", "null"], "enum": ["trivial", "revertible", "hard", "irreversible", null]},
+        "uncertainty": {"type": ["string", "null"], "enum": ["low", "medium", "high", null]},
+        "blast_radius": {"type": ["string", "null"], "enum": ["target", "dependency", "subsystem", "platform", null]},
+        "verification_depth": {"type": ["string", "null"], "enum": ["targeted", "impact", "full", null]}
+      },
+      "additionalProperties": false
+    }
+  },
+  "additionalProperties": false
+}

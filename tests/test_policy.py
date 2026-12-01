@@ -11,6 +11,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from jsonschema import Draft7Validator
+
 ROOT = Path(__file__).parents[1]
 SCRIPTS = ROOT / "plugins/gravitas-antigravity/scripts"
 sys.path.insert(0, str(SCRIPTS))
@@ -25,6 +27,7 @@ from gravitas_policy import (
     evaluate_action,
     normalize_mode,
     policy_record_for_contract,
+    validate_decision_record,
 )
 
 # command -> minimum capability the runtime must assume
@@ -270,6 +273,64 @@ class DecideTests(unittest.TestCase):
         self.assertEqual(json.loads(json.dumps(record)), record)
         self.assertEqual(record["reason_codes"], sorted(record["reason_codes"]))
 
+    def test_generated_decision_records_match_published_schema(self):
+        schema = json.loads((ROOT / "schemas/policy-decision.schema.json").read_text())
+        signals = (
+            {},
+            {"read_only": True},
+            {"dependent_files": True, "files": 3},
+            {"security": True, "files": 5, "broad_fanout": True},
+            {"repeated_failures": 2},
+            {"localization_uncertain": True},
+        )
+        for item in signals:
+            with self.subTest(signals=item):
+                Draft7Validator(schema).validate(decide(item))
+        Draft7Validator(schema).validate(policy_record_for_contract(
+            {"mode": "migration", "policy": {"uncertainty": "high"}},
+            {"security": True},
+        ))
+
+    def test_invalid_decision_records_are_rejected(self):
+        record = decide({})
+        for invalid in (
+            {**record, "reasoning": "undeclared free-form field"},
+            {key: value for key, value in record.items() if key != "planning"},
+            {**record, "reason_codes": ["unregistered-reason"]},
+        ):
+            with self.subTest(record=invalid), self.assertRaisesRegex(ValueError, "schema violation"):
+                validate_decision_record(invalid)
+
+    def test_policy_record_schema_enforcement_survives_rule_removal(self):
+        rule = "Validate every policy decision record against schemas/policy-decision.schema.json before emitting or storing it."
+        skill = (ROOT / "skills/gravitas/SKILL.md").read_text(encoding="utf-8")
+        self.assertEqual(skill.count(rule), 1)
+        contract = {
+            "mode": "migration",
+            "policy": {"action_risk": "mutation", "uncertainty": "high"},
+        }
+        signals = {"security": True, "dependent_files": True, "files": 4}
+        outcomes = []
+
+        for with_rule in (True, False):
+            with tempfile.TemporaryDirectory() as temporary:
+                workspace = Path(temporary)
+                skill_copy = workspace / ".agents/skills/gravitas/SKILL.md"
+                skill_copy.parent.mkdir(parents=True)
+                skill_copy.write_text(
+                    skill if with_rule else skill.replace(rule, ""), encoding="utf-8"
+                )
+                task_contract = workspace / ".gravitas/sessions/policy/contract.json"
+                task_contract.parent.mkdir(parents=True)
+                task_contract.write_text(json.dumps(contract), encoding="utf-8")
+                record = policy_record_for_contract(contract, signals)
+                validate_decision_record(record)
+                with self.assertRaisesRegex(ValueError, "schema violation") as raised:
+                    validate_decision_record({**record, "reasoning": "undeclared field"})
+                outcomes.append((json.dumps(record, sort_keys=True), str(raised.exception)))
+
+        self.assertEqual(outcomes[0], outcomes[1])
+
     def test_contract_record_carries_mode_and_dimensions(self):
         record = policy_record_for_contract(
             {"mode": "plan-only", "policy": {"uncertainty": "high"}},
@@ -360,6 +421,8 @@ class DecideCliTests(unittest.TestCase):
         record = json.loads(result.stdout)
         self.assertEqual(record["planning"], "compact")
         self.assertIn("dependent-files", record["reason_codes"])
+        schema = json.loads((ROOT / "schemas/policy-decision.schema.json").read_text())
+        Draft7Validator(schema).validate(record)
 
     def test_decide_rejects_non_object_signals(self):
         result = subprocess.run(

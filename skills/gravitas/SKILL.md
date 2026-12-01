@@ -64,6 +64,7 @@ Before multi-file or risky work, emit the planning-policy record
 - No universal ceremony: a one-line fix in one file is `direct`, even with
   many files read. A trivial-looking change with huge fanout is `deep`.
 - Store the record; never store hidden chain-of-thought.
+- Validate every policy decision record against schemas/policy-decision.schema.json before emitting or storing it.
 - Tier 0/1/2 language surviving in agent files maps to direct/compact/deep
   until those files migrate to this record.
 
