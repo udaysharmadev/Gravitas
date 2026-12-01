@@ -198,14 +198,14 @@ class ProvenanceHygieneTests(unittest.TestCase):
                 self.audit.check_source_pin(str(mirror), commit, "MISSING-LICENSE", "MIT", resolve_remote=True),
             )
 
-    def test_github_pin_resolver_checks_commit_api_and_pinned_license(self):
+    def test_github_pin_resolver_checks_commit_patch_and_pinned_license(self):
         commit = "a" * 40
         requests = []
 
         def fetch(url):
             requests.append(url)
-            if url == f"https://api.github.com/repos/example/project/commits/{commit}":
-                return json.dumps({"sha": commit}).encode("utf-8")
+            if url == f"https://github.com/example/project/commit/{commit}.patch":
+                return f"From {commit} Mon Sep 17 00:00:00 2001\n".encode("utf-8")
             if url == f"https://raw.githubusercontent.com/example/project/{commit}/LICENSE":
                 return b"MIT License\n"
             raise AssertionError(f"unexpected provenance request: {url}")
@@ -216,6 +216,17 @@ class ProvenanceHygieneTests(unittest.TestCase):
         )
         self.assertIsNone(result)
         self.assertEqual(len(requests), 2)
+
+        requests.clear()
+        wrong_commit = "b" * 40
+        result = self.audit.check_source_pin(
+            "https://github.com/example/project.git", wrong_commit, "LICENSE", "MIT",
+            resolve_remote=True,
+            fetch_content=lambda url: (requests.append(url) or
+                                       f"From {commit} Mon Sep 17 00:00:00 2001\n".encode("utf-8")),
+        )
+        self.assertEqual(result, f"GitHub did not resolve the declared commit: {wrong_commit}")
+        self.assertEqual(requests, [f"https://github.com/example/project/commit/{wrong_commit}.patch"])
 
 
 class FixCycleEvalTests(unittest.TestCase):

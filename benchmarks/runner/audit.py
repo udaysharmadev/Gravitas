@@ -51,11 +51,7 @@ def _github_repository(repository_url):
 
 
 def _fetch_url(url):
-    request = Request(url, headers={
-        "Accept": "application/vnd.github+json",
-        "X-GitHub-Api-Version": "2022-11-28",
-        "User-Agent": "GravitasBench-Provenance-Audit",
-    })
+    request = Request(url, headers={"User-Agent": "GravitasBench-Provenance-Audit"})
     with urlopen(request, timeout=30) as response:
         return response.read()
 
@@ -86,10 +82,11 @@ def check_source_pin(repository_url, commit, license_file, license_name,
         elif resolve_remote and _github_repository(repository_url):
             owner, repository = _github_repository(repository_url)
             fetch = fetch_content or _fetch_url
-            api_url = f"https://api.github.com/repos/{owner}/{repository}/commits/{commit}"
+            patch_url = f"https://github.com/{owner}/{repository}/commit/{commit}.patch"
             try:
-                commit_record = json.loads(fetch(api_url).decode("utf-8"))
-                resolved_sha = commit_record.get("sha") if isinstance(commit_record, dict) else None
+                patch_headers = fetch(patch_url).decode("utf-8").splitlines()
+                match = re.match(r"^From ([0-9a-f]{40}|[0-9a-f]{64})(?:\s|$)", patch_headers[0]) if patch_headers else None
+                resolved_sha = match.group(1) if match else None
                 if not isinstance(resolved_sha, str) or resolved_sha.lower() != commit.lower():
                     return f"GitHub did not resolve the declared commit: {commit}"
                 raw_url = (
