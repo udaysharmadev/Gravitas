@@ -42,6 +42,7 @@ CANONICAL_FILES = (
     ("plugins/gravitas-antigravity/plugin.json", "plugin.json"),
     ("plugins/gravitas-antigravity/hooks.json", "hooks.json"),
     ("schemas/evidence.schema.json", "scripts/evidence.schema.json"),
+    ("schemas/policy-decision.schema.json", "scripts/policy-decision.schema.json"),
 )
 
 
@@ -293,7 +294,7 @@ class TrackedBundleTests(unittest.TestCase):
             "bundle contents do not match the canonical sources",
         )
 
-    def test_standalone_bundle_runtime_resolves_adjacent_evidence_schema(self):
+    def test_standalone_bundle_runtime_resolves_adjacent_schemas(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             scripts = root / "plugin/scripts"
@@ -304,13 +305,21 @@ class TrackedBundleTests(unittest.TestCase):
                 "from pathlib import Path\n"
                 "sys.path.insert(0, sys.argv[1])\n"
                 "from evidence_chain import append_evidence\n"
+                "from gravitas_policy import decide, validate_decision_record\n"
                 "try:\n"
                 "    append_evidence(Path(sys.argv[2]), {'source': 'read', 'file': 'x.py', 'unknown': True})\n"
                 "except ValueError as error:\n"
                 "    assert 'schema' in str(error)\n"
-                "    print('bundle schema enforced')\n"
                 "else:\n"
                 "    raise SystemExit('invalid record was accepted')\n"
+                "record = decide({'security': True})\n"
+                "try:\n"
+                "    validate_decision_record({**record, 'unknown': True})\n"
+                "except ValueError as error:\n"
+                "    assert 'schema violation' in str(error)\n"
+                "    print('bundle schemas enforced')\n"
+                "else:\n"
+                "    raise SystemExit('invalid policy record was accepted')\n"
             )
             env = os.environ.copy()
             env["HOME"] = str(root / "home")
@@ -325,7 +334,7 @@ class TrackedBundleTests(unittest.TestCase):
                 check=False,
             )
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-            self.assertIn("bundle schema enforced", result.stdout)
+            self.assertIn("bundle schemas enforced", result.stdout)
 
     def test_interpreter_check_precedes_bundle_deletion(self):
         script = (ROOT / "scripts" / "build-native-bundle.sh").read_text(encoding="utf-8")

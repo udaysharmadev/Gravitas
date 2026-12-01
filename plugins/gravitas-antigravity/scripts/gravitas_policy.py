@@ -21,6 +21,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+from functools import lru_cache
 from pathlib import Path
 
 from gravitas_action import (
@@ -238,9 +239,9 @@ def decide(signals: dict) -> dict:
         # security, auth, or migration work.
         if not high_stakes:
             reason_codes.append("read-only-or-trivial" if signals.get("read_only") else "trivial-localized")
-            return _with_delegation(
+            return validate_decision_record(_with_delegation(
                 _record("direct", "target", "targeted", "none", reason_codes),
-                signals, high_stakes=high_stakes)
+                signals, high_stakes=high_stakes))
 
     if (signals.get("assumptions_invalidated") or signals.get("scope_expanded")
             or repeated >= 2 or signals.get("validator_failure") == "diagnosis-changed"):
@@ -252,9 +253,9 @@ def decide(signals: dict) -> dict:
             reason_codes.append("repeated-failure")
         if signals.get("validator_failure") == "diagnosis-changed":
             reason_codes.append("validator-changed-diagnosis")
-        return _with_delegation(
+        return validate_decision_record(_with_delegation(
             _record("replan", "dependency", "impact", "none", reason_codes),
-            signals, high_stakes=high_stakes)
+            signals, high_stakes=high_stakes))
 
     if high_stakes or uncertainty == "high":
         for key in ("destructive", "security", "auth", "migration", "broad_fanout"):
@@ -262,9 +263,9 @@ def decide(signals: dict) -> dict:
                 reason_codes.append(key.replace("_", "-"))
         if uncertainty == "high":
             reason_codes.append("high-uncertainty")
-        return _with_delegation(
+        return validate_decision_record(_with_delegation(
             _record("deep", "subsystem", "full" if high_stakes else "impact", "none", reason_codes),
-            signals, high_stakes=high_stakes)
+            signals, high_stakes=high_stakes))
 
     if signals.get("dependent_files") or signals.get("shared_module") or files > 1 or uncertainty == "medium":
         for key in ("dependent_files", "shared_module"):
@@ -274,14 +275,51 @@ def decide(signals: dict) -> dict:
             reason_codes.append("multiple-files")
         if uncertainty == "medium":
             reason_codes.append("medium-uncertainty")
-        return _with_delegation(
+        return validate_decision_record(_with_delegation(
             _record("compact", "dependency", "impact", "none", reason_codes),
-            signals, high_stakes=False)
+            signals, high_stakes=False))
 
     reason_codes.append("single-file-low-uncertainty")
-    return _with_delegation(
+    return validate_decision_record(_with_delegation(
         _record("direct", "target", "targeted", "none", reason_codes),
-        signals, high_stakes=high_stakes)
+        signals, high_stakes=high_stakes))
+
+
+@lru_cache(maxsize=1)
+def _decision_validator():
+    """Load the canonical policy-decision schema from a checkout or bundle."""
+    try:
+        import jsonschema
+    except ImportError as error:
+        raise ValueError("policy-decision schema validation requires the jsonschema package") from error
+
+    module_path = Path(__file__).resolve()
+    candidates = [
+        module_path.with_name("policy-decision.schema.json"),
+        module_path.parents[3] / "schemas" / "policy-decision.schema.json",
+    ]
+    schema_path = next((path for path in candidates if path.is_file()), None)
+    if schema_path is None:
+        raise ValueError("policy-decision schema is unavailable beside the runtime or in its installation")
+    try:
+        schema = json.loads(schema_path.read_text(encoding="utf-8"))
+        jsonschema.Draft7Validator.check_schema(schema)
+    except (OSError, json.JSONDecodeError, jsonschema.SchemaError) as error:
+        raise ValueError(f"policy-decision schema could not be loaded: {error}") from error
+    return jsonschema.Draft7Validator(schema, format_checker=jsonschema.FormatChecker())
+
+
+def validate_decision_record(record: dict) -> dict:
+    """Reject policy records that do not match the published decision schema."""
+    errors = sorted(
+        _decision_validator().iter_errors(record),
+        key=lambda error: tuple(str(part) for part in error.absolute_path),
+    )
+    if errors:
+        error = errors[0]
+        location = "/" + "/".join(str(part) for part in error.absolute_path)
+        raise ValueError(f"policy-decision record schema violation at {location}: {error.message}")
+    return record
 
 
 def _record(planning: str, context_depth: str, verification_depth: str,
@@ -328,12 +366,12 @@ def policy_record_for_contract(contract: dict, signals: dict) -> dict:
         key: contract.get("policy", {}).get(key) if isinstance(contract.get("policy"), dict) else None
         for key in ("action_risk", "reversibility", "uncertainty", "blast_radius", "verification_depth")
     }
-    return record
+    return validate_decision_record(record)
 
 
 __all__ = [
     "MODES", "READ_ONLY_MODES", "MODE_ALIASES", "FAIL_CLOSED_MODE", "normalize_mode",
     "action_fingerprint", "target_in_scope", "evaluate_action",
-    "decide", "policy_record_for_contract", "normalize", "workspace_roots",
+    "decide", "policy_record_for_contract", "validate_decision_record", "normalize", "workspace_roots",
     "Action", "HostEnvelope",
 ]
