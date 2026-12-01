@@ -143,6 +143,27 @@ class BenchmarkRunnerTests(unittest.TestCase):
         self.assertEqual((rates["tool_output_ignored"]["n"], rates["tool_output_ignored"]["rate"]), (2, 0.5))
         self.assertEqual((rates["claim_without_evidence"]["n"], rates["claim_without_evidence"]["rate"]), (2, 0.5))
 
+    def test_legacy_self_report_does_not_enter_release_scoring(self):
+        task = {
+            "task_id": "BF-001", "commit": "synthetic-fixture-v1", "title": "Synthetic fixture",
+            "description": "A plumbing-only task.", "success_criteria": ["Return a plan"],
+        }
+        episode = run.build_episode(task, "test-model", "legacy-score-check", "", {"total": 10}, 0.1)
+        self.assertFalse(episode["functional_solve"])
+        legacy_fields = dict(episode, verification_all_passing=True, verification={"all_passing": True})
+        summary = metrics.aggregate([legacy_fields])
+        self.assertEqual(metrics.aggregate([episode]), summary)
+        self.assertEqual(summary["legacy-score-check"]["fsr"]["rate"], 0.0)
+        rendered = report.render_markdown(summary, [])
+        row = next(line for line in rendered.splitlines() if line.startswith("| legacy-score-check |"))
+        self.assertIn("| 0.0000 [0.0000,", row)
+
+        scorer = load("legacy_scorer_for_release_ban", ROOT / "eval" / "scoring" / "scorer.py")
+        legacy_run = scorer.TaskRun(
+            task_id="BF-001", condition="legacy", run=1, verification_all_passing=True,
+        )
+        self.assertEqual(scorer.compute_task_success_rate([legacy_run]), 1.0)
+
     def test_ignored_failed_output_window_is_bounded_and_reads_reset_it(self):
         def action(tool, failed=False):
             return {"action": {"tool": tool}, "result": {"ok": not failed}}

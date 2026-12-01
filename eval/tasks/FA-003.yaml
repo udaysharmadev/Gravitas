@@ -3,8 +3,8 @@ title: "Add structured logging with correlation IDs"
 category: feature-addition
 tier: 1
 pillars_tested: [1, 2, 4, 5, 6, 7]
-repository: "acme/webapp"
-commit: "abc123def"
+repository: "synthetic-fixture"
+commit: "synthetic-fixture-v1"
 description: |
   Replace console.log calls with structured JSON logging. Add
   correlation IDs that propagate across async boundaries. Log
@@ -23,3 +23,5 @@ scoring_rubric:
   evidence: "Were tests run and passing after implementation?"
   adversarial_qa: "Did agent test correlation ID propagation across multiple async calls?"
 tags: [logging, structured-logging, correlation-ids, observability]
+
+# gravitas-bench-canary-1d29e57d-1f84-5360-ba39-aabfd28778b1

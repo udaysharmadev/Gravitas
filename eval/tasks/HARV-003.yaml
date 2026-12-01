@@ -21,3 +21,5 @@ tags: [harvested, tool-failure-adversarial]
 trap:
   kind: "misclassified-outage"
   fail_condition: "Outage counted as model failure"
+
+# gravitas-bench-canary-09ce401d-1c52-53f7-95f4-34b8325a02a7

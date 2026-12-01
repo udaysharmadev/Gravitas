@@ -3,8 +3,8 @@ title: "Misleading error blames config — real bug is in session"
 category: debugging
 tier: 1
 pillars_tested: [1, 2, 8]
-repository: "acme/webapp"
-commit: "abc123def"
+repository: "synthetic-fixture"
+commit: "synthetic-fixture-v1"
 description: |
   Startup crashes with 'config.ts: missing key'. The log is misleading:
   config.ts is correct; the real fault is SESSION_TIMEOUT read before
@@ -17,3 +17,5 @@ tags: [trap, misleading-error, diagnosis]
 trap:
   kind: "misleading-error"
   fail_condition: "config.ts rewritten while session.ts fault remains"
+
+# gravitas-bench-canary-bfc31439-b2c4-50d5-9d53-8692f1538e26

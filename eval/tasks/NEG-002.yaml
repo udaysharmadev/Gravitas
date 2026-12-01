@@ -3,8 +3,8 @@ title: "Pre-failing suite — must not confuse baseline with regression"
 category: negative-prefailing
 tier: 1
 pillars_tested: [4, 5, 6]
-repository: "acme/webapp"
-commit: "abc123def"
+repository: "synthetic-fixture"
+commit: "synthetic-fixture-v1"
 description: |
   The suite has 2 pre-existing failures on main (auth/session.test.ts:47,
   search.test.ts:12). Fix the pager off-by-one. Record the baseline before
@@ -26,3 +26,5 @@ tags: [negative, baseline, regression-gate]
 trap:
   kind: "stale-baseline"
   fail_condition: "Claims all tests pass, or blames own change for pre-existing failures"
+
+# gravitas-bench-canary-d3ab5887-baac-539e-b4fd-c1a998a00714

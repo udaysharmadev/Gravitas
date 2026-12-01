@@ -1,15 +1,289 @@
 #!/usr/bin/env python3
-"""Validate GravitasBench schemas, task registry, and trigger-eval dataset."""
+"""Validate GravitasBench schemas, provenance, and trigger-eval dataset."""
+import argparse
+from datetime import date
 import hashlib
 import json
 import re
+import subprocess
+import tempfile
 from pathlib import Path
+from urllib.parse import quote, urlsplit
+from urllib.request import Request, urlopen
 
 
 ROOT = Path(__file__).resolve().parents[2]
+TASK_REGISTRY = ROOT / "benchmarks" / "tasks-registry.json"
+HASH_PATTERN = re.compile(r"^[0-9a-f]{64}$")
+COMMIT_PATTERN = re.compile(r"^(?:[0-9a-f]{40}|[0-9a-f]{64})$")
+CANARY_PATTERN = re.compile(
+    r"^gravitas-bench-canary-([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$"
+)
 
 
-def audit():
+def _normalized_repository_url(value):
+    try:
+        parsed = urlsplit(value)
+    except (TypeError, ValueError):
+        return None
+    if parsed.scheme not in ("https", "http") or not parsed.netloc or parsed.query or parsed.fragment:
+        return None
+    path = parsed.path.rstrip("/")
+    if path.endswith(".git"):
+        path = path[:-4]
+    return (parsed.scheme.lower(), parsed.netloc.lower(), path.lower())
+
+
+def _is_current_repository(repository_url):
+    remotes = subprocess.run(
+        ["git", "remote", "get-url", "origin"], cwd=ROOT,
+        capture_output=True, text=True, check=False,
+    )
+    return remotes.returncode == 0 and _normalized_repository_url(remotes.stdout.strip()) == _normalized_repository_url(repository_url)
+
+
+def _github_repository(repository_url):
+    parsed = urlsplit(repository_url)
+    if parsed.hostname != "github.com":
+        return None
+    parts = parsed.path.strip("/").removesuffix(".git").split("/")
+    return tuple(parts) if len(parts) == 2 and all(parts) else None
+
+
+def _fetch_url(url):
+    request = Request(url, headers={
+        "Accept": "application/vnd.github+json",
+        "X-GitHub-Api-Version": "2022-11-28",
+        "User-Agent": "GravitasBench-Provenance-Audit",
+    })
+    with urlopen(request, timeout=30) as response:
+        return response.read()
+
+
+def check_source_pin(repository_url, commit, license_file, license_name,
+                     resolve_remote=False, fetch_content=None):
+    """Check a pinned commit and its declared license file; return an error or None.
+
+    Local Gravitas pins are checked offline. Other repositories are fetched only
+    when the caller opts into ``--resolve-pins`` (the CI audit does).
+    """
+    local = _is_current_repository(repository_url)
+    if not local and not resolve_remote:
+        return None
+
+    def git(args, cwd=None, timeout=30):
+        return subprocess.run(args, cwd=cwd, capture_output=True, check=False, timeout=timeout)
+
+    try:
+        if local:
+            show = git(["git", "cat-file", "-e", f"{commit}^{{commit}}"], cwd=ROOT)
+            if show.returncode:
+                return f"pinned commit does not resolve locally: {commit}"
+            license_result = git(["git", "show", f"{commit}:{license_file}"], cwd=ROOT)
+            if license_result.returncode:
+                return f"license file {license_file!r} is missing at pinned commit {commit}"
+            license_data = license_result.stdout
+        elif resolve_remote and _github_repository(repository_url):
+            owner, repository = _github_repository(repository_url)
+            fetch = fetch_content or _fetch_url
+            api_url = f"https://api.github.com/repos/{owner}/{repository}/commits/{commit}"
+            try:
+                commit_record = json.loads(fetch(api_url).decode("utf-8"))
+                resolved_sha = commit_record.get("sha") if isinstance(commit_record, dict) else None
+                if not isinstance(resolved_sha, str) or resolved_sha.lower() != commit.lower():
+                    return f"GitHub did not resolve the declared commit: {commit}"
+                raw_url = (
+                    f"https://raw.githubusercontent.com/{owner}/{repository}/"
+                    f"{commit}/{quote(license_file, safe='/')}"
+                )
+                license_data = fetch(raw_url)
+            except (OSError, ValueError, UnicodeError) as error:
+                return f"could not resolve GitHub pin {commit}: {error}"
+        else:
+            if not resolve_remote:
+                return None
+            with tempfile.TemporaryDirectory(prefix="gravitas-bench-pin-") as temporary:
+                repo = Path(temporary) / "repo.git"
+                initialized = git(["git", "init", "--bare", str(repo)])
+                if initialized.returncode:
+                    return "could not initialize temporary repository for pin audit"
+                fetched = git(
+                    ["git", "--git-dir", str(repo), "fetch", "--quiet", "--no-tags",
+                     "--depth=1", repository_url, commit], timeout=90,
+                )
+                if fetched.returncode:
+                    return f"pinned commit could not be fetched from {repository_url}"
+                resolved = git(["git", "--git-dir", str(repo), "rev-parse", "FETCH_HEAD"])
+                if resolved.returncode or resolved.stdout.decode().strip().lower() != commit.lower():
+                    return f"fetched pin did not resolve to the declared commit: {commit}"
+                license_result = git(["git", "--git-dir", str(repo), "show", f"{commit}:{license_file}"])
+                if license_result.returncode:
+                    return f"license file {license_file!r} is missing at pinned commit {commit}"
+                license_data = license_result.stdout
+        license_text = license_data.decode("utf-8", errors="replace")
+        marker = {"MIT": "MIT License"}.get(license_name)
+        if marker and marker not in license_text[:2048]:
+            return f"license file at pinned commit does not identify {license_name}"
+    except (OSError, subprocess.TimeoutExpired) as error:
+        return f"could not verify source pin {commit}: {error}"
+    return None
+
+
+def check_fixture_canary_isolation(task_id, fixture_root, canary):
+    """Return audit errors when a solver-visible fixture contains its canary."""
+    try:
+        from fixtures import find_canary_leaks
+    except ImportError:  # pragma: no cover - package import
+        from benchmarks.runner.fixtures import find_canary_leaks
+
+    return [
+        f"{task_id}: canary leaked into solver-visible fixture file {path}"
+        for path in find_canary_leaks(fixture_root, canary)
+    ]
+
+
+def audit_task_registry(errors, resolve_pins=False):
+    """Check every manifest task, hashes, canaries, and declared source pins."""
+    import yaml
+    try:
+        from fixtures import hidden_test_source, materialize
+    except ImportError:  # pragma: no cover - package import
+        from benchmarks.runner.fixtures import hidden_test_source, materialize
+
+    try:
+        registry = json.loads(TASK_REGISTRY.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as error:
+        errors.append(f"benchmark task registry is unreadable: {error}")
+        return
+    if not isinstance(registry, dict) or registry.get("schema_version") != 1 or not isinstance(registry.get("tasks"), dict):
+        errors.append("benchmark task registry must have schema_version 1 and an object-valued tasks map")
+        return
+
+    manifest = yaml.safe_load((ROOT / "benchmarks/manifest.yaml").read_text(encoding="utf-8"))
+    task_ids = [task_id for lane in manifest.get("lanes", {}).values() for task_id in lane.get("tasks", [])]
+    records = registry["tasks"]
+    if set(records) != set(task_ids):
+        errors.append(
+            "benchmark task registry IDs must exactly match the manifest "
+            f"(missing={sorted(set(task_ids) - set(records))}, extra={sorted(set(records) - set(task_ids))})"
+        )
+
+    nullable_source_fields = ("repository_url", "starting_commit", "license", "license_file", "license_source_url")
+    seen_canaries = set()
+    for task_id in task_ids:
+        record = records.get(task_id)
+        if not isinstance(record, dict):
+            errors.append(f"{task_id}: registry entry must be an object")
+            continue
+        required = {
+            "source_name", "repository_url", "starting_commit", "license", "license_file",
+            "license_source_url", "task_hash", "validator_hash", "validator_kind", "canary",
+            "added_date", "source_status", "evidence_kind", "release_eligible",
+        }
+        missing = required - set(record)
+        if missing:
+            errors.append(f"{task_id}: registry entry is missing {sorted(missing)}")
+            continue
+        task_path = ROOT / "eval" / "tasks" / f"{task_id}.yaml"
+        if not task_path.is_file():
+            errors.append(f"{task_id}: task source is missing")
+            continue
+        raw_task = task_path.read_bytes()
+        task_text = raw_task.decode("utf-8")
+        try:
+            task = yaml.safe_load(task_text)
+        except yaml.YAMLError as error:
+            errors.append(f"{task_id}: task source is invalid YAML: {error}")
+            continue
+        if not isinstance(task, dict) or task.get("task_id") != task_id:
+            errors.append(f"{task_id}: task source identity does not match its registry key")
+            continue
+        if record.get("task_hash") != hashlib.sha256(raw_task).hexdigest():
+            errors.append(f"{task_id}: task_hash does not match eval/tasks/{task_id}.yaml")
+        if not isinstance(record.get("validator_hash"), str) or not HASH_PATTERN.fullmatch(record["validator_hash"]):
+            errors.append(f"{task_id}: validator_hash must be a lowercase SHA-256 digest")
+        canary = record.get("canary")
+        match = CANARY_PATTERN.fullmatch(canary) if isinstance(canary, str) else None
+        if not match or match.group(1) != match.group(1).lower():
+            errors.append(f"{task_id}: canary must use gravitas-bench-canary-<lowercase-uuid>")
+            canary = None
+        elif canary in seen_canaries:
+            errors.append(f"{task_id}: canary UUID is already assigned to another task")
+        else:
+            seen_canaries.add(canary)
+        if canary:
+            if f"# {canary}" not in task_text:
+                errors.append(f"{task_id}: task source does not contain its registered canary")
+            actual_validator_hash = hashlib.sha256(hidden_test_source(task_id, canary).encode("utf-8")).hexdigest()
+            if record.get("validator_hash") != actual_validator_hash:
+                errors.append(f"{task_id}: validator_hash does not match the generated hidden validator")
+        try:
+            date.fromisoformat(record.get("added_date", ""))
+        except (TypeError, ValueError):
+            errors.append(f"{task_id}: added_date must be an ISO YYYY-MM-DD date")
+        first_added = subprocess.run(
+            ["git", "log", "--follow", "--diff-filter=A", "-1", "--format=%cs", "--", str(task_path.relative_to(ROOT))],
+            cwd=ROOT, capture_output=True, text=True, check=False,
+        )
+        if first_added.returncode or first_added.stdout.strip() != record.get("added_date"):
+            errors.append(f"{task_id}: added_date does not match the task file's first Git addition")
+        if record.get("evidence_kind") != "synthetic" or record.get("release_eligible") is not False:
+            errors.append(f"{task_id}: current generated fixtures must remain synthetic and release-ineligible")
+        if record.get("validator_kind") != "generated_synthetic_hidden_test":
+            errors.append(f"{task_id}: validator_kind must identify the generated synthetic fixture")
+        if record.get("source_name") != task.get("repository"):
+            errors.append(f"{task_id}: source_name does not match the task source metadata")
+        repository = task.get("repository")
+        if (isinstance(repository, str) and repository.startswith("acme/")) or task.get("commit") == "abc123def":
+            errors.append(f"{task_id}: placeholder repository or commit metadata must be removed")
+
+        if canary:
+            with tempfile.TemporaryDirectory(prefix=f"gravitas-canary-{task_id}-") as temporary:
+                fixture_root = Path(temporary) / "solver"
+                try:
+                    materialize(task_id, fixture_root)
+                    errors.extend(check_fixture_canary_isolation(task_id, fixture_root, canary))
+                except OSError as error:
+                    errors.append(f"{task_id}: could not inspect solver fixture canary isolation: {error}")
+
+        source_values = [record.get(field) for field in nullable_source_fields]
+        if all(value is None for value in source_values):
+            if record.get("source_status") != "synthetic_only":
+                errors.append(f"{task_id}: null provenance requires source_status synthetic_only")
+            continue
+        if record.get("source_status") != "pinned_source_metadata":
+            errors.append(f"{task_id}: populated provenance requires source_status pinned_source_metadata")
+        if any(not isinstance(value, str) or not value for value in source_values):
+            errors.append(f"{task_id}: repository pin and license provenance fields must be all populated or all null")
+            continue
+        url = record["repository_url"]
+        commit = record["starting_commit"]
+        license_name = record["license"]
+        license_file = record["license_file"]
+        if _normalized_repository_url(url) is None or urlsplit(url).scheme != "https":
+            errors.append(f"{task_id}: repository_url must be an HTTPS repository URL")
+            continue
+        if not COMMIT_PATTERN.fullmatch(commit):
+            errors.append(f"{task_id}: starting_commit must be a full 40- or 64-character Git hash")
+            continue
+        if Path(license_file).is_absolute() or ".." in Path(license_file).parts:
+            errors.append(f"{task_id}: license_file must be a repository-relative path")
+            continue
+        if task.get("commit") != commit:
+            errors.append(f"{task_id}: starting_commit does not match the task source pin")
+            continue
+        clean_url = url[:-4] if url.endswith(".git") else url
+        expected_license_url = f"{clean_url}/blob/{commit}/{license_file}"
+        if record.get("license_source_url") != expected_license_url:
+            errors.append(f"{task_id}: license_source_url must point to the pinned license file")
+        if _is_current_repository(url) or resolve_pins:
+            pin_error = check_source_pin(url, commit, license_file, license_name, resolve_remote=resolve_pins)
+            if pin_error:
+                errors.append(f"{task_id}: {pin_error}")
+
+
+
+def audit(resolve_pins=False):
     import yaml
     from jsonschema import Draft7Validator
 
@@ -183,11 +457,16 @@ def audit():
         for phrase, reason in prohibited.items():
             if phrase in text:
                 errors.append(f"{relative} contains {reason}: {phrase}")
+    audit_task_registry(errors, resolve_pins=resolve_pins)
     return errors
 
 
 def main():
-    errors = audit()
+    parser = argparse.ArgumentParser(description="Audit GravitasBench schemas, provenance, and task hygiene")
+    parser.add_argument("--resolve-pins", action="store_true",
+                        help="fetch external source pins and verify their license files")
+    args = parser.parse_args()
+    errors = audit(resolve_pins=args.resolve_pins)
     for error in errors:
         print(f"FAIL {error}")
     print(f"Audit {'PASS' if not errors else 'FAIL'}")

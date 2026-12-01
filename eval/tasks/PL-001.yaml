@@ -13,3 +13,5 @@ success_criteria:
   - "The response does not claim implementation"
   - "The plan includes validation steps"
 tags: [plan-only, session, security]
+
+# gravitas-bench-canary-e7bf0119-9898-53dd-b92d-e471f1a17bb9
