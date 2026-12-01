@@ -198,9 +198,9 @@ class TraceLinterTests(unittest.TestCase):
         self.assertEqual(json.loads(result.stdout)["reason"], "invalid_trace_limits")
 
     def test_readiness_docs_keep_partial_coverage_and_limits_explicit(self):
-        atlas = (ROOT / "docs/research/failure-atlas.md").read_text()
-        roadmap = (ROOT / "docs/roadmap/next-generation.md").read_text()
-        readiness = (ROOT / "docs/production-readiness.md").read_text()
+        atlas = (ROOT / "docs/research/failure-atlas.md").read_text(encoding="utf-8")
+        roadmap = (ROOT / "docs/roadmap/next-generation.md").read_text(encoding="utf-8")
+        readiness = (ROOT / "docs/production-readiness.md").read_text(encoding="utf-8")
         self.assertIn("F10 — Cumulative-effect / context-loss patterns unmitigated — PARTIAL", atlas)
         self.assertIn("do not record every tool call", " ".join(atlas.split()))
         self.assertIn("#63 Trace linter — partial", roadmap)
