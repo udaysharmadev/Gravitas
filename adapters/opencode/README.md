@@ -19,6 +19,11 @@ does not claim V2 support or live-host compatibility beyond the fixture.
 - `AGENTS.md` invariant block (idempotent markers)
 - `.gravitas/opencode-contract.json` (workspace contract for the shim)
 
+`gravitas doctor --root <project>` compares an installed shim with the current
+adapter source and reports `opencode_plugin_stale` when they differ. The
+installer preserves existing project files, so review local edits before
+refreshing `.opencode/plugins/gravitas.js` from the adapter.
+
 ## Capability differences (honest)
 
 - The supported V1 API has `tool.execute.before` (block by throwing) and

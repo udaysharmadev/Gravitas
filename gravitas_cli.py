@@ -67,6 +67,17 @@ def sessions(root: Path) -> list[Path]:
     return sorted((path for path in directory.iterdir() if path.is_dir()), key=lambda path: path.stat().st_mtime, reverse=True) if directory.exists() else []
 
 
+def _opencode_plugin_matches_source(project: Path, source: Path) -> bool | None:
+    """Compare an installed project shim with the adapter source when present."""
+    installed = project / ".opencode" / "plugins" / "gravitas.js"
+    if not installed.is_file() or not source.is_file():
+        return None
+    try:
+        return hashlib.sha256(installed.read_bytes()).digest() == hashlib.sha256(source.read_bytes()).digest()
+    except OSError:
+        return None
+
+
 def cmd_doctor(args: argparse.Namespace) -> int:
     """Check the effective runtime plus the other two supported contexts.
 
@@ -108,6 +119,8 @@ def cmd_doctor(args: argparse.Namespace) -> int:
                                                     "scripts/pre_tool.py", "scripts/post_tool.py")),
     }
     checks["project_opencode_permission_profile"] = _opencode_permission_profile(project)
+    checks["project_opencode_plugin_matches_source"] = _opencode_plugin_matches_source(
+        project, adapter / "plugin" / "gravitas.js")
     antigravity_cli = _probe_cli_version("agy")
     opencode_cli = _probe_cli_version("opencode")
     plugin_inventory = _antigravity_plugin_inventory(antigravity_cli["available"])
@@ -143,6 +156,11 @@ def cmd_doctor(args: argparse.Namespace) -> int:
         actions.append({"code": "opencode_project_not_initialized", "action": "Run `gravitas init --root <project> --host opencode --profile balanced` to scaffold this project."})
     elif not cli_on_path:
         actions.append({"code": "gravitas_cli_not_on_path", "action": "Install Gravitas in the OpenCode environment and ensure `gravitas` is on PATH for the guard shim."})
+    if checks["project_opencode_plugin_matches_source"] is False:
+        actions.append({
+            "code": "opencode_plugin_stale",
+            "action": "Review local edits, then refresh `.opencode/plugins/gravitas.js` from the current Gravitas adapter source; `gravitas init` preserves existing files.",
+        })
     if not runtime_ready:
         actions.append({"code": "runtime_assets_missing", "action": "Reinstall Gravitas or run `gravitas doctor` from a complete checkout."})
     limitations = [
@@ -172,6 +190,7 @@ def cmd_doctor(args: argparse.Namespace) -> int:
                          "project_components": {
                              "permission_config": checks["project_opencode_permission_profile"],
                              "guard_plugin": checks["project_opencode_plugin"],
+                             "guard_plugin_matches_source": checks["project_opencode_plugin_matches_source"],
                              "workspace_contract": checks["project_opencode_contract"],
                              "core_skill": checks["project_opencode_skill"],
                          }},

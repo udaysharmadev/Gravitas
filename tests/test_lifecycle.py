@@ -15,6 +15,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).parents[1]
 SCRIPTS = ROOT / "plugins" / "gravitas-antigravity" / "scripts"
+MALFORMED_FIXTURE = ROOT / "tests" / "fixtures" / "antigravity" / "malformed.json"
+UNINITIALIZED_FIXTURE = ROOT / "tests" / "fixtures" / "lifecycle" / "uninitialized-session.json"
 if str(SCRIPTS) not in sys.path:
     sys.path.insert(0, str(SCRIPTS))
 
@@ -135,6 +137,45 @@ class MalformedPayloadTests(unittest.TestCase):
     def test_post_tool_garbage_answers_empty(self):
         result = run_script("post_tool.py", "{not-json", self.cwd)
         self.assertEqual(json.loads(result.stdout), {})
+
+    def test_malformed_fixture_matrix_fails_closed_at_hook_boundaries(self):
+        cases = json.loads(MALFORMED_FIXTURE.read_text(encoding="utf-8"))
+        self.assertEqual(set(cases), {"non_dict", "toolCall_null", "args_string"})
+        for name, payload in cases.items():
+            with self.subTest(payload=name):
+                raw = json.dumps(payload)
+                before = run_script("pre_tool.py", raw, self.cwd)
+                self.assertEqual(json.loads(before.stdout)["decision"], "deny")
+                after = run_script("post_tool.py", raw, self.cwd)
+                self.assertEqual(json.loads(after.stdout), {})
+
+    def test_uninitialized_mutation_is_denied_by_both_host_paths(self):
+        fixture = json.loads(UNINITIALIZED_FIXTURE.read_text(encoding="utf-8"))
+        native_payload = dict(fixture["antigravity"])
+        native_payload["workspacePaths"] = [str(self.cwd)]
+        native = run_script("pre_tool.py", json.dumps(native_payload), self.cwd)
+        native_decision = json.loads(native.stdout)
+        self.assertEqual(native_decision["decision"], "deny")
+        self.assertIn("not initialized", native_decision["reason"])
+
+        envelope = dict(fixture["opencode"])
+        envelope["workspace_roots"] = [str(self.cwd)]
+        command = [sys.executable, str(ROOT / "gravitas_cli.py"), "guard",
+                   "--envelope", json.dumps(envelope)]
+        missing = subprocess.run(command, text=True, capture_output=True,
+                                 cwd=self.cwd, check=False)
+        missing_decision = json.loads(missing.stdout)
+        self.assertEqual(missing_decision["decision"], "deny")
+        self.assertEqual(missing_decision["policy_state"], "unconfigured")
+
+        gravitas = self.cwd / ".gravitas"
+        gravitas.mkdir()
+        (gravitas / "opencode-contract.json").write_text("{not-json", encoding="utf-8")
+        degraded = subprocess.run(command, text=True, capture_output=True,
+                                  cwd=self.cwd, check=False)
+        degraded_decision = json.loads(degraded.stdout)
+        self.assertEqual(degraded_decision["decision"], "deny")
+        self.assertEqual(degraded_decision["policy_state"], "degraded")
 
     def test_pre_tool_renamed_tool_stays_visible(self):
         envelope, action = antigravity_envelope(

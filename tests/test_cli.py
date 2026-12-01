@@ -146,9 +146,51 @@ class DoctorTests(unittest.TestCase):
         result = cli("doctor", cwd=ROOT)
         self.assertEqual(result.returncode, 0, result.stdout)
         checks = json.loads(result.stdout)
-        for key in ("adapters", "project_opencode_contract", "project_opencode_skill"):
+        for key in ("adapters", "project_opencode_contract", "project_opencode_skill",
+                    "project_opencode_plugin_matches_source"):
             self.assertIn(key, checks)
         self.assertTrue(checks["adapters"])
+        self.assertIsNone(checks["project_opencode_plugin_matches_source"])
+
+    def test_doctor_warns_when_installed_opencode_shim_is_stale(self):
+        import argparse
+        import gravitas_cli
+        from gravitas_init import init_opencode
+
+        with tempfile.TemporaryDirectory() as tmp:
+            project = Path(tmp)
+            self.assertTrue(init_opencode(project, source_root=ROOT)["ok"])
+            with redirect_stdout(io.StringIO()) as out, \
+                    patch.object(gravitas_cli, "_probe_cli_version", side_effect=[
+                        {"available": False, "version": None, "probe": "not_found"},
+                        {"available": True, "version": "opencode v2.2.5", "probe": "ok"},
+                    ]), \
+                    patch.object(gravitas_cli, "_antigravity_plugin_inventory", return_value={
+                        "status": "unavailable", "plugins": [],
+                    }), \
+                    patch.object(gravitas_cli.shutil, "which", return_value="/fake/gravitas"):
+                self.assertEqual(gravitas_cli.cmd_doctor(argparse.Namespace(root=tmp)), 0)
+            self.assertTrue(json.loads(out.getvalue())["project_opencode_plugin_matches_source"])
+
+            installed = project / ".opencode" / "plugins" / "gravitas.js"
+            installed.write_text(installed.read_text(encoding="utf-8") + "// local copy\n",
+                                 encoding="utf-8")
+            with redirect_stdout(io.StringIO()) as out, \
+                    patch.object(gravitas_cli, "_probe_cli_version", side_effect=[
+                        {"available": False, "version": None, "probe": "not_found"},
+                        {"available": True, "version": "opencode v2.2.5", "probe": "ok"},
+                    ]), \
+                    patch.object(gravitas_cli, "_antigravity_plugin_inventory", return_value={
+                        "status": "unavailable", "plugins": [],
+                    }), \
+                    patch.object(gravitas_cli.shutil, "which", return_value="/fake/gravitas"):
+                self.assertEqual(gravitas_cli.cmd_doctor(argparse.Namespace(root=tmp)), 0)
+            result = json.loads(out.getvalue())
+            self.assertFalse(result["project_opencode_plugin_matches_source"])
+            self.assertFalse(result["hosts"]["opencode"]["project_components"]["guard_plugin_matches_source"])
+            stale = [item for item in result["actions"] if item["code"] == "opencode_plugin_stale"]
+            self.assertEqual(len(stale), 1)
+            self.assertIn("preserves existing files", stale[0]["action"])
 
     def test_doctor_reports_host_versions_and_disabled_native_plugin(self):
         import argparse

@@ -3,6 +3,7 @@ import hashlib
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -14,6 +15,9 @@ from datetime import datetime, timedelta, timezone
 ROOT = Path(__file__).parents[1]
 ADAPTER = ROOT / "adapters" / "opencode"
 OPENCODE_V1_FIXTURE = ROOT / "tests" / "fixtures" / "opencode" / "v1.18.23.json"
+INTERLEAVED_READS_FIXTURE = ROOT / "tests" / "fixtures" / "opencode" / "interleaved-reads.jsonl"
+MALFORMED_ENVELOPES_FIXTURE = ROOT / "tests" / "fixtures" / "opencode" / "malformed-envelopes.json"
+SLOW_GUARD_FIXTURE = ROOT / "tests" / "fixtures" / "opencode" / "slow-guard.py"
 
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "plugins" / "gravitas-antigravity" / "scripts"))
@@ -135,7 +139,7 @@ class AgentTemplateTests(unittest.TestCase):
 
 
 class GuardTests(unittest.TestCase):
-    def guard(self, tool, args, contract, cwd=None):
+    def guard(self, tool, args, contract, cwd=None, session_id=""):
         with tempfile.TemporaryDirectory() as tmp:
             work = Path(cwd) if cwd else Path(tmp)
             contract_path = work / "contract.json"
@@ -145,6 +149,7 @@ class GuardTests(unittest.TestCase):
                  "--contract", str(contract_path),
                  "--envelope", json.dumps({"tool": tool, "args": args,
                                             "workspace_roots": [str(work)],
+                                            "conversation_id": session_id,
                                             "host": "opencode"})],
                 text=True, capture_output=True, cwd=work, check=False)
             self.assertEqual(result.returncode, 0, result.stderr)
@@ -201,6 +206,41 @@ class GuardTests(unittest.TestCase):
                 text=True, capture_output=True, cwd=work, check=False)
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual(json.loads(result.stdout)["decision"], "deny")
+
+    def test_interleaved_read_fixture_never_crosses_sessions(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            work = Path(tmp)
+            for name in ("a.py", "b.py", "c.py", "d.py"):
+                (work / name).write_text("", encoding="utf-8")
+            gravitas = work / ".gravitas"
+            gravitas.mkdir()
+            (gravitas / "opencode-reads.jsonl").write_text(
+                INTERLEAVED_READS_FIXTURE.read_text(encoding="utf-8"), encoding="utf-8")
+
+            for session, own_file, other_file in (
+                ("session-a", "a.py", "b.py"),
+                ("session-b", "b.py", "a.py"),
+            ):
+                with self.subTest(session=session):
+                    own = self.guard("edit", {"filePath": own_file},
+                                     {"mode": "implement", "allowed_write_scope": ["."]},
+                                     cwd=work, session_id=session)
+                    other = self.guard("edit", {"filePath": other_file},
+                                       {"mode": "implement", "allowed_write_scope": ["."]},
+                                       cwd=work, session_id=session)
+                    self.assertEqual(own["decision"], "allow")
+                    self.assertEqual(other["decision"], "deny")
+
+    def test_malformed_guard_envelope_fixture_matrix_denies(self):
+        for index, envelope in enumerate(json.loads(
+                MALFORMED_ENVELOPES_FIXTURE.read_text(encoding="utf-8"))):
+            with self.subTest(index=index):
+                result = subprocess.run(
+                    [sys.executable, str(ROOT / "gravitas_cli.py"), "guard",
+                     "--envelope", json.dumps(envelope)],
+                    text=True, capture_output=True, cwd=ROOT, check=False)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(json.loads(result.stdout)["decision"], "deny")
 
     def test_opencode_bash_maps_to_shell_policy(self):
         verdict = self.guard("bash", {"command": "rm -rf build/"},
@@ -442,6 +482,11 @@ class ShimMappingTests(unittest.TestCase):
                 # successful read records session-scoped evidence
                 " await hooks['tool.execute.after']({tool:'read',sessionID:'session-a',"
                 " callID:'1',args:{filePath:'a.py'}},{success:true});"
+                # Alternating sessions append independent read rows.
+                " await hooks['tool.execute.after']({tool:'read',sessionID:'session-b',"
+                " callID:'1b',args:{filePath:'a.py'}},{success:true});"
+                " await hooks['tool.execute.after']({tool:'read',sessionID:'session-a',"
+                " callID:'1c',args:{filePath:'a.py'}},{success:true});"
                 # failed read records nothing
                 " await hooks['tool.execute.after']({tool:'read',sessionID:'session-a',"
                 " args:{filePath:'b.py'}},{error:'read failed'});"
@@ -466,8 +511,43 @@ class ShimMappingTests(unittest.TestCase):
             ]
             self.assertEqual(
                 [(row["session"], row["file"]) for row in rows],
-                [("session-a", "a.py")],
+                [("session-a", "a.py"), ("session-b", "a.py"), ("session-a", "a.py")],
             )
+
+    def test_slow_guard_timeout_denies_before_hook(self):
+        if shutil.which("node") is None:
+            self.skipTest("node not available")
+        if os.name == "nt":
+            self.skipTest("fake executable PATH fixture is Unix-specific")
+        shim = ADAPTER / "plugin" / "gravitas.js"
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            binary = root / "bin"
+            binary.mkdir()
+            started = root / "guard-started"
+            guard = binary / "gravitas"
+            guard.write_text(
+                "#!/bin/sh\nexec " + shlex.quote(sys.executable) + " "
+                + shlex.quote(str(SLOW_GUARD_FIXTURE)) + "\n",
+                encoding="utf-8",
+            )
+            guard.chmod(0o755)
+            env = dict(os.environ)
+            env["PATH"] = str(binary) + os.pathsep + env.get("PATH", "")
+            env["GRAVITAS_SLOW_GUARD_STARTED"] = str(started)
+            script = (
+                f"import({json.dumps(shim.as_uri())}).then(async m => {{"
+                f" const hooks = await m.GravitasPlugin({{directory:{json.dumps(directory)}}});"
+                " try { await hooks['tool.execute.before']({tool:'read',sessionID:'slow-session',"
+                " args:{filePath:'a.py'}},{}); throw new Error('slow guard was not denied'); }"
+                " catch (error) { console.log(error.message); }"
+                "}).catch(error => { console.error(error.stack); process.exitCode = 1; });"
+            )
+            result = self.run_node(script, env=env)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("Gravitas denied read", result.stdout)
+            self.assertIn("fail-closed", result.stdout)
+            self.assertTrue(started.is_file(), "the timeout fixture must execute")
 
     def test_v1_11823_fixture_does_not_infer_read_success(self):
         if shutil.which("node") is None:

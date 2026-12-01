@@ -42,6 +42,21 @@ class AntigravityFixtureTests(unittest.TestCase):
         self.assertEqual(action.kind, "write")
         self.assertEqual(action.paths, ["src/app.py"])
 
+    def test_hook_field_alias_fixture_matrix(self):
+        cases = load("aliases.json")
+        self.assertEqual([case["id"] for case in cases], ["camelCase", "legacy"])
+        results = []
+        for case in cases:
+            envelope, action = antigravity_envelope(case["payload"])
+            results.append((envelope, action))
+        for envelope, action in results:
+            self.assertEqual(envelope.tool, "view_file")
+            self.assertEqual(envelope.args, {"AbsolutePath": "src/app.py"})
+            self.assertEqual(envelope.workspace_roots, ["/repo"])
+            self.assertEqual(envelope.conversation_id, "session-a")
+            self.assertEqual(envelope.event, "PreToolUse")
+            self.assertEqual(action.kind, "read")
+
     def test_posttooluse_shape(self):
         payload = load("posttooluse.json")
         envelope, action = antigravity_envelope(payload)

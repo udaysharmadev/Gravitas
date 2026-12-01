@@ -1,0 +1,12 @@
+{
+  "antigravity": {
+    "conversationId": "uninitialized-session",
+    "toolCall": {"name": "write_to_file", "args": {"TargetFile": "new.py"}}
+  },
+  "opencode": {
+    "tool": "edit",
+    "args": {"filePath": "new.py"},
+    "conversation_id": "uninitialized-session",
+    "host": "opencode"
+  }
+}

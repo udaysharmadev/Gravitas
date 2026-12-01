@@ -1,0 +1,6 @@
+[
+  [],
+  {"tool": null},
+  {"tool": "write_to_file", "args": "src/app.py"},
+  {"tool": "write_to_file", "args": {}}
+]
