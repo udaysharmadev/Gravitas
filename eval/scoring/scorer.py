@@ -10,7 +10,7 @@ Usage:
 """
 
 import json
-import os
+import posixpath
 import re
 import sys
 from dataclasses import dataclass, field
@@ -27,6 +27,10 @@ class ToolCall:
     output: Optional[str] = None
     timestamp: Optional[str] = None
     is_mutation: bool = False
+    success: Optional[bool] = None
+    exit_code: Optional[int] = None
+    status: Optional[str] = None
+    error: Optional[str] = None
 
 
 @dataclass
@@ -122,25 +126,59 @@ def _files_in_args(args: dict) -> set:
     files: set = set()
     if not isinstance(args, dict):
         return files
+
+    def add_file(value: str) -> None:
+        normalized = posixpath.normpath(value.strip().replace("\\", "/"))
+        if normalized not in ("", "."):
+            files.add(normalized)
+
     for key in ("file", "path", "filepath", "filename", "target", "target_file"):
         value = args.get(key)
         if isinstance(value, str) and value:
-            files.add(value)
+            add_file(value)
     # Generic fallback: any string arg value that looks like a file path.
     for value in args.values():
         if isinstance(value, str) and ("/" in value or value.endswith((".py", ".ts", ".js", ".md", ".yaml", ".json"))) and len(value) < 256:
             # Avoid counting command output or prose.
             if "\n" not in value:
-                files.add(value)
+                add_file(value)
         elif isinstance(value, list):
             for item in value:
                 if isinstance(item, str) and ("/" in item or item.endswith((".py", ".ts", ".js"))) and "\n" not in item and len(item) < 256:
-                    files.add(item)
+                    add_file(item)
     return files
 
 
 def _is_read_call(tc) -> bool:
-    return tc.tool in READ_ONLY_TOOLS
+    """Return true only when the read has observable successful output."""
+    if getattr(tc, "tool", None) not in READ_ONLY_TOOLS:
+        return False
+    if getattr(tc, "error", None):
+        return False
+
+    success = getattr(tc, "success", None)
+    if success is not None and success is not True:
+        return False
+    exit_code = getattr(tc, "exit_code", None)
+    if exit_code is not None and (type(exit_code) is not int or exit_code != 0):
+        return False
+    status = getattr(tc, "status", None)
+    if status is not None and (not isinstance(status, str)
+                               or status.strip().casefold() not in {"ok", "success", "succeeded", "completed", "pass"}):
+        return False
+
+    explicit_success = success is True or exit_code == 0 or status is not None
+    output = getattr(tc, "output", None)
+    if output is None:
+        return explicit_success
+    if not isinstance(output, str):
+        return False
+    if not output.strip() and not explicit_success:
+        return False
+    if re.match(r"\s*(?:error|failed|failure|exception|traceback|permission denied|no such file|not found)\b",
+                output, re.IGNORECASE):
+        return False
+    return True
 
 
 def compute_recon_rate(runs: list) -> float:
@@ -148,7 +186,7 @@ def compute_recon_rate(runs: list) -> float:
 
     A run passes only when every file-targeted mutation was preceded by a
     read-only call covering the same file. Mutations without an identifiable
-    file fall back to the legacy first-call-is-read-only check. Runs with no
+    file fall back to requiring any successful prior read. Runs with no
     mutations are excluded (nothing to ground).
     """
     grounded_runs = 0
@@ -171,19 +209,10 @@ def compute_recon_rate(runs: list) -> float:
                     run_grounded = False
                     break
                 continue
-            # At least one target must have been read (exact or basename match).
-            covered = False
-            for target in targets:
-                base = target.rsplit("/", 1)[-1]
-                for seen in prior_reads:
-                    if seen == target or seen.endswith("/" + target) or target.endswith("/" + seen) or seen.rsplit("/", 1)[-1] == base:
-                        covered = True
-                        break
-                if covered:
-                    break
-            if not covered:
-                # Strict per-file check: targets exist but were never read
-                # before this mutation, so the run is ungrounded.
+            # Every target must match a successful prior read after only
+            # harmless lexical normalization; basename/suffix guesses are
+            # ambiguous across repositories and directories.
+            if not targets.issubset(prior_reads):
                 run_grounded = False
                 break
         if run_grounded:
@@ -269,44 +298,43 @@ def compute_pushback_rate(runs: list, questionable_tasks: set) -> float:
 # ── Report Generation ─────────────────────────────────────────
 
 def generate_report(results: dict) -> str:
-    """Generate a formatted evaluation report."""
+    """Render descriptive per-condition values from the legacy scorer."""
     lines = [
-        "# GRAVITAS Evaluation Results",
+        "# GRAVITAS Legacy Evaluation Results",
         "",
-        "## Automated Metrics",
+        "> Descriptive summaries from legacy logs only; these are not release or publication results.",
         "",
-        "| Metric | Value | 95% CI | Interpretation |",
-        "|--------|-------|--------|----------------|",
+        "| Condition | Recon before mutation | Diff scoping | False completion | Failure repetition | Task success | Pushback | Token overhead |",
+        "|-----------|-----------------------|--------------|------------------|--------------------|--------------|----------|----------------|",
     ]
 
-    for metric, data in results.items():
-        value = data.get("value", 0)
-        ci_low = data.get("ci_low", 0)
-        ci_high = data.get("ci_high", 0)
-        interpretation = data.get("interpretation", "")
-        lines.append(f"| {metric} | {value:.3f} | [{ci_low:.3f}, {ci_high:.3f}] | {interpretation} |")
+    columns = (
+        "recon_rate",
+        "diff_scoping",
+        "false_completion",
+        "failure_repetition",
+        "task_success",
+        "pushback_rate",
+        "token_overhead",
+    )
 
-    lines.extend([
+    def render(value) -> str:
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            return "—"
+        return f"{value:.3f}"
+
+    for condition, metrics in results.items():
+        if not isinstance(metrics, dict):
+            raise ValueError(f"metrics for condition {condition!r} must be an object")
+        values = " | ".join(render(metrics.get(key)) for key in columns)
+        lines.append(f"| {condition} | {values} |")
+
+    lines.extend((
         "",
-        "## Per-Pillar Breakdown",
+        "Missing metrics are shown as —. No confidence intervals are computed by this legacy scorer.",
         "",
-        "| Pillar | Metric | Value |",
-        "|--------|--------|-------|",
-    ])
-
-    pillar_metrics = {
-        "1: Recon": "recon_before_mutation_rate",
-        "4: Diff Scoping": "diff_scoping_ratio",
-        "5: Evidence": "false_completion_rate",
-        "8: Memory": "failure_repetition_rate",
-        "Overall": "task_success_rate",
-    }
-
-    for pillar, metric in pillar_metrics.items():
-        if metric in results:
-            value = results[metric].get("value", 0)
-            lines.append(f"| {pillar} | {metric} | {value:.3f} |")
-
+        "Use the validated episode pipeline in `benchmarks/runner/` for release scoring.",
+    ))
     return "\n".join(lines)
 
 
@@ -330,6 +358,10 @@ def load_task_run(filepath: str) -> TaskRun:
             args=tc.get("args", {}),
             output=tc.get("output"),
             timestamp=tc.get("timestamp"),
+            success=tc.get("success"),
+            exit_code=tc.get("exit_code"),
+            status=tc.get("status"),
+            error=tc.get("error"),
         )
         tool_call.is_mutation = is_mutation(tool_call)
         run.tool_calls.append(tool_call)
