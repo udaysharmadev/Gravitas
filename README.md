@@ -44,16 +44,26 @@ Planning scales with task risk. `gravitas decide --signals '{...}'` emits a
 machine-readable decision with reason codes. It can choose direct execution,
 compact or deep planning, or a replan after new evidence.
 
-## Getting started
+## Installation and first use
 
-**Core skill for Antigravity**
+GRAVITAS began with Gemini in Antigravity. The same task contract and policy
+model now support more than one host; each setup exposes a different level of
+mechanical enforcement.
+
+### Core skill for Antigravity
+
+The Core skill is the lightest setup. It supplies portable workflow guidance;
+it does not add host-level enforcement.
 
 ```bash
 npx skills add udaysharmadev/Gravitas --skill gravitas --agent antigravity --yes
 python3 .agents/skills/gravitas/scripts/doctor.py
 ```
 
-**Antigravity hooks**
+### Antigravity Native hooks
+
+Native adds hooks for action checks, evidence recording, and the completion
+gate.
 
 ```bash
 git clone --depth 1 https://github.com/udaysharmadev/Gravitas.git
@@ -63,7 +73,10 @@ agy plugin install "$PWD/dist/gravitas-antigravity"
 agy plugin validate "$PWD/dist/gravitas-antigravity"
 ```
 
-**OpenCode**
+### OpenCode
+
+OpenCode adds a pre-action guard and permission profile. It does not have an
+automatic Stop completion gate.
 
 ```bash
 cd your-project
@@ -72,8 +85,9 @@ gravitas doctor
 gravitas validators --root . --depth targeted
 ```
 
-See [installation](docs/install.md), [quickstart](docs/quickstart.md), and
-[host capabilities](docs/hosts.md) for setup, updates, and removal.
+Start with [installation](docs/install.md) or the one-minute
+[quickstart](docs/quickstart.md). Host-specific behavior, updates, and removal
+are described in [host capabilities](docs/hosts.md).
 
 ## How a task is checked
 
@@ -100,6 +114,8 @@ contract and policy model across Antigravity and OpenCode.
 | Write and scope checks | Instructions only | PreToolUse hook | `gravitas guard` plus host permissions |
 | Evidence ledger | Manual workflow | Automatic | CLI-assisted |
 | Completion gate | Skill procedure | Automatic Stop hook | Manual through CLI |
+| Destructive action | Instruction only | Host confirmation (`force_ask`) | Denied; no ask channel |
+| Session isolation | Host context | Per conversation | Per-workspace contract |
 
 The host integrations have different lifecycle guarantees. Antigravity hooks
 record tool events and gate stopping when required evidence is missing or
@@ -110,6 +126,24 @@ after-event evidence, but it has no automatic Stop completion gate. See the
 Hooks are workflow controls, not operating-system sandboxes. They cannot
 contain arbitrary processes or prevent every filesystem side effect. The
 [security policy](SECURITY.md) describes those trust boundaries.
+
+## Action policy
+
+GRAVITAS normalizes host tool calls into four capability levels. The shell
+classifier uses tokenization and an operator scan; it treats uncertain or
+unparseable commands conservatively. Scope checks can reject writes whose
+paths the runtime can identify.
+
+| Level | What it means | Example |
+|---|---|---|
+| `none` | Read-only query | `git status`, `ls` |
+| `write` | File change with a named target | Edit `src/app.py` inside the declared scope |
+| `mutation` | Code execution or a command with possible side effects | `pytest`, a script, or a pipeline |
+| `destructive` | Deletion, blind overwrite, infrastructure change, or execution of fetched code | `rm`, `git reset --hard`, `curl … \| sh` |
+
+This classification governs the requested tool action; it does not contain
+arbitrary subprocesses. The detailed threat model and tested boundaries are
+in [SECURITY.md](SECURITY.md).
 
 ## Evidence and verification
 
@@ -140,6 +174,21 @@ GitHub Actions checks Python 3.9, 3.12, and 3.14, plus a Windows portability
 job. These checks cover the tested workflow; they do not certify every host
 version or operating system.
 
+### Gravitas Proof
+
+`gravitas proof` exports a receipt for the current task. It can be saved and
+checked against the session's trusted evidence:
+
+```bash
+gravitas proof --json --output .gravitas/proof.json
+gravitas proof --verify .gravitas/proof.json
+```
+
+The receipt records the contract, repository identity, criteria, validators,
+freshness, failures, and limitations. `VERIFIED` requires fresh bound PASS
+evidence for every required criterion; missing or stale evidence cannot pass.
+See [the receipt format and trust limits](docs/proof.md).
+
 ## Research and project results
 
 Independent research treats an agent's tools, environment, and harness as part
@@ -162,15 +211,26 @@ These studies inform the design questions; none measures GRAVITAS.
 The [2026 project review](docs/project-review-2026-11-03.md) records reproduced
 integrity problems and their regression coverage, including stale validator
 results masking newer failures and invalid benchmark records being counted as
-successes. The separate [offline repository fixture](benchmarks/repository_tasks/evidence_freshness/README.md)
-reproduces one historical GRAVITAS bug without a model call.
+successes. Later evaluator changes reject incomplete, duplicate, or
+incorrectly typed checkpoint inputs and keep the legacy trace scorer outside
+release scoring. Those checks improve result integrity; they are not evidence
+that GRAVITAS improves a model's task success rate. The boundaries are
+documented in the [benchmark methodology](docs/benchmark.md).
+
+The separate [offline repository fixture](benchmarks/repository_tasks/evidence_freshness/README.md)
+reproduces one historical GRAVITAS bug without a model call. Its baseline
+fails evaluator-side acceptance, while two distinct fixes pass; the public
+validator makes it a development fixture, not a secret holdout or model
+comparison.
 
 ## Benchmark status
 
 The registry contains **48 registered task specifications across 10 planned lanes**.
 The model runner currently exercises five synthetic fixtures;
 harvested task descriptions do not yet make it execute their pinned
-repositories. No eligible comparative model results have been collected.
+repositories. The publication gate requires repository evidence, consistent
+paired inputs, at least 30 distinct tasks, and at least five valid paired
+runs per task. No eligible comparative model results have been collected.
 
 The offline repository fixture uses a pinned MIT-licensed GRAVITAS revision
 and runs evaluator-side acceptance and regression checks. Its validator is
@@ -182,8 +242,10 @@ any benchmark artifact.
 ## Current limitations
 
 - Host hooks do not provide operating-system containment.
-- Antigravity and OpenCode have distinct event and lifecycle boundaries;
-  current certification limits are listed in [host support](docs/hosts.md).
+- Antigravity's live hook lifecycle and OpenCode's read-success behavior still
+  have host-version boundaries; local fixtures do not certify every live host
+  version. See [host support](docs/hosts.md) and the
+  [readiness board](docs/production-readiness.md).
 - The benchmark corpus and runner are not yet eligible for comparative
   performance claims.
 - No model gains, cost reductions, or competitor superiority have been
@@ -193,8 +255,12 @@ any benchmark artifact.
 
 GRAVITAS began as an open-source effort in India. The
 [community page](COMMUNITY.md) preserves the 19 original Instagram reel links
-shared with the project. These are submitted coverage links; creator metadata
-remains pending where it could not be verified.
+shared with this project. Creator details are included only where they have
+been publicly verified.
+
+## Star History
+
+[![Star History Chart](https://api.star-history.com/svg?repos=udaysharmadev/Gravitas&type=timeline)](https://star-history.com/#udaysharmadev/Gravitas&timeline)
 
 ## Contributors
 
@@ -207,17 +273,14 @@ remains pending where it could not be verified.
 
 ## Documentation
 
-[Quickstart](docs/quickstart.md) · [Concepts](docs/concepts.md) · [Hosts](docs/hosts.md) · [Configuration](docs/configuration.md) · [Benchmark methodology](docs/benchmark.md) · [Install and troubleshooting](docs/install.md) · [Contributing](docs/contributing.md) · [Research foundations](docs/research.md) · [Architecture decisions](docs/adr/) · [Security policy](SECURITY.md)
+[Quickstart](docs/quickstart.md) · [Concepts](docs/concepts.md) · [Hosts](docs/hosts.md) · [Configuration](docs/configuration.md) · [Benchmark methodology](docs/benchmark.md) · [Production readiness](docs/production-readiness.md) · [Proof](docs/proof.md) · [Install and troubleshooting](docs/install.md) · [Contributing](docs/contributing.md) · [Research foundations](docs/research.md) · [Architecture decisions](docs/adr/) · [Security policy](SECURITY.md)
 
 ## Contributing
 
 Code, documentation, host compatibility checks, and licensed benchmark tasks
 are welcome. Read [CONTRIBUTING.md](CONTRIBUTING.md) before opening a change;
 include a regression test for confirmed bugs and report the checks that ran.
-
-## Star History
-
-[![Star History Chart](https://api.star-history.com/svg?repos=udaysharmadev/Gravitas&type=timeline)](https://star-history.com/#udaysharmadev/Gravitas&timeline)
+The full contributor record is maintained in [CONTRIBUTORS.md](CONTRIBUTORS.md).
 
 ## Citation
 
