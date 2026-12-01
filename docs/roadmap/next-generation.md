@@ -3,22 +3,30 @@
 Parent epic: this file. Child issues are created on GitHub (links below) and
 deduplicated against issue #27. Priority: P0 correctness/security/bench
 blockers, P1 high-impact, P2 experimental, plus research/host/integration.
+Checkboxes track implementation evidence on `main` at `23a8b5a`; they do not
+claim that every linked issue has been closed or that host/release validation
+is complete.
 
 ## P0 — Correctness / security / benchmark blockers
-- [ ] #27 Bench report pipeline never validates episodes — fixed on
-  `ascension/phase-b-foundation` (schema-gated `cmd_report` + empty/aggregate
-  guards + regression tests); merge vs contributor PR #56, then close.
-- [ ] #68 Ledger rewrite without anchor passes verification (evidence forgery).
+- [x] #27 Bench report pipeline never validates episodes — schema-gated
+  `cmd_report`, empty/aggregate guards, and regression tests are on main.
+- [x] #68 Self-consistent project-ledger rewrites are rejected against a
+  user-local anchor. This does not protect against an attacker who can rewrite
+  both the project and the user's anchor store; see the [failure atlas](../research/failure-atlas.md).
 - [ ] #70 Lifecycle fixture corpus + stale-shim detection (malformed payloads,
   renames, concurrency, timeouts, uninitialized sessions).
 
 ## P1 — High-impact engineering
-- [x] OpenCode read-before-write parity (shim ledger + session-scoped guard) —
-  implemented + tested this session.
-- [ ] #57 Recovery doc contradiction (`recovery.md` no-re-read vs enforced
-  read-before-write) — doc fix + re-read-after-resume rule.
-- [ ] #58 Reproducer identity binding (argv-to-contract like validators).
-- [ ] #59 Shell-write freshness invalidation beyond enumerable redirects.
+- [x] OpenCode read-before-write parity — per-session read records and
+  content-hash checks are covered locally; host-version and read-success
+  limitations remain in the [readiness board](../production-readiness.md).
+- [x] #57 Recovery guidance requires hash-checked re-reads after interruption,
+  model change, failure resolution, or detected content changes.
+- [x] #58 Reproducer IDs bind exact argv and criteria; after-runs require a
+  hash-linked failing before-run with the same command and working directory.
+- [x] #59 Unenumerable classified shell mutations append unknown-path writes
+  and invalidate stale evidence; path-level scope containment remains outside
+  the host hook threat model (see F5 in the [failure atlas](../research/failure-atlas.md)).
 - [ ] #74 Rule-precedence audit: migrate checkable rules from skill prose to
   enforcement (Harness-IF: skill text is the lowest-precedence surface).
 - [ ] #75 Scaffold-metric gaps: tokens-per-solve, time-to-solve, failure
@@ -26,7 +34,9 @@ blockers, P1 high-impact, P2 experimental, plus research/host/integration.
 - [ ] #76 Corpus contamination-hygiene infra (canaries, provenance registry, CI).
 - [ ] #77 Hidden-test artifact hardening (private worktree root + scrub).
 - [ ] #78 OpenCode completion-event gap (write/shell after-events for freshness).
-- [ ] #80 `resolve-failure` re-arms without mandatory re-verify (F8).
+- [x] #80 `resolve-failure` re-arms a retry but leaves completion blocked
+  until required files are re-read and linked criteria have fresh validator
+  evidence (see F8 in the [failure atlas](../research/failure-atlas.md)).
 
 ## P2 — Experimental (feature-flagged)
 - [ ] #60 Task-conditioned context scout (deterministic retrieval, token budgets).
