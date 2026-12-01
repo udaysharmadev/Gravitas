@@ -501,6 +501,30 @@ class RuntimeTests(unittest.TestCase):
             self.assertEqual(write["file"], str((self.cwd / "a.py").resolve()))
             self.assertTrue(write["success"])
 
+    def test_read_only_shell_command_preserves_validator_freshness(self):
+        command = [sys.executable, "-c", "pass"]
+        session = self.init({
+            "mode": "implement", "objective": "x",
+            "acceptance_criteria": [{"id": "tests", "statement": "tests pass", "validators": ["unit"]}],
+            "validators": [{"id": "unit", "command": command, "criterion_ids": ["tests"]}],
+        })
+        result = run_script(
+            "validator_runner.py", None, "--session-dir", str(session), "--validator-id", "unit",
+            "--criterion-id", "tests", "--", *command, cwd=self.cwd,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+        payload = {
+            "toolCall": {"name": "run_command", "args": {"CommandLine": "echo hi"}},
+            "success": True,
+        }
+        run_script("post_tool.py", payload, cwd=self.cwd)
+
+        entries = [json.loads(line) for line in (session / "evidence.jsonl").read_text().splitlines()]
+        self.assertFalse(any(entry.get("source") == "write" for entry in entries))
+        gate = json.loads(run_script("stop_gate.py", {}, cwd=self.cwd).stdout)
+        self.assertEqual(gate["decision"], "allow", gate)
+
     def test_allowed_mutation_stales_evidence_even_without_post_hook(self):
         command = [sys.executable, "-c", "pass"]
         session = self.init({
