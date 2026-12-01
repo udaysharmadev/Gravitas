@@ -60,7 +60,7 @@ class RealRepositoryFixtureTests(unittest.TestCase):
             if result.returncode:
                 raise unittest.SkipTest("fixture demonstration history is unavailable in this checkout")
 
-    @unittest.skipIf(os.name == "nt", "pinned historical base_commit regression suite predates Windows make_bin portability")
+    @unittest.skipIf(os.name == "nt", "pinned historical suite depends on POSIX shell executables in PATH")
     def test_baseline_and_two_distinct_fixes(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -97,7 +97,7 @@ class RealRepositoryFixtureTests(unittest.TestCase):
             target.write_bytes(historical)
             self.assertTrue(fixture.evaluate(ROOT, first)["passed"])
 
-    @unittest.skipIf(os.name == "nt", "pinned historical base_commit regression suite predates Windows make_bin portability")
+    @unittest.skipIf(os.name == "nt", "pinned historical suite depends on POSIX shell executables in PATH")
     def test_candidate_regression_failure_is_compared_against_baseline(self):
         with tempfile.TemporaryDirectory() as tmp:
             candidate = Path(tmp) / "candidate"

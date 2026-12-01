@@ -35,6 +35,7 @@ import hashlib
 import json
 import os
 import re
+import threading
 import uuid
 from contextlib import contextmanager
 from datetime import datetime, timezone
@@ -655,14 +656,10 @@ def save_state(session_dir: Path, state: dict) -> None:
 
 
 _STATE_THREAD_LOCKS: dict[Path, "threading.Lock"] = {}
-_STATE_THREAD_LOCKS_GUARD = None
+_STATE_THREAD_LOCKS_GUARD = threading.Lock()
 
 
 def _thread_lock_for(session_dir: Path):
-    import threading
-    global _STATE_THREAD_LOCKS_GUARD
-    if _STATE_THREAD_LOCKS_GUARD is None:
-        _STATE_THREAD_LOCKS_GUARD = threading.Lock()
     key = session_dir.resolve()
     with _STATE_THREAD_LOCKS_GUARD:
         lock = _STATE_THREAD_LOCKS.get(key)

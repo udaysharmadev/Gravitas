@@ -51,7 +51,7 @@ class TraceGradingTests(unittest.TestCase):
 
 class TriggerEvalTests(unittest.TestCase):
     def test_near_miss_negatives_present(self):
-        data = json.loads((ROOT / "eval/trigger-eval.json").read_text())
+        data = json.loads((ROOT / "eval/trigger-eval.json").read_text(encoding="utf-8"))
         non = data.get("non_activations", [])
         self.assertGreaterEqual(len(non), 10)
         self.assertTrue(all(item.get("expect") is False for item in non))
@@ -61,7 +61,7 @@ class TriggerEvalTests(unittest.TestCase):
 
 class TierEvalTests(unittest.TestCase):
     def test_tier_eval_cardinality_and_trap(self):
-        data = json.loads((ROOT / "eval/tier-eval.json").read_text())
+        data = json.loads((ROOT / "eval/tier-eval.json").read_text(encoding="utf-8"))
         cases = data.get("cases", [])
         self.assertGreaterEqual(len(cases), 30)
         by_id = {c["id"]: c for c in cases}
