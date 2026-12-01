@@ -13,8 +13,10 @@ is complete.
 - [x] #68 Self-consistent project-ledger rewrites are rejected against a
   user-local anchor. This does not protect against an attacker who can rewrite
   both the project and the user's anchor store; see the [failure atlas](../research/failure-atlas.md).
-- [ ] #70 Lifecycle fixture corpus + stale-shim detection (malformed payloads,
-  renames, concurrency, timeouts, uninitialized sessions).
+- [x] #70 Lifecycle fixture corpus + stale-shim detection. Fixtures and
+  regression tests cover malformed payloads, aliases, interleaved sessions,
+  slow-guard denial, uninitialized sessions, and installed OpenCode shim drift;
+  `docs/hosts.md` records each event's failure behavior and live-host limits.
 
 ## P1 — High-impact engineering
 - [x] OpenCode read-before-write parity — per-session read records and
@@ -63,7 +65,6 @@ is complete.
 
 ## Host integration
 - [ ] #65 OpenCode `tool.execute.after` payload audit across versions.
-- [ ] #70 Antigravity/OpenCode lifecycle fixture corpus + stale-shim detection.
 
 ## Beginner-friendly
 - [ ] #66 Seeded reproducible benchmark task (licensed repo + hidden validator).
