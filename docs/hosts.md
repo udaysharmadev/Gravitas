@@ -59,6 +59,21 @@
 
 ## Capability differences (honest)
 
+### Lifecycle events and failure behavior
+
+| Host event | Failure behavior | Boundary |
+|---|---|---|
+| Antigravity `PreToolUse` | Invalid tool payloads are denied. Mutations and shell commands from a named session without a Gravitas contract are denied. | Antigravity ignores nonzero hook exits; startup failure, host timeout, or process termination can prevent the hook from returning its denial. |
+| Antigravity `PostToolUse` | Records reads, mutations, and validator ordering. A malformed event yields no usable evidence; it cannot grant permission or create a validator PASS. | Runs after the tool, so it cannot undo or block the completed action. |
+| Antigravity `PostInvocation` | Refreshes durable state from the evidence ledger. Missing or invalid session state is not completion evidence. | Recovery metadata only; it does not authorize writes or complete criteria. |
+| Antigravity `Stop` | Continues the conversation when the payload/workspace is malformed, a named session is uninitialized, or required evidence is missing or stale. | Legacy events without a conversation ID retain the pre-existing no-session allow behavior. |
+| OpenCode `tool.execute.before` | The shim denies when `gravitas guard` is unreachable, times out, returns malformed output, or returns an unknown verdict. Missing session identity denies mutations; missing or degraded contracts deny mutations. | The guard subprocess has a 10-second timeout. If the host itself terminates the plugin before that handler returns, the result depends on host behavior and is not verified as fail-closed. |
+| OpenCode `tool.execute.after` | Ambiguous mutations are recorded as unknown and dirty evidence; reads receive credit only with explicit success. | Telemetry runs after the action and cannot block it. OpenCode has no automatic Stop completion gate. |
+
+These behaviors are local fixture/subprocess coverage. They do not attest to
+how every installed host version handles a hook that fails to start or is
+terminated at its own deadline.
+
 | Capability | Antigravity Native | OpenCode |
 |---|---|---|
 | Write/scope gating | hook deny | shim deny + permissions |
