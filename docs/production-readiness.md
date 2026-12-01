@@ -1,14 +1,17 @@
 # GRAVITAS production-readiness gates
 
 Last reviewed: **2026-12-01**. This board distinguishes locally verified
-properties from release readiness. It reflects `main` through `23a8b5a`,
-including PRs [#122](https://github.com/udaysharmadev/Gravitas/pull/122),
+properties from release readiness. Its main baseline is `8b3d54a`; F10's
+trace-linter capability is assessed separately as a bounded partial feature.
+It includes PRs
+[#122](https://github.com/udaysharmadev/Gravitas/pull/122),
 [#126](https://github.com/udaysharmadev/Gravitas/pull/126),
 [#128](https://github.com/udaysharmadev/Gravitas/pull/128),
 [#129](https://github.com/udaysharmadev/Gravitas/pull/129),
 [#130](https://github.com/udaysharmadev/Gravitas/pull/130),
-[#131](https://github.com/udaysharmadev/Gravitas/pull/131), and
-[#132](https://github.com/udaysharmadev/Gravitas/pull/132). The source-linked
+[#131](https://github.com/udaysharmadev/Gravitas/pull/131),
+[#132](https://github.com/udaysharmadev/Gravitas/pull/132), and
+[#133](https://github.com/udaysharmadev/Gravitas/pull/133). The source-linked
 research includes [the project review](project-review-2026-11-03.md), the
 [5.0 system audit](research/gravitas-next-generation.md), and the
 [pre-push validation](prepush-validation-2026-11-03.md).
@@ -19,6 +22,7 @@ research includes [the project review](project-review-2026-11-03.md), the
 | Core project scaffolding | TESTED | Non-clobbering/idempotent init paths pass unit tests and clean installed external-workspace checks for both hosts. |
 | Native generated bundle | TESTED | Canonical-source and deterministic SHA-256 manifest parity checks pass; strict agy 1.4.9 loads 2 skills and 3 agents without warnings. |
 | Runtime evidence reduction | TESTED | Latest required-validator failures block completion; assigned coverage and saved recovery state share the reducer. |
+| Trace diagnostics | PARTIAL | `gravitas trace-lint` detects repeated unresolved failures, unchanged repeated reads, and validator PASSes followed by writes. It is bounded and diagnostic-only; current ledgers do not expose every tool call, plan revision, or completion claim. |
 | Full host lifecycle | PARTIAL | Local native validator intent/run/PostToolUse ordering and async-shell reconciliation are tested. Overwritten-argument behavior still needs live Antigravity verification. No new live model trajectory was executed. |
 | OpenCode adapter | PARTIAL | The after-hook reads SDK-shaped input arguments, but the documented output shape does not establish successful reads. No automatic native-equivalent Stop hook or live model trajectory is verified. |
 | Delegated child handoff | PARTIAL | Local tests cover bounded scopes, parent-owned criteria, and anchored child evidence. Live host behavior, cancellation, and parallel conflicts remain to be established. |

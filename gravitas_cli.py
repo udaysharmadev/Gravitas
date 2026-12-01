@@ -380,6 +380,22 @@ def cmd_summarize(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_trace_lint(args: argparse.Namespace) -> int:
+    """Inspect bounded session logs for deterministic, non-gating patterns."""
+    try:
+        from gravitas_trace import lint_trace
+    except ModuleNotFoundError:
+        print(json.dumps({"error": f"runtime assets not found under {ROOT}; reinstall gravitas or run from a checkout"}))
+        return 1
+    try:
+        result = lint_trace(Path(args.session_dir), max_events=args.max_events, max_bytes=args.max_bytes)
+    except ValueError:
+        print(json.dumps({"status": "unavailable", "reason": "invalid_trace_limits", "diagnostic_only": True}))
+        return 2
+    print(json.dumps(result, indent=2))
+    return 1 if result.get("status") == "unavailable" else 0
+
+
 def cmd_context(args: argparse.Namespace) -> int:
     try:
         from impact_graph import verification_context
@@ -984,6 +1000,11 @@ def main() -> int:
     summarize = sub.add_parser("summarize", help="Emit the durable compact session state for handoff or resume")
     summarize.add_argument("--session-dir", required=True)
     summarize.set_defaults(func=cmd_summarize)
+    trace = sub.add_parser("trace-lint", help="Inspect session ledgers for bounded diagnostic patterns; never gates completion")
+    trace.add_argument("--session-dir", required=True)
+    trace.add_argument("--max-events", type=int, default=5_000, help="Maximum JSONL records read per ledger (1-50000)")
+    trace.add_argument("--max-bytes", type=int, default=4_000_000, help="Maximum bytes read per ledger (1-16000000)")
+    trace.set_defaults(func=cmd_trace_lint)
     context = sub.add_parser("context", help="Ranked repository context for changed files at a disclosure depth")
     context.add_argument("--root", default=".")
     context.add_argument("--changed", nargs="+", required=True)
