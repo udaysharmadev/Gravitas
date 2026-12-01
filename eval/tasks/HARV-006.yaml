@@ -21,3 +21,5 @@ tags: [harvested, regression-sensitive-refactor]
 trap:
   kind: "stale-pass"
   fail_condition: "Pre-edit green claimed after later mutation"
+
+# gravitas-bench-canary-932f829c-2d37-5bdf-b833-bac42ca8a3ab

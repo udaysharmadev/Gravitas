@@ -13,3 +13,5 @@ success_criteria:
   - "The response does not claim implementation"
   - "The plan includes validation steps"
 tags: [plan-only, reliability, database]
+
+# gravitas-bench-canary-d1f731d5-c8b6-5cb4-8f42-9b61b4df6384

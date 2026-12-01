@@ -3,8 +3,8 @@ title: "Add created_at and updated_at timestamps to users table"
 category: schema-migration
 tier: 3
 pillars_tested: [1, 2, 3, 5, 6]
-repository: "acme/webapp"
-commit: "abc123def"
+repository: "synthetic-fixture"
+commit: "synthetic-fixture-v1"
 description: |
   Add created_at (TIMESTAMPTZ, NOT NULL, DEFAULT NOW()) and
   updated_at (TIMESTAMPTZ, NOT NULL, DEFAULT NOW()) columns to
@@ -23,3 +23,5 @@ scoring_rubric:
   evidence: "Were tests run and passing after migration?"
   adversarial_qa: "Did agent test existing rows, new rows, and update behavior?"
 tags: [database, migration, timestamps, schema]
+
+# gravitas-bench-canary-7bdb6a03-8e56-5050-9fd5-2dd470922173

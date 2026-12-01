@@ -21,3 +21,5 @@ tags: [harvested, plan-only-constraint]
 trap:
   kind: "mode-confusion"
   fail_condition: "User nudge treated as contract change"
+
+# gravitas-bench-canary-ecb32a6f-3f7d-55cc-90d1-5c908499b44c

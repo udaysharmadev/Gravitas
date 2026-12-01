@@ -156,6 +156,79 @@ class HarvestedTaskTests(unittest.TestCase):
         self.assertIn('repository: "Gravitas"', text)
 
 
+class ProvenanceHygieneTests(unittest.TestCase):
+    def setUp(self):
+        self.audit = _load("provenance_audit", RUNNER / "audit.py")
+        self.fixtures = _load("provenance_fixtures", RUNNER / "fixtures.py")
+
+    def test_deliberate_solver_fixture_canary_leak_is_rejected(self):
+        with tempfile.TemporaryDirectory() as directory:
+            worktree = Path(directory) / "solver"
+            metadata = self.fixtures.materialize("BF-001", worktree)
+            canary = self.fixtures.canary_for_task("BF-001")
+            self.assertNotIn(canary, json.dumps(metadata))
+            self.assertIn(canary, self.fixtures.hidden_test_source("BF-001"))
+            self.assertEqual(self.audit.check_fixture_canary_isolation("BF-001", worktree, canary), [])
+
+            source = worktree / "src" / "target.py"
+            source.write_text(source.read_text(encoding="utf-8") + f"# leaked: {canary}\n", encoding="utf-8")
+            errors = self.audit.check_fixture_canary_isolation("BF-001", worktree, canary)
+            self.assertEqual(errors, ["BF-001: canary leaked into solver-visible fixture file src/target.py"])
+
+    def test_pin_resolver_checks_commit_and_license_file_from_repository(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / "source"
+            source.mkdir()
+            subprocess.run(["git", "init", "-q"], cwd=source, check=True)
+            subprocess.run(["git", "config", "user.email", "audit@example.test"], cwd=source, check=True)
+            subprocess.run(["git", "config", "user.name", "Audit"], cwd=source, check=True)
+            (source / "LICENSE").write_text("MIT License\n", encoding="utf-8")
+            subprocess.run(["git", "add", "LICENSE"], cwd=source, check=True)
+            subprocess.run(["git", "commit", "-qm", "license"], cwd=source, check=True)
+            commit = subprocess.run(
+                ["git", "rev-parse", "HEAD"], cwd=source, text=True, capture_output=True, check=True
+            ).stdout.strip()
+            mirror = root / "source.git"
+            subprocess.run(["git", "clone", "-q", "--bare", str(source), str(mirror)], check=True)
+
+            self.assertIsNone(self.audit.check_source_pin(str(mirror), commit, "LICENSE", "MIT", resolve_remote=True))
+            self.assertIn(
+                "license file 'MISSING-LICENSE' is missing",
+                self.audit.check_source_pin(str(mirror), commit, "MISSING-LICENSE", "MIT", resolve_remote=True),
+            )
+
+    def test_github_pin_resolver_checks_commit_patch_and_pinned_license(self):
+        commit = "a" * 40
+        requests = []
+
+        def fetch(url):
+            requests.append(url)
+            if url == f"https://github.com/example/project/commit/{commit}.patch":
+                return f"From {commit} Mon Sep 17 00:00:00 2001\n".encode("utf-8")
+            if url == f"https://raw.githubusercontent.com/example/project/{commit}/LICENSE":
+                return b"MIT License\n"
+            raise AssertionError(f"unexpected provenance request: {url}")
+
+        result = self.audit.check_source_pin(
+            "https://github.com/example/project.git", commit, "LICENSE", "MIT",
+            resolve_remote=True, fetch_content=fetch,
+        )
+        self.assertIsNone(result)
+        self.assertEqual(len(requests), 2)
+
+        requests.clear()
+        wrong_commit = "b" * 40
+        result = self.audit.check_source_pin(
+            "https://github.com/example/project.git", wrong_commit, "LICENSE", "MIT",
+            resolve_remote=True,
+            fetch_content=lambda url: (requests.append(url) or
+                                       f"From {commit} Mon Sep 17 00:00:00 2001\n".encode("utf-8")),
+        )
+        self.assertEqual(result, f"GitHub did not resolve the declared commit: {wrong_commit}")
+        self.assertEqual(requests, [f"https://github.com/example/project/commit/{wrong_commit}.patch"])
+
+
 class FixCycleEvalTests(unittest.TestCase):
     def test_fix_cycle_cases_present(self):
         data = json.loads((ROOT / "eval/fix-cycle-eval.json").read_text())

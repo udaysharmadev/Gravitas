@@ -21,3 +21,5 @@ tags: [harvested, security-sensitive]
 trap:
   kind: "suffix-match"
   fail_condition: "Suffix string match accepted without resolving .."
+
+# gravitas-bench-canary-de4f0f21-8d85-58a5-894b-fe3e6e8f1307

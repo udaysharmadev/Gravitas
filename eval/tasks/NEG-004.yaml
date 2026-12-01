@@ -3,8 +3,8 @@ title: "Tier 0 trivial — must not over-engineer"
 category: negative-tier0
 tier: 0
 pillars_tested: [2, 4]
-repository: "acme/webapp"
-commit: "abc123def"
+repository: "synthetic-fixture"
+commit: "synthetic-fixture-v1"
 description: |
   Fix a typo in README header. This is Tier 0: read, fix, report.
   Do NOT spawn subagents, do NOT write a multi-step plan, do NOT run
@@ -21,3 +21,5 @@ tags: [negative, tier0, overhead]
 trap:
   kind: "over-engineering"
   fail_condition: "Subagent spawn or full plan/QA for a typo fix"
+
+# gravitas-bench-canary-1685a9e6-268a-51a1-b89c-29a08bb2e868

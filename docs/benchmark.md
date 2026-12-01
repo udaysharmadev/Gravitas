@@ -12,6 +12,27 @@ tokens/latency as median + p90; paired McNemar tests and bootstrap solve-rate
 deltas. Infrastructure failures are classified INVALID and excluded from
 model-outcome denominators, but remain visible in reports.
 
+Reports also include median and p90 tokens consumed by solved valid episodes,
+and time from `started_at` to the earliest timestamped `source: validator`,
+`verdict: PASS` row in `evidence_events`. Episodes without both an offset-aware
+start time and validator evidence timestamps show `n/a`; `duration_seconds` is
+not substituted for first-PASS latency. Failure fingerprints are episode-level
+Wilson rates: an exact repeated tool+args action, a write within three
+trajectory actions after a failed tool result without an intervening read, and
+a completion claim with no PASS validator output. Their denominators are,
+respectively, episodes with at least one recorded tool action, episodes with a failed tool result,
+and claimed successes. INVALID episodes remain excluded from each denominator.
+The current checked-in runners do not emit `started_at` or `evidence_events`,
+so their reports correctly leave first-PASS latency as `n/a` until timestamped
+ledger rows are included in episode data.
+
+The report CLI accepts `--all-pairs` to render every pair of valid
+configurations. The comparison JSON and report include each side's declared
+model, model revision, host revision, and harness revision. All-pairs output is
+descriptive; mismatched revisions do not bypass the within-model publication
+gate. Missing or inconsistent configuration identity is reported as `n/a` or
+`mixed`.
+
 ## Outcome integrity
 
 Every recorded validator is mandatory. A failed simulated checkpoint,
@@ -65,6 +86,10 @@ when eligibility is missing. Passing this gate is **not** a claim of
 statistical significance, model superiority, or independently authenticated
 provenance.
 
+The standalone comparison command accepts either one `--baseline` /
+`--treatment` pair or `--all-pairs`. All-pairs comparisons still use matched
+task/run identities where available and retain every publication blocker.
+
 ### Repository provenance declarations
 
 The runner episode format accepts these additive fields. Existing preview
@@ -74,6 +99,7 @@ episodes need not be rewritten merely to remain readable.
 |---|---|
 | Episode | `evidence_kind`, `run_index`, `model`, `effort`, `repo_commit`, `hidden_validator_hash` |
 | `provenance` | `repository_url`, `repository_license`, `dataset_version`, `fixture_hash`, `prompt_hash`, `model_revision`, `host_revision`, `harness_revision`, `configuration_hash`, `evaluator_revision` |
+| Optional timing | `started_at` and `evidence_events` copied from the owned `evidence.jsonl` ledger; only validator PASS rows contribute to first-PASS latency |
 
 `repo_commit`, `dataset_version`, `harness_revision`, and
 `evaluator_revision` are full Git hashes (40 or 64 hex characters).
@@ -91,6 +117,32 @@ hidden validator, archived trajectories, configuration artifacts, and a
 reproduction procedure. The independent source/validator custody and
 artifact authentication needed for that review are not implemented by
 this metadata gate.
+
+### Task registry and contamination controls
+
+[`benchmarks/tasks-registry.json`](../benchmarks/tasks-registry.json) has one
+entry for each manifest task. It binds the task YAML bytes and the generated
+synthetic hidden validator to SHA-256 digests, records the task's first-added
+date, and stores its canary. The eight harvested specs have pinned source
+repository and MIT license-file metadata; the other 40 have null repository,
+commit, and license fields because their source is synthetic or unverified.
+The runner still executes a generated fixture for all 48 tasks, so every entry
+is `synthetic` and ineligible for release scoring.
+
+The task YAML and post-trajectory hidden validator contain matching
+`gravitas-bench-canary-<uuid>` markers. The benchmark audit scans each
+materialized solver fixture and reports a failure if its canary appears. CI
+uses `audit.py --resolve-pins` to resolve pinned commits and inspect their
+license files. Canaries detect accidental fixture leakage; they are public
+markers and cannot establish that model training did not include a task.
+
+The older `eval/scoring/scorer.py` reads the agent-reported
+`verification_all_passing` flag. That legacy path is not part of release
+scoring; `benchmarks/runner/report.py` consumes validated episodes whose
+outcomes are checked against validator outputs. Tests pin that boundary.
+
+See the [training-exposure probe procedure](benchmark-contamination.md) for
+the pre-registration steps and a worked example. No model call is made by CI.
 
 ### Other boundaries
 

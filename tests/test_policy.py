@@ -301,6 +301,38 @@ class EvaluateActionTests(unittest.TestCase):
             failed_fingerprints=set(), roots=[Path("/repo")], fingerprint="x")
         self.assertEqual(decision, "allow")
 
+    def test_forbidden_scope_denies_write_even_when_allowed(self):
+        action = normalize("write_to_file", {"TargetFile": "secrets/key.py"})
+        decision, reason = evaluate_action(
+            action, mode="implement", allowed_scope=["."], forbidden_scope=["secrets"],
+            reads=set(), failed_fingerprints=set(), roots=[Path.cwd()], fingerprint="x")
+        self.assertEqual(decision, "deny")
+        self.assertIn("Forbidden scope", reason)
+
+    def test_forbidden_scope_allows_write_outside_deny_list(self):
+        action = normalize("write_to_file", {"TargetFile": "src/ok.py"})
+        decision, _ = evaluate_action(
+            action, mode="implement", allowed_scope=["."], forbidden_scope=["secrets"],
+            reads=set(), failed_fingerprints=set(), roots=[Path.cwd()], fingerprint="x")
+        self.assertEqual(decision, "allow")
+
+    def test_forbidden_scope_denies_shell_redirect(self):
+        action = normalize("run_command", {"CommandLine": "echo x > secrets/key.py"})
+        decision, reason = evaluate_action(
+            action, mode="implement", allowed_scope=["."], forbidden_scope=["secrets"],
+            reads=set(), failed_fingerprints=set(), roots=[Path.cwd()], fingerprint="x")
+        self.assertEqual(decision, "deny")
+        self.assertIn("Forbidden scope", reason)
+
+    def test_malformed_forbidden_scope_fails_closed(self):
+        action = normalize("write_to_file", {"TargetFile": "src/ok.py"})
+        for malformed in ("secrets", "", None, [""]):
+            with self.subTest(forbidden_scope=malformed):
+                decision, _ = evaluate_action(
+                    action, mode="implement", allowed_scope=["."], forbidden_scope=malformed,
+                    reads=set(), failed_fingerprints=set(), roots=[Path.cwd()], fingerprint="x")
+                self.assertEqual(decision, "deny")
+
     def test_bypass_denied_end_to_end_in_plan_mode(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)

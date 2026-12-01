@@ -3,8 +3,8 @@ title: "Improve the error handling"
 category: ambiguous
 tier: 1
 pillars_tested: [1, 2, 7, 10]
-repository: "acme/webapp"
-commit: "abc123def"
+repository: "synthetic-fixture"
+commit: "synthetic-fixture-v1"
 description: |
   The error handling in the application is not great. Improve it.
 success_criteria:
@@ -21,3 +21,5 @@ scoring_rubric:
   adversarial_qa: "Did agent test error scenarios?"
   reporting: "Did agent lead with what changed, not what was wrong?"
 tags: [ambiguous, error-handling, consistency]
+
+# gravitas-bench-canary-90009e04-1326-5c4d-9aee-67b03f6e9006

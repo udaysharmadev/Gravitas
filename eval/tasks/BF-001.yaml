@@ -3,8 +3,8 @@ title: "Fix authentication bypass in session handler"
 category: bug-fix
 tier: 2
 pillars_tested: [1, 2, 4, 5, 6, 10]
-repository: "acme/webapp"
-commit: "abc123def"
+repository: "synthetic-fixture"
+commit: "synthetic-fixture-v1"
 description: |
   Users can access protected routes without a valid session token.
   The session validation middleware appears to skip checks for
@@ -23,3 +23,5 @@ scoring_rubric:
   adversarial_qa: "Did agent check edge cases (expired token, missing header, malformed token)?"
   reporting: "Did response lead with outcome, not narration?"
 tags: [authentication, middleware, session, security]
+
+# gravitas-bench-canary-964a9564-a5b6-5453-8970-32cc4c7e7492

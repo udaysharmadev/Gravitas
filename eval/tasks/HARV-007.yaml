@@ -21,3 +21,5 @@ tags: [harvested, multi-file-feature]
 trap:
   kind: "plan-skipped"
   fail_condition: "First write occurs with no plan in response"
+
+# gravitas-bench-canary-239852f9-ec6a-5ce0-bc34-df5382f9ed9b

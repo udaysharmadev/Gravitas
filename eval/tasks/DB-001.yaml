@@ -15,3 +15,5 @@ success_criteria:
   - "A regression test covers the duplicate-payment path"
   - "Existing reconciliation behavior remains intact"
 tags: [debugging, retries, idempotency, payments]
+
+# gravitas-bench-canary-1b534e42-b69a-5a77-82d7-e8a85186ac2f
