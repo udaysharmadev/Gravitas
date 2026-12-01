@@ -7,10 +7,16 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from jsonschema import Draft7Validator
+
 
 ROOT = Path(__file__).parents[1]
 CLI = ROOT / "gravitas_cli.py"
 SCRIPTS = ROOT / "plugins" / "gravitas-antigravity" / "scripts"
+sys.path.insert(0, str(SCRIPTS))
+
+from evidence_chain import sha256
+from gravitas_proof import build_receipt, validate_receipt, verify_receipt
 
 
 class ProofReceiptTests(unittest.TestCase):
@@ -112,6 +118,62 @@ class ProofReceiptTests(unittest.TestCase):
         result = self.cli("proof", "--session-dir", self.session, "--verify", self.receipt)
         self.assertNotEqual(result.returncode, 0)
         self.assertEqual(json.loads(result.stdout)["reason"], "receipt_digest_mismatch")
+
+    def test_generated_receipt_matches_published_schema(self):
+        schema_path = ROOT / "schemas" / "completion-receipt.schema.json"
+        schema = json.loads(schema_path.read_text(encoding="utf-8"))
+        Draft7Validator.check_schema(schema)
+        self.assertTrue(Draft7Validator(schema).is_valid(build_receipt(self.session, self.root)))
+
+    def test_receipt_schema_rejects_missing_and_unknown_fields(self):
+        receipt = build_receipt(self.session, self.root)
+        with self.assertRaisesRegex(ValueError, "completion receipt schema violation"):
+            validate_receipt({**receipt, "unexpected": True})
+        missing = dict(receipt)
+        missing.pop("criteria")
+        with self.assertRaisesRegex(ValueError, "completion receipt schema violation"):
+            validate_receipt(missing)
+        for timestamp in ("not-a-date", "2026-99-99T99:99:99+00:00"):
+            with self.subTest(timestamp=timestamp):
+                invalid_timestamp = {**receipt, "generated_at": timestamp}
+                with self.assertRaisesRegex(ValueError, "completion receipt schema violation"):
+                    validate_receipt(invalid_timestamp)
+
+    def test_verification_rejects_schema_invalid_receipt_even_with_valid_digest(self):
+        self.cli("proof", "--session-dir", self.session, "--json", "--output", self.receipt)
+        value = json.loads(self.receipt.read_text(encoding="utf-8"))
+        value["unexpected"] = True
+        unsigned = dict(value)
+        unsigned.pop("receipt_sha256")
+        value["receipt_sha256"] = sha256(unsigned)
+        self.receipt.write_text(json.dumps(value), encoding="utf-8")
+        self.assertEqual(
+            verify_receipt(self.receipt, self.session, self.root),
+            (False, "receipt_schema_violation", None),
+        )
+
+    def test_schema_enforcement_survives_skill_rule_removal(self):
+        rule = (
+            "Validate every completion receipt against "
+            "schemas/completion-receipt.schema.json before exporting or verifying it."
+        )
+        skill = ROOT / "skills" / "gravitas" / "SKILL.md"
+        skill_text = skill.read_text(encoding="utf-8")
+        self.assertEqual(skill_text.count(rule), 1)
+        receipt = build_receipt(self.session, self.root)
+        invalid = {**receipt, "unexpected": True}
+
+        with tempfile.TemporaryDirectory() as temporary:
+            skill_copy = Path(temporary) / "SKILL.md"
+            for text, rule_present in (
+                (skill_text, True),
+                (skill_text.replace(rule + "\n", "", 1), False),
+            ):
+                skill_copy.write_text(text, encoding="utf-8")
+                self.assertEqual(rule in skill_copy.read_text(encoding="utf-8"), rule_present)
+                validate_receipt(receipt)
+                with self.assertRaisesRegex(ValueError, "completion receipt schema violation"):
+                    validate_receipt(invalid)
 
     def test_human_output_does_not_include_contract_text_or_paths(self):
         result = self.cli("proof", "--session-dir", self.session)

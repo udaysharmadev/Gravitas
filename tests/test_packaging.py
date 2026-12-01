@@ -30,6 +30,7 @@ class PackagingTests(unittest.TestCase):
         for asset in [
             "schemas/evidence.schema.json",
             "schemas/policy-decision.schema.json",
+            "schemas/completion-receipt.schema.json",
             "plugins/gravitas-antigravity/plugin.json",
             "plugins/gravitas-antigravity/hooks.json",
             "plugins/gravitas-antigravity/scripts/pre_tool.py",
@@ -107,22 +108,17 @@ class InstalledAssetsTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary) / "share/gravitas"
             scripts = root / "plugins/gravitas-antigravity/scripts"
-            scripts.mkdir(parents=True)
-            shutil.copy(
-                ROOT / "plugins/gravitas-antigravity/scripts/evidence_chain.py",
-                scripts / "evidence_chain.py",
-            )
-            for name in ("gravitas_action.py", "gravitas_policy.py"):
-                shutil.copy(
-                    ROOT / "plugins/gravitas-antigravity/scripts" / name,
-                    scripts / name,
-                )
+            shutil.copytree(ROOT / "plugins/gravitas-antigravity/scripts", scripts)
             schema = root / "schemas/evidence.schema.json"
             schema.parent.mkdir(parents=True)
             shutil.copy(ROOT / "schemas/evidence.schema.json", schema)
             shutil.copy(
                 ROOT / "schemas/policy-decision.schema.json",
                 schema.parent / "policy-decision.schema.json",
+            )
+            shutil.copy(
+                ROOT / "schemas/completion-receipt.schema.json",
+                schema.parent / "completion-receipt.schema.json",
             )
             session = Path(temporary) / "session"
             command = (
@@ -131,6 +127,7 @@ class InstalledAssetsTests(unittest.TestCase):
                 "sys.path.insert(0, sys.argv[1])\n"
                 "from evidence_chain import append_evidence\n"
                 "from gravitas_policy import decide, validate_decision_record\n"
+                "from gravitas_proof import validate_receipt\n"
                 "try:\n"
                 "    append_evidence(Path(sys.argv[2]), {'source': 'read', 'file': 'x.py', 'unknown': True})\n"
                 "except ValueError as error:\n"
@@ -146,6 +143,13 @@ class InstalledAssetsTests(unittest.TestCase):
                 "    print('installed schemas enforced')\n"
                 "else:\n"
                 "    raise SystemExit('invalid policy record was accepted')\n"
+                "try:\n"
+                "    validate_receipt({})\n"
+                "except ValueError as error:\n"
+                "    assert 'completion receipt schema violation' in str(error)\n"
+                "    print('installed receipt schema enforced')\n"
+                "else:\n"
+                "    raise SystemExit('invalid completion receipt was accepted')\n"
             )
             result = subprocess.run(
                 [sys.executable, "-c", command, str(scripts), str(session)],
@@ -156,6 +160,7 @@ class InstalledAssetsTests(unittest.TestCase):
             )
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             self.assertIn("installed schemas enforced", result.stdout)
+            self.assertIn("installed receipt schema enforced", result.stdout)
 
     def test_unrelated_module_does_not_search_user_runtime(self):
         self.assertIsNone(self.resolver(Path("/another/location"), {
