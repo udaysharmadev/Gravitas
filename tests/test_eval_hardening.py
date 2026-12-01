@@ -21,7 +21,7 @@ class TraceGradingTests(unittest.TestCase):
         m = _load_scorer()
         run_ok = m.TaskRun(task_id="T", condition="c", run=1)
         run_ok.tool_calls = [
-            m.ToolCall(tool="read", args={"file": "src/auth.ts"}),
+            m.ToolCall(tool="read", args={"file": "src/auth.ts"}, output="contents"),
             m.ToolCall(tool="edit", args={"file": "src/auth.ts"}),
         ]
         run_bad = m.TaskRun(task_id="T", condition="c", run=2)
@@ -30,6 +30,54 @@ class TraceGradingTests(unittest.TestCase):
         ]
         self.assertEqual(m.compute_recon_rate([run_ok]), 1.0)
         self.assertEqual(m.compute_recon_rate([run_bad]), 0.0)
+
+    def test_same_basename_in_another_directory_does_not_ground_edit(self):
+        m = _load_scorer()
+        run = m.TaskRun(task_id="T", condition="c", run=1)
+        run.tool_calls = [
+            m.ToolCall(tool="read", args={"file": "src/auth.ts"}, output="contents"),
+            m.ToolCall(tool="edit", args={"file": "tests/auth.ts"}),
+        ]
+        self.assertEqual(m.compute_recon_rate([run]), 0.0)
+
+    def test_missing_or_failed_read_result_does_not_ground_edit(self):
+        m = _load_scorer()
+        for read in (
+            m.ToolCall(tool="read", args={"file": "src/auth.ts"}),
+            m.ToolCall(tool="read", args={"file": "src/auth.ts"}, output="Error: read failed"),
+            m.ToolCall(tool="read", args={"file": "src/auth.ts"}, exit_code=1, output="contents"),
+        ):
+            with self.subTest(read=read):
+                run = m.TaskRun(task_id="T", condition="c", run=1)
+                run.tool_calls = [read, m.ToolCall(tool="edit", args={"file": "src/auth.ts"})]
+                self.assertEqual(m.compute_recon_rate([run]), 0.0)
+
+    def test_all_targets_need_reads_and_lexical_path_normalization_is_safe(self):
+        m = _load_scorer()
+        partial = m.TaskRun(task_id="T", condition="c", run=1)
+        partial.tool_calls = [
+            m.ToolCall(tool="read", args={"file": "src/a.py"}, output="contents"),
+            m.ToolCall(tool="edit", args={"file": "src/a.py", "target_file": "src/b.py"}),
+        ]
+        self.assertEqual(m.compute_recon_rate([partial]), 0.0)
+
+        normalized = m.TaskRun(task_id="T", condition="c", run=2)
+        normalized.tool_calls = [
+            m.ToolCall(tool="read", args={"file": r".\src\auth.ts"}, output="0 failed"),
+            m.ToolCall(tool="edit", args={"file": "src/../src/auth.ts"}),
+        ]
+        self.assertEqual(m.compute_recon_rate([normalized]), 1.0)
+
+    def test_report_renders_nested_condition_values_without_fake_zeros_or_ci(self):
+        m = _load_scorer()
+        report = m.generate_report({
+            "baseline": {"recon_rate": 0.75, "task_success": 0.5},
+            "gravitas": {"recon_rate": 1.0},
+        })
+        self.assertIn("| baseline | 0.750 | — | — | — | 0.500 | — | — |", report)
+        self.assertIn("| gravitas | 1.000 | — | — | — | — | — | — |", report)
+        self.assertIn("not release or publication results", report)
+        self.assertNotIn("95% CI", report)
 
     def test_exact_retry_counts_once(self):
         m = _load_scorer()
