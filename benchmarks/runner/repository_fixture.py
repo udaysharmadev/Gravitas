@@ -36,8 +36,8 @@ def metadata():
 
 
 def archive(repo, commit):
-    result = subprocess.run(["git", "archive", "--format=tar", commit], cwd=repo,
-                            capture_output=True, check=False)
+    result = subprocess.run(["git", "-c", "core.autocrlf=false", "archive", "--format=tar", commit],
+                            cwd=repo, capture_output=True, check=False)
     if result.returncode:
         raise ValueError("pinned commit is not available in the local Git repository")
     return result.stdout

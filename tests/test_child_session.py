@@ -4,6 +4,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
@@ -77,6 +78,22 @@ def isolate_anchors(test, root):
     )
     replacement.start()
     test.addCleanup(replacement.stop)
+
+
+class StateLockTests(unittest.TestCase):
+    def test_thread_lock_is_shared_for_resolved_session_path(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            session = Path(tmp) / "session"
+            session.mkdir()
+            barrier = threading.Barrier(8)
+
+            def get_lock(_):
+                barrier.wait(timeout=5)
+                return child_session._thread_lock_for(session / ".")
+
+            with ThreadPoolExecutor(max_workers=8) as pool:
+                locks = list(pool.map(get_lock, range(8)))
+            self.assertTrue(all(lock is locks[0] for lock in locks))
 
 
 class DeriveTests(unittest.TestCase):

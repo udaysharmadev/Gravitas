@@ -37,6 +37,11 @@ def make_repo():
     return temp, root
 
 
+def write_lf(path, text):
+    with path.open("w", encoding="utf-8", newline="\n") as stream:
+        stream.write(text)
+
+
 class RepoGraphTests(unittest.TestCase):
     def test_symbols_imports_and_edges(self):
         temp, root = make_repo()
@@ -50,6 +55,22 @@ class RepoGraphTests(unittest.TestCase):
         self.assertIn("test_module.py", module["tested_by"])
         self.assertNotIn("unrelated.py", module["callers"])
         self.assertEqual(module["configured_by"], ["pyproject.toml"])
+
+    def test_nested_index_paths_use_posix_separators(self):
+        temp, root = make_repo()
+        self.addCleanup(temp.cleanup)
+        nested = root / "src"
+        nested.mkdir()
+        write_lf(nested / "module.py", "def nested():\n    return 1\n")
+        write_lf(nested / "pyproject.toml", "[project]\nname = 'nested'\n")
+
+        index = get_index(root, refresh=False)
+        self.assertIn("src/module.py", index["files"])
+        self.assertIn("src/pyproject.toml", index["files"]["src/module.py"]["configured_by"])
+
+        write_lf(nested / "added.py", "def fresh():\n    return 2\n")
+        refreshed = get_index(root, refresh=True)
+        self.assertIn("src/added.py", refreshed["files"])
 
     def test_ranked_reasons(self):
         temp, root = make_repo()
@@ -388,7 +409,7 @@ class SummaryTests(unittest.TestCase):
             "mode": "implement", "objective": "do not drop this requirement",
             "acceptance_criteria": [{"id": "AC1", "statement": "keep this constraint"}],
         })
-        (root / "module.py").write_text(MODULE + "# changed\n")
+        write_lf(root / "module.py", MODULE + "# changed\n")
         (session / "failures.jsonl").write_text(json.dumps({"error": "important failure " * 100}) + "\n")
         full = compile_context(root, session, ["module.py", "module.py"], "dependency", 100000, 500)
         self.assertEqual(full["status"], "ok")
@@ -487,13 +508,13 @@ class SummaryTests(unittest.TestCase):
         temp, root = make_repo()
         self.addCleanup(temp.cleanup)
         (root / "src").mkdir()
-        (root / "src" / "module.py").write_text("value = 1\n")
-        (root / "AGENTS.md").write_text("root rule\n")
-        (root / "SECURITY.md").write_text("security rule\n")
-        (root / "src" / "AGENTS.md").write_text("local rule\n")
+        write_lf(root / "src" / "module.py", "value = 1\n")
+        write_lf(root / "AGENTS.md", "root rule\n")
+        write_lf(root / "SECURITY.md", "security rule\n")
+        write_lf(root / "src" / "AGENTS.md", "local rule\n")
         (root / "other").mkdir()
-        (root / "other" / "AGENTS.md").write_text("unrelated rule\n")
-        (root / "skill.md").write_text("task procedure\n")
+        write_lf(root / "other" / "AGENTS.md", "unrelated rule\n")
+        write_lf(root / "skill.md", "task procedure\n")
         subprocess.run(["git", "init", "-q"], cwd=root, check=True)
         subprocess.run(["git", "add", "."], cwd=root, check=True)
         subprocess.run(["git", "-c", "user.name=test", "-c", "user.email=test@example.invalid",

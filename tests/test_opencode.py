@@ -574,6 +574,8 @@ class ShimMappingTests(unittest.TestCase):
     def test_payload_matrix_accepts_both_args_locations_and_session_id_casings(self):
         if shutil.which("node") is None:
             self.skipTest("node not available")
+        if os.name == "nt":
+            self.skipTest("fake executable PATH fixture is Unix-specific")
         shim = ADAPTER / "plugin" / "gravitas.js"
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

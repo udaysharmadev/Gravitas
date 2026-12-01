@@ -107,3 +107,39 @@ jobs:
 
       - name: Success
         run: 'echo "VERDICT: PASS — all checks clean"'
+
+  windows-portability:
+    name: GRAVITAS Windows Portability
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Setup Node for adapter tests
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Install package and benchmark validator dependencies
+        run: python -m pip install . -r benchmarks/runner/requirements.txt
+
+      - name: Run unit and runtime tests
+        run: python -m unittest discover -s tests -v
+
+      - name: Compile native hook scripts
+        shell: bash
+        run: python -m py_compile gravitas_cli.py gravitas_init.py scripts/bundle_manifest.py plugins/gravitas-antigravity/scripts/*.py skills/gravitas/scripts/*.py benchmarks/runner/*.py
+
+      - name: Build and validate Native bundle
+        shell: bash
+        run: |
+          bash scripts/build-native-bundle.sh
+          git diff --exit-code -- dist/gravitas-antigravity

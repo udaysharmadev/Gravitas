@@ -161,7 +161,7 @@ def build_index(root: Path) -> dict:
     status: dict = {}
     issues: list[dict] = []
     for path in iter_source_files(root, status=status):
-        relative = str(path.relative_to(root))
+        relative = path.relative_to(root).as_posix()
         text = read_text(path, issues=issues, relative=relative)
         try:
             stat = path.stat()
@@ -229,7 +229,7 @@ def configured_by(root: Path, relative: str) -> list[str]:
         try:
             for child in directory.iterdir():
                 if child.name in CONFIG_NAMES:
-                    found.append(str(child.relative_to(root)))
+                    found.append(child.relative_to(root).as_posix())
         except OSError:
             pass
         if directory == root or root not in directory.parents:
@@ -288,7 +288,7 @@ def refresh_index(root: Path, index: dict) -> dict:
     status: dict = {}
     issues: list[dict] = []
     previous_issues = {issue.get("path") for issue in index.get("limitations", [])}
-    current = {str(p.relative_to(root)) for p in iter_source_files(root, status=status)}
+    current = {p.relative_to(root).as_posix() for p in iter_source_files(root, status=status)}
     if status.get("truncated"):
         issues.append({"reason": "source-file-limit"})
     for relative in list(files):
