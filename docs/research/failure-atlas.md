@@ -1,11 +1,12 @@
 # Gravitas Failure Atlas
 
-Companion to `docs/research/gravitas-next-generation.md`. Every entry is sourced
-from code and tests observed in this checkout (HEAD `9fe0839`). Status labels:
-**protected** (covered by code + regression test), **partial** (covered on one
-host or bypassable), **open** (no mitigation).
+Companion to `docs/research/gravitas-next-generation.md`. These findings were
+checked against `main` at `23a8b5a` on 2026-12-01. Status labels: **protected**
+(current code and regression evidence prevent the reported failure within the
+stated host and filesystem limits), **partial** (coverage is host-specific or
+leaves a bypass), **open** (no mitigation).
 
-## F1 — Read-before-write bypass on OpenCode — PARTIAL (this session: shim records reads, guard enforces)
+## F1 — Read-before-write bypass on OpenCode — PARTIAL
 - Trigger: edit an existing file on OpenCode without a prior read.
 - Before: `gravitas_cli.py cmd_guard` passed `reads=set()` always, so every
   existing-file edit denied (fail-closed but unusable) — or operators disabled
@@ -21,7 +22,7 @@ host or bypassable), **open** (no mitigation).
   empty-session deny, same-session allow, after-hook success-only recording.
 - Residual: shell-redirect reads still invisible; see F5.
 
-## F2 — Contradictory episodes entered reports — PROTECTED (this session)
+## F2 — Contradictory episodes entered reports — PROTECTED
 - Trigger: `functional_solve:true` + validator `FAIL` in an episode JSON.
 - Before: `benchmarks/cli.py cmd_report` called `validate_episodes(dir)` with no
   schema (`validate.py:38` → `[]`), so contradictions aggregated as FSR 1.0.
@@ -32,7 +33,7 @@ host or bypassable), **open** (no mitigation).
 - Tests: `test_report_rejects_contradictory_episode`,
   `test_report_rejects_empty_episodes`, `test_validate_episodes_requires_schema`.
 
-## F3 — Aggregate artifacts poison compare/metrics — PROTECTED (this session)
+## F3 — Aggregate artifacts poison compare/metrics — PROTECTED
 - Trigger: stored aggregate array (`[...].json`) inside episodes dir.
 - Before: `compare.py main` globbed raw JSON and crashed/mis-paired on lists;
   `metrics.aggregate` raised `KeyError` on missing `configuration`.
@@ -40,44 +41,50 @@ host or bypassable), **open** (no mitigation).
   rows without `configuration`.
 - Test: `test_compare_skips_aggregate_artifacts`.
 
-## F4 — Empty report renders success — PROTECTED (this session)
+## F4 — Empty report renders success — PROTECTED
 - Trigger: `report --episodes <empty dir>` exited 0 with an empty table.
 - Fix: `cmd_report` returns 1 with `Episode validation failed: no valid episodes`.
 - Test: `test_report_rejects_empty_episodes`.
 
-## F5 — Shell side effects escape scope/read tracking — OPEN
-- Evidence: `gravitas_policy.py:102-112` only checks enumerable redirect paths;
-  TOCTOU explicitly out of scope; `post_tool.py:157-168` records only classified
-  shell writes. Shell-redirect writes do not invalidate validator freshness
-  unless classified.
-- Oracle: fixture that writes via `python -c "open(...).write(...)"` then claims
-  fresh PASS should be caught or documented as OS-sandbox territory.
+## F5 — Shell side effects escape scope/read tracking — PARTIAL
+- Freshness protection: classified shell mutations with no enumerable target
+  now append an unknown-path write event. `test_unknown_shell_write_invalidates_prior_validator_pass`
+  exercises `python -c` file writes; `test_read_only_shell_command_preserves_validator_freshness`
+  and `test_shell_write_invalidates_prior_validator_pass_end_to_end` cover the
+  read-only and enumerable-redirect boundaries.
+- Residual: Gravitas cannot contain arbitrary process side effects or apply
+  path-level scope checks to targets it cannot enumerate. Hooks are not an OS
+  sandbox, and TOCTOU races remain outside the threat model.
 
-## F6 — Reproducer identity weaker than validator — OPEN
-- Evidence: `validator_runner.py:66-95` binds argv to contract criteria;
-  `repro_runner.py:84-85` binds criterion IDs only. Swapped reproducer commands
-  are not detected at the gate.
-- Oracle: run two reproducers with swapped commands; gate must reject.
+## F6 — Reproducer identity weaker than validator — PROTECTED
+- Declared reproducers bind an ID to exact argv and criterion IDs.
+  After-runs require a hash-linked failing before-run with the same argv and
+  working directory. `test_after_reproducer_rejects_changed_command`,
+  `test_after_reproducer_rejects_changed_working_directory`, and
+  `test_declared_reproducer_rejects_unregistered_command` cover the boundary.
 
-## F7 — Full-ledger rewrite undetected — OPEN
-- Evidence: `evidence_chain.verify_chain` detects tampering within a chain
-  (`test_v5_hardening.py:195-210`); full rewrite with fresh hashes is not
-  anchored anywhere (`docs/audits/v5-audit.md:86`).
-- Direction: external anchor (signed checkpoint) — research-only, do not
-  over-claim containment.
+## F7 — Full-ledger rewrite undetected — PROTECTED (external anchor with limits)
+- The latest ledger head is checked against a separate user-local anchor.
+  `test_user_anchor_detects_rewritten_chain_and_truncation` and
+  `test_stop_gate_rejects_self_consistent_unanchored_rewrite` verify that a
+  project-level rewrite or truncation cannot pass the completion gate.
+- Residual: an attacker who can rewrite both the project ledger and the
+  user's anchor store can replace both. The hash chain is tamper-evident, not
+  protection against control of the whole execution environment.
 
-## F8 — Stale-context resume without mandatory re-verify — OPEN
-- Evidence: `resolve-failure` clears fingerprint bans (`pre_tool.py:121-124`);
-  nothing forces target re-read or fresh validator run after arm.
-- Direction: require re-read + fresh owned-validator PASS for the touched
-  criteria before the same fingerprint can gate completion.
+## F8 — Stale-context resume without mandatory re-verify — PROTECTED
+- `resolve-failure` records the affected paths and criteria in anchored
+  evidence. The stop gate blocks until the target is re-read and a linked
+  criterion has a fresh owned-validator PASS. The regression
+  `test_resolved_failure_blocks_completion_until_reread_and_fresh_pass`
+  covers tampered resolution metadata, missing re-read, and missing fresh PASS.
 
-## F9 — Recovery doc contradicts enforcement — OPEN (doc fix pending)
-- Evidence: `skills/gravitas/references/recovery.md:40,50-51` ("do NOT re-read")
-  vs `pre_tool` + `evaluate_action:119-125` read-before-write deny and
-  `docs/edge-cases.md:16` (re-read before every mutation).
-- Direction: scope the no-re-read rule to unchanged files; mandate hash-checked
-  re-read after interruption, model change, or external modification.
+## F9 — Recovery doc contradicts enforcement — PROTECTED
+- `skills/gravitas/references/recovery.md` now requires hash-checked re-reads
+  after interruption, model change, failure resolution, or detected content
+  change. It also says `resolve-failure` only re-arms the retry and does not
+  clear the completion gate. The relevant enforcement path is covered by
+  `test_resolved_failure_blocks_completion_until_reread_and_fresh_pass`.
 
 ## F10 — Cumulative-effect / context-loss patterns unmitigated — OPEN
 - Evidence: `docs/failure-modes.md:178-230` (FM-11 escalation chains,

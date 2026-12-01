@@ -1,12 +1,14 @@
 # GRAVITAS production-readiness gates
 
 Last reviewed: **2026-12-01**. This board distinguishes locally verified
-properties from release readiness. It reflects `main` through `687b67e`,
+properties from release readiness. It reflects `main` through `23a8b5a`,
 including PRs [#122](https://github.com/udaysharmadev/Gravitas/pull/122),
 [#126](https://github.com/udaysharmadev/Gravitas/pull/126),
-[#128](https://github.com/udaysharmadev/Gravitas/pull/128), and
-[#129](https://github.com/udaysharmadev/Gravitas/pull/129), and
-[#130](https://github.com/udaysharmadev/Gravitas/pull/130). The source-linked
+[#128](https://github.com/udaysharmadev/Gravitas/pull/128),
+[#129](https://github.com/udaysharmadev/Gravitas/pull/129),
+[#130](https://github.com/udaysharmadev/Gravitas/pull/130),
+[#131](https://github.com/udaysharmadev/Gravitas/pull/131), and
+[#132](https://github.com/udaysharmadev/Gravitas/pull/132). The source-linked
 research includes [the project review](project-review-2026-11-03.md), the
 [5.0 system audit](research/gravitas-next-generation.md), and the
 [pre-push validation](prepush-validation-2026-11-03.md).
@@ -30,17 +32,19 @@ research includes [the project review](project-review-2026-11-03.md), the
 | Measured performance claims | BLOCKED | No model gains, cost reduction, or competitor superiority were measured by this upgrade. |
 | Runtime overhead measurements | BLOCKED | No p50/p95 baseline for hook latency, CLI startup, guard calls, context compilation, ledger processing, or large repositories has been collected. |
 | Community link registry | TESTED / PARTIAL | All 19 original Instagram reel URLs are preserved and checked against the canonical set. The registry identifies them as original posts; creator and content metadata remain pending where not publicly verified. |
-| Public README claims | TESTED | PR #129 restores the project explanation, setup paths, policy/evidence details, research and benchmark findings, community links, contributor wall, and Star History. The public-claims check and link check pass. |
-| Research coverage | PARTIAL | The dated system audit pins and reviews selected source surfaces for all 11 requested targets. Its scope is not a full teardown; no products were executed, the 30-report developer corpus is uncollected, and paper reviews remain abstract-level. |
+| Public README claims | TESTED | PR #132 restores the project explanation, setup paths, policy/evidence details, research and benchmark findings, original community post links, contributor wall, and Star History. The public-claims check and link check pass. |
+| Research coverage | PARTIAL | PR #131 adds a dated system audit that pins and reviews selected source surfaces for all 11 requested targets. Its scope is not a full teardown; no products were executed, the 30-report developer corpus is uncollected, and paper reviews remain abstract-level. |
 
 ## Verification boundaries
 
-The pre-upgrade local suite reported `Ran 391 tests in 19.666s` and `OK`.
-On 2026-12-01, the full suite passed on merged `main` after PR #129. GitHub
-checks also passed for PR #122 and PR #129 on Python 3.9, 3.12, and 3.14,
-Windows portability, and Verify Skill. The integrity regressions add actual
-local subprocess lifecycles and provider-mocked benchmark cases. Run the full
-current suite and static gates with:
+On 2026-12-01, a fresh full-suite run against `main` at `23a8b5a` plus this
+documentation diff reported `Ran 629 tests in 66.032s` and `OK`. GitHub checks
+passed for PRs #122, #129, #131, and #132; the documented Python matrix,
+Windows portability, and Verify Skill checks are per-PR evidence, not a claim
+that every supported host/OS combination was exercised. The integrity
+regressions include local subprocess lifecycles and provider-mocked benchmark
+cases. Run the full current suite and
+static gates with:
 
 ```bash
 PYTHONDONTWRITEBYTECODE=1 .venv/bin/python -B -m unittest discover -s tests
