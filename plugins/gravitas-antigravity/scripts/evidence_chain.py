@@ -11,6 +11,7 @@ import json
 import os
 import stat
 from datetime import datetime, timezone
+from functools import lru_cache
 from pathlib import Path
 
 
@@ -310,6 +311,43 @@ def last_event_hash(path: Path) -> str | None:
     return last
 
 
+@lru_cache(maxsize=1)
+def _evidence_validator():
+    """Load the canonical evidence schema from a checkout, install, or bundle."""
+    try:
+        import jsonschema
+    except ImportError as error:
+        raise ValueError("evidence schema validation requires the jsonschema package") from error
+
+    module_path = Path(__file__).resolve()
+    candidates = [
+        module_path.with_name("evidence.schema.json"),
+        module_path.parents[3] / "schemas" / "evidence.schema.json",
+    ]
+    schema_path = next((path for path in candidates if path.is_file()), None)
+    if schema_path is None:
+        raise ValueError("evidence schema is unavailable beside the runtime or in its installation")
+    try:
+        schema = json.loads(schema_path.read_text(encoding="utf-8"))
+        jsonschema.Draft7Validator.check_schema(schema)
+    except (OSError, json.JSONDecodeError, jsonschema.SchemaError) as error:
+        raise ValueError(f"evidence schema could not be loaded: {error}") from error
+    return jsonschema.Draft7Validator(
+        schema, format_checker=jsonschema.FormatChecker()
+    )
+
+
+def _validate_evidence_record(record: dict) -> None:
+    errors = sorted(
+        _evidence_validator().iter_errors(record),
+        key=lambda error: tuple(str(part) for part in error.absolute_path),
+    )
+    if errors:
+        error = errors[0]
+        location = "/" + "/".join(str(part) for part in error.absolute_path)
+        raise ValueError(f"evidence record schema violation at {location}: {error.message}")
+
+
 def append_evidence(session_dir: Path, entry: dict) -> dict:
     """Atomically append a timestamped, hash-linked record on POSIX hosts.
 
@@ -335,6 +373,7 @@ def append_evidence(session_dir: Path, entry: dict) -> dict:
         record["previous_event_hash"] = previous
         hashed = dict(record)
         record["event_hash"] = sha256(hashed)
+        _validate_evidence_record(record)
         handle.write(canonical_json(record) + "\n")
         handle.flush()
         os.fsync(handle.fileno())

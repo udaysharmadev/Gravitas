@@ -42,6 +42,7 @@ cp -R "$repo_root/skills/gravitas" "$bundle/skills/gravitas"
 cp -R "$repo_root/skills/gravitas-highstakes" "$bundle/skills/gravitas-highstakes"
 cp -R "$repo_root/plugins/gravitas-antigravity/agents/." "$bundle/agents/"
 cp -R "$repo_root/plugins/gravitas-antigravity/rules/." "$bundle/rules/"
+cp "$repo_root/schemas/evidence.schema.json" "$bundle/scripts/evidence.schema.json"
 
 find "$bundle" -type d -name '__pycache__' -prune -exec rm -rf {} +
 

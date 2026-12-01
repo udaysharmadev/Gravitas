@@ -447,10 +447,14 @@ class HandoffTests(unittest.TestCase):
             evidence_chain.append_evidence(self.child, {
                 "source": "validator", "validator_id": "unit",
                 "criterion_ids": ["AC1", "AC2"], "command": command,
-                "verdict": "PASS", "exit_code": 0,
+                "command_sha256": evidence_chain.sha256(command),
+                "verdict": "PASS", "evidence": "validator unit exited 0", "exit_code": 0,
                 "contract_sha256": evidence_chain.sha256(contract), "contract_changed": False,
                 "timed_out": False, "leftover_processes": False,
                 "validation_start_head": None,
+                "working_directory": str(self.root),
+                "stdout_sha256": "0" * 64, "stderr_sha256": "0" * 64,
+                "duration_ms": 0,
                 "git_snapshot_status": "not_git", "working_tree_sha256": None,
                 "source_snapshot_changed": None, "source_snapshot_incomplete": False,
             })
