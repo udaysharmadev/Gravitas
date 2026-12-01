@@ -2,6 +2,7 @@
 import json
 import os
 import random
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -253,6 +254,57 @@ class ShellScopeTests(unittest.TestCase):
             "pre_tool.py",
             {"tool_name": "run_command", "tool_input": {"CommandLine": "cat a | tee /tmp/stray"}},
             cwd=cwd)
+        self.assertEqual(json.loads(result.stdout)["decision"], "deny")
+
+    def test_forbidden_scope_denied_end_to_end(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        cwd = Path(temp.name)
+        init = test_runtime.run_script(
+            "init_session.py", None, "--conversation-id", "c1",
+            "--contract-json", json.dumps({
+                "mode": "implement", "objective": "x",
+                "allowed_write_scope": ["."], "forbidden_scope": ["secrets"],
+            }), cwd=cwd)
+        self.assertEqual(init.returncode, 0, init.stderr)
+        blocked = test_runtime.run_script(
+            "pre_tool.py",
+            {"conversationId": "c1", "stepIdx": 1,
+             "toolCall": {"name": "write_to_file", "args": {"TargetFile": "secrets/key.py"}}},
+            cwd=cwd)
+        self.assertEqual(json.loads(blocked.stdout)["decision"], "deny")
+        self.assertIn("Forbidden scope", json.loads(blocked.stdout)["reason"])
+        allowed = test_runtime.run_script(
+            "pre_tool.py",
+            {"conversationId": "c1", "stepIdx": 2,
+             "toolCall": {"name": "write_to_file", "args": {"TargetFile": "src/ok.py"}}},
+            cwd=cwd)
+        self.assertEqual(json.loads(allowed.stdout)["decision"], "allow")
+        shell = test_runtime.run_script(
+            "pre_tool.py",
+            {"conversationId": "c1", "stepIdx": 3,
+             "toolCall": {"name": "run_command",
+                          "args": {"CommandLine": "echo x > secrets/key.py"}}},
+            cwd=cwd)
+        self.assertEqual(json.loads(shell.stdout)["decision"], "deny")
+
+    def test_guard_enforces_forbidden_scope(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        cwd = Path(temp.name)
+        (cwd / ".gravitas").mkdir()
+        (cwd / ".gravitas" / "opencode-contract.json").write_text(json.dumps({
+            "mode": "implement", "allowed_write_scope": ["."],
+            "forbidden_scope": ["secrets"],
+        }))
+        envelope = {"tool": "write", "args": {"filePath": "secrets/key.py"},
+                    "conversation_id": "s1", "host": "opencode",
+                    "workspace_roots": [str(cwd)]}
+        result = subprocess.run(
+            [sys.executable, str(ROOT / "gravitas_cli.py"), "guard",
+             "--envelope", json.dumps(envelope)],
+            cwd=cwd, text=True, capture_output=True, check=False)
+        self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(json.loads(result.stdout)["decision"], "deny")
 
 

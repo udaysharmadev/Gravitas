@@ -237,6 +237,7 @@ def main():
         action,
         mode=mode,
         allowed_scope=contract.get("allowed_write_scope", []),
+        forbidden_scope=contract.get("forbidden_scope", []),
         reads=reads,
         failed_fingerprints=failed,
         roots=workspace_roots(envelope),
@@ -263,6 +264,7 @@ def main():
                 inner = normalize("run_command", inner_args)
                 inner_decision, inner_reason = evaluate_action(
                     inner, mode=mode, allowed_scope=contract.get("allowed_write_scope", []),
+                    forbidden_scope=contract.get("forbidden_scope", []),
                     reads=reads, failed_fingerprints=failed, roots=workspace_roots(envelope),
                     fingerprint=action_fingerprint("run_command", inner_args),
                 )

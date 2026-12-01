@@ -148,12 +148,18 @@ def derive_child_contract(
     parent_scope = parent_contract.get("allowed_write_scope", [])
     if not isinstance(parent_scope, list):
         raise ValueError("parent allowed_write_scope must be a list")
+    parent_forbidden = parent_contract.get("forbidden_scope", [])
+    if not isinstance(parent_forbidden, list) or any(
+            not isinstance(entry, str) or not entry for entry in parent_forbidden):
+        raise ValueError("parent forbidden_scope must be a list of non-empty strings")
     roots = [Path.cwd().resolve()]
     for entry in scope:
         if not isinstance(entry, str) or not entry:
             raise ValueError("child scope entries must be non-empty strings")
         if entry not in parent_scope and not _scope_contains(parent_scope, entry, roots):
             raise ValueError(f"child scope escapes parent scope: {entry!r}")
+        if parent_forbidden and target_in_scope(entry, parent_forbidden, roots):
+            raise ValueError(f"child scope is inside the parent forbidden scope: {entry!r}")
     available = parent_criterion_ids(parent_contract)
     for identifier in criteria:
         if identifier not in available:
@@ -168,6 +174,8 @@ def derive_child_contract(
         "budget": parent_contract.get("budget", "balanced"),
         "parent_session": parent_session,
     }
+    if parent_forbidden:
+        child["forbidden_scope"] = list(parent_forbidden)
     if advisory:
         child["advisory"] = True
     return child
@@ -176,7 +184,8 @@ def derive_child_contract(
 def authority_digest(contract: dict) -> str:
     """Bind delegation authority without freezing validator or descriptive fields."""
     return sha256({key: contract.get(key) for key in
-                   ("mode", "allowed_write_scope", "acceptance_criteria", "advisory")})
+                   ("mode", "allowed_write_scope", "acceptance_criteria", "advisory",
+                    "forbidden_scope")})
 
 
 def _session_path(key: object) -> Path:
