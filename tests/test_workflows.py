@@ -13,6 +13,26 @@ ROOT = Path(__file__).resolve().parents[1]
 WORKFLOWS = ROOT / ".github" / "workflows"
 
 
+def _bash_executable():
+    """Return a POSIX-compatible bash binary, avoiding the WSL WindowsApps stub on Windows."""
+    if os.name == "nt":
+        git_cmd = shutil.which("git")
+        if git_cmd:
+            git_bash = Path(git_cmd).resolve().parents[1] / "bin" / "bash.exe"
+            if git_bash.is_file():
+                return str(git_bash)
+        for candidate in (
+            Path(r"C:\Program Files\Git\bin\bash.exe"),
+            Path(r"C:\Program Files (x86)\Git\bin\bash.exe"),
+        ):
+            if candidate.is_file():
+                return str(candidate)
+    bash = shutil.which("bash")
+    if bash and os.name == "nt" and "WindowsApps" in bash:
+        return None
+    return bash
+
+
 def workflow(name):
     return yaml.safe_load((WORKFLOWS / name).read_text(encoding="utf-8"))
 
@@ -57,22 +77,23 @@ class VerificationWorkflowTests(unittest.TestCase):
         self.assertEqual(events(workflow("sync-contributors.yml"))["push"]["branches"], ["main", "master"])
 
     def test_inline_scripts_are_syntactically_valid_and_do_not_interpolate_expressions(self):
-        bash = shutil.which("bash")
+        bash = _bash_executable()
         if bash is None:
             self.skipTest("bash is required for workflow syntax checks")
         for path in WORKFLOWS.glob("*.yml"):
-            document = yaml.safe_load(path.read_text())
+            document = yaml.safe_load(path.read_text(encoding="utf-8"))
             for job in document["jobs"].values():
                 for step in job.get("steps", []):
                     if "run" not in step:
                         continue
                     with self.subTest(workflow=path.name, step=step.get("name")):
                         self.assertNotIn("${{", step["run"])
-                        result = subprocess.run([bash, "-n"], input=step["run"], text=True, capture_output=True)
-                        self.assertEqual(result.returncode, 0, result.stderr)
+                        script_bytes = step["run"].replace("\r\n", "\n").encode("utf-8")
+                        result = subprocess.run([bash, "-n"], input=script_bytes, capture_output=True)
+                        self.assertEqual(result.returncode, 0, result.stderr.decode("utf-8", errors="replace"))
 
 
-@unittest.skipUnless(shutil.which("bash"), "bash is required for workflow execution")
+@unittest.skipUnless(_bash_executable(), "bash is required for workflow execution")
 class ContributorWorkflowTests(unittest.TestCase):
     def run_sync_step(self, check_rc=0, sync_rc=0, diff_rc=0):
         steps = workflow("sync-contributors.yml")["jobs"]["sync"]["steps"]
@@ -98,7 +119,7 @@ git() {
                    "GH_TOKEN": "unused-offline-test", "GITHUB_REPOSITORY_OWNER": "owner",
                    "GITHUB_REPOSITORY": "owner/repository"}
             env.pop("IN_SYNC", None)
-            result = subprocess.run([shutil.which("bash"), "--noprofile", "--norc", "-eo", "pipefail", "-c", stubs + script],
+            result = subprocess.run([_bash_executable(), "--noprofile", "--norc", "-eo", "pipefail", "-c", (stubs + script).replace("\r\n", "\n")],
                                     env=env, cwd=root, text=True, capture_output=True)
             return result, env_file.read_text() if env_file.exists() else "", calls.read_text() if calls.exists() else ""
 
@@ -129,7 +150,7 @@ git() {
         self.assertNotIn("|| exit 0", script)
 
 
-@unittest.skipUnless(shutil.which("bash"), "bash is required for workflow execution")
+@unittest.skipUnless(_bash_executable(), "bash is required for workflow execution")
 class ContributorCapabilityTests(unittest.TestCase):
     def capability_step(self, create_allowed="false", auto_merge="false", api_status=0):
         steps = workflow("sync-contributors.yml")["jobs"]["sync"]["steps"]
@@ -151,7 +172,7 @@ gh() {
             env = {**os.environ, "GITHUB_OUTPUT": str(output), "GITHUB_STEP_SUMMARY": str(summary),
                    "CREATE_ALLOWED": create_allowed, "AUTO_MERGE": auto_merge,
                    "API_STATUS": str(api_status), "GITHUB_REPOSITORY": "owner/repo"}
-            result = subprocess.run([shutil.which("bash"), "--noprofile", "--norc", "-eo", "pipefail", "-c", stubs + step["run"]],
+            result = subprocess.run([_bash_executable(), "--noprofile", "--norc", "-eo", "pipefail", "-c", (stubs + step["run"]).replace("\r\n", "\n")],
                                     cwd=root, env=env, text=True, capture_output=True)
             return result, output.read_text() if output.exists() else "", summary.read_text() if summary.exists() else ""
 

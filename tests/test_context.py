@@ -388,7 +388,7 @@ class SummaryTests(unittest.TestCase):
             "mode": "implement", "objective": "do not drop this requirement",
             "acceptance_criteria": [{"id": "AC1", "statement": "keep this constraint"}],
         })
-        (root / "module.py").write_text(MODULE + "# changed\n")
+        (root / "module.py").write_text(MODULE + "# changed\n", encoding="utf-8", newline="\n")
         (session / "failures.jsonl").write_text(json.dumps({"error": "important failure " * 100}) + "\n")
         full = compile_context(root, session, ["module.py", "module.py"], "dependency", 100000, 500)
         self.assertEqual(full["status"], "ok")
@@ -487,13 +487,13 @@ class SummaryTests(unittest.TestCase):
         temp, root = make_repo()
         self.addCleanup(temp.cleanup)
         (root / "src").mkdir()
-        (root / "src" / "module.py").write_text("value = 1\n")
-        (root / "AGENTS.md").write_text("root rule\n")
-        (root / "SECURITY.md").write_text("security rule\n")
-        (root / "src" / "AGENTS.md").write_text("local rule\n")
+        (root / "src" / "module.py").write_text("value = 1\n", encoding="utf-8", newline="\n")
+        (root / "AGENTS.md").write_text("root rule\n", encoding="utf-8", newline="\n")
+        (root / "SECURITY.md").write_text("security rule\n", encoding="utf-8", newline="\n")
+        (root / "src" / "AGENTS.md").write_text("local rule\n", encoding="utf-8", newline="\n")
         (root / "other").mkdir()
-        (root / "other" / "AGENTS.md").write_text("unrelated rule\n")
-        (root / "skill.md").write_text("task procedure\n")
+        (root / "other" / "AGENTS.md").write_text("unrelated rule\n", encoding="utf-8", newline="\n")
+        (root / "skill.md").write_text("task procedure\n", encoding="utf-8", newline="\n")
         subprocess.run(["git", "init", "-q"], cwd=root, check=True)
         subprocess.run(["git", "add", "."], cwd=root, check=True)
         subprocess.run(["git", "-c", "user.name=test", "-c", "user.email=test@example.invalid",

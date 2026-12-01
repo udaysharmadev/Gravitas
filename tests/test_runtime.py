@@ -751,7 +751,10 @@ class RuntimeTests(unittest.TestCase):
         self.assertFalse(rewritten["RunPersistent"])
 
         env = os.environ.copy()
-        env["HOME"] = str(self.cwd / ".test-user-home")
+        isolated_home = str(self.cwd / ".test-user-home")
+        env["HOME"] = isolated_home
+        if os.name == "nt":
+            env["USERPROFILE"] = isolated_home
         actual = subprocess.run(shlex.split(rewritten["CommandLine"]), cwd=self.cwd,
                                 env=env, text=True, capture_output=True, check=False)
         self.assertEqual(actual.returncode, 0, actual.stderr + actual.stdout)
@@ -806,7 +809,10 @@ class RuntimeTests(unittest.TestCase):
         }
         run_script("post_tool.py", post_payload, cwd=self.cwd)
         env = os.environ.copy()
-        env["HOME"] = str(self.cwd / ".test-user-home")
+        isolated_home = str(self.cwd / ".test-user-home")
+        env["HOME"] = isolated_home
+        if os.name == "nt":
+            env["USERPROFILE"] = isolated_home
         actual = subprocess.run(shlex.split(pre["overwrite"]["CommandLine"]), cwd=self.cwd,
                                 env=env, text=True, capture_output=True, check=False)
         self.assertNotEqual(actual.returncode, 0)
@@ -834,7 +840,10 @@ class RuntimeTests(unittest.TestCase):
         (self.cwd / ".gitignore").write_text(".test-user-home/\n")
         subprocess.run(["git", "init", "-q"], cwd=self.cwd, check=True)
         env = os.environ.copy()
-        env["HOME"] = str(self.cwd / ".test-user-home")
+        isolated_home = str(self.cwd / ".test-user-home")
+        env["HOME"] = isolated_home
+        if os.name == "nt":
+            env["USERPROFILE"] = isolated_home
         for step, name in enumerate(("one", "two")):
             user_command = shlex.join(["gravitas", "validator", "--native", "--session-dir", str(session),
                                        "--validator-id", name, "--criterion-id", "AC1", "--", *command])

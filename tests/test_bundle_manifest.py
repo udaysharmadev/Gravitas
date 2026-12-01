@@ -55,15 +55,21 @@ bundle_manifest = load_manifest_module()
 
 def find_bash():
     """Locate a bash able to run the bundle build script, if one exists."""
+    if os.name == "nt":
+        git_cmd = shutil.which("git")
+        if git_cmd:
+            git_bash = Path(git_cmd).resolve().parents[1] / "bin" / "bash.exe"
+            if git_bash.is_file():
+                return str(git_bash)
+        for candidate in (
+            r"C:\Program Files\Git\bin\bash.exe",
+            r"C:\Program Files (x86)\Git\bin\bash.exe",
+        ):
+            if os.path.exists(candidate):
+                return candidate
     found = shutil.which("bash")
-    if found:
+    if found and not (os.name == "nt" and "WindowsApps" in found):
         return found
-    for candidate in (
-        r"C:\Program Files\Git\bin\bash.exe",
-        r"C:\Program Files (x86)\Git\bin\bash.exe",
-    ):
-        if os.path.exists(candidate):
-            return candidate
     return None
 
 
