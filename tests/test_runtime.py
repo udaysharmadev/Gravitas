@@ -1104,6 +1104,31 @@ class RuntimeTests(unittest.TestCase):
         self.assertTrue(decisions[3].get("unverified"))
         self.assertIn("UNVERIFIED", decisions[3].get("reason", ""))
 
+    def test_prior_completed_attempts_do_not_exhaust_circuit_breaker(self):
+        self.init({"mode": "implement", "objective": "x", "acceptance_criteria": ["AC1"]})
+        log = self.cwd / ".gravitas" / "sessions" / "test-task" / "stop_gate.log"
+        log.write_text("".join(
+            json.dumps({"decision": "allow", "reason": "all criteria covered"}) + "\n"
+            for _ in range(3)
+        ), encoding="utf-8")
+        decision = json.loads(run_script("stop_gate.py", {}, cwd=self.cwd).stdout)
+        self.assertEqual(decision["decision"], "continue")
+        self.assertNotIn("circuit breaker", decision.get("reason", ""))
+
+    def test_continue_streak_still_trips_breaker_after_prior_allow(self):
+        self.init({"mode": "implement", "objective": "x", "acceptance_criteria": ["AC1"]})
+        log = self.cwd / ".gravitas" / "sessions" / "test-task" / "stop_gate.log"
+        log.write_text(
+            json.dumps({"decision": "allow", "reason": "previous attempt complete"}) + "\n"
+            + "".join(json.dumps({"decision": "continue", "reason": "missing evidence"}) + "\n"
+                      for _ in range(3)),
+            encoding="utf-8",
+        )
+        decision = json.loads(run_script("stop_gate.py", {}, cwd=self.cwd).stdout)
+        self.assertEqual(decision["decision"], "allow")
+        self.assertTrue(decision.get("unverified"))
+        self.assertIn("circuit breaker", decision.get("reason", ""))
+
 
 if __name__ == "__main__":
     unittest.main()
