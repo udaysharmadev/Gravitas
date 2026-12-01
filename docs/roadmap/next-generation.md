@@ -3,7 +3,7 @@
 Parent epic: this file. Child issues are created on GitHub (links below) and
 deduplicated against issue #27. Priority: P0 correctness/security/bench
 blockers, P1 high-impact, P2 experimental, plus research/host/integration.
-Checkboxes track implementation evidence on `main` at `23a8b5a`; they do not
+Checkboxes track implementation evidence from the `8b3d54a` baseline onward; they do not
 claim that every linked issue has been closed or that host/release validation
 is complete.
 
@@ -44,7 +44,10 @@ is complete.
   experiments → minimal fix).
 - [ ] #62 Adversarial verifier (boundary/property/differential checks in sandbox).
 - [ ] #67 Bounded patch tournament for hard bugs (2–3 candidates, isolated worktrees).
-- [ ] #63 Trace linter (repeat-action, thrash, stale-evidence detectors).
+- [ ] #63 Trace linter — partial `gravitas trace-lint` support covers repeated
+  unresolved failures, unchanged repeated reads, and writes after validator
+  PASSes. Keep open for patterns that current ledgers cannot observe, including
+  full tool-call volume, plan churn, and completion/output contradictions.
 - [ ] #69 Offline harness optimizer (falsifiable contracts + human gate) — do not
   start before #63 lands.
 - [ ] #71 Canonicalize paths at record time (`good first issue`).

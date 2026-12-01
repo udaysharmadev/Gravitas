@@ -1,7 +1,8 @@
 # Gravitas Failure Atlas
 
-Companion to `docs/research/gravitas-next-generation.md`. These findings were
-checked against `main` at `23a8b5a` on 2026-12-01. Status labels: **protected**
+Companion to `docs/research/gravitas-next-generation.md`. These findings use
+`main` at `8b3d54a` plus the bounded trace-linter implementation described in
+F10, reviewed on 2026-12-01. Status labels: **protected**
 (current code and regression evidence prevent the reported failure within the
 stated host and filesystem limits), **partial** (coverage is host-specific or
 leaves a bypass), **open** (no mitigation).
@@ -86,9 +87,22 @@ leaves a bypass), **open** (no mitigation).
   clear the completion gate. The relevant enforcement path is covered by
   `test_resolved_failure_blocks_completion_until_reread_and_fresh_pass`.
 
-## F10 — Cumulative-effect / context-loss patterns unmitigated — OPEN
-- Evidence: `docs/failure-modes.md:178-230` (FM-11 escalation chains,
-  FM-12 self-conditioning, FM-14 context loss) have no detector; trace analyzer
-  (System 9) not yet built.
-- Direction: bounded deterministic trace linter over `evidence.jsonl` +
-  `failures.jsonl` (repeat-action, thrash, stale-evidence patterns).
+## F10 — Cumulative-effect / context-loss patterns unmitigated — PARTIAL
+- `gravitas trace-lint --session-dir <dir>` reads bounded prefixes of the
+  existing `evidence.jsonl` and `failures.jsonl` ledgers. It reports three
+  deterministic patterns with fixed remediation: an identical unresolved
+  failure fingerprint on its third attempt; at least four successful reads
+  where half or more repeat the same content without an intervening write;
+  and a criterion's latest validator PASS followed by a recorded write.
+- Output contains pattern counts, confidence, and remediation only. It does
+  not print commands, file paths, or failure text, and it never changes
+  criterion state or gates completion. Tests cover redaction, anchored
+  resolutions, input limits, malformed rows, and the remediation text.
+- Residual: `failures.jsonl` is mutable and is labeled diagnostic-only.
+  The output reports whether the evidence chain is anchored; evidence-based
+  findings remain heuristic and are unverified when the chain is not anchored
+  or the bounded input is incomplete. The current host ledgers do
+  not record every tool call, reasoning step, plan revision, completion claim,
+  or patch reversal, so the linter cannot reliably detect excessive total
+  calls, unproductive replanning, or completion/output contradictions. It
+  does not claim semantic loop detection.
