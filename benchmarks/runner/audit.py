@@ -22,16 +22,32 @@ CANARY_PATTERN = re.compile(
 
 
 def _normalized_repository_url(value):
+    if not isinstance(value, str):
+        return None
+    raw = value.strip()
+    if not raw:
+        return None
+    # Convert SCP-style SSH remotes (e.g. git@github.com:owner/repo.git)
+    # without misinterpreting Windows drive paths (e.g. C:\path\repo.git).
+    if "://" not in raw and ":" in raw:
+        host_part, path_part = raw.split(":", 1)
+        host_only = host_part.rsplit("@", 1)[-1]
+        if len(host_only) > 1 and "/" not in host_part and "\\" not in host_part and path_part:
+            raw = f"ssh://{host_part}/{path_part.lstrip('/')}"
     try:
-        parsed = urlsplit(value)
+        parsed = urlsplit(raw)
     except (TypeError, ValueError):
         return None
-    if parsed.scheme not in ("https", "http") or not parsed.netloc or parsed.query or parsed.fragment:
+    if parsed.scheme not in ("https", "http", "ssh") or not parsed.hostname or parsed.query or parsed.fragment:
         return None
     path = parsed.path.rstrip("/")
     if path.endswith(".git"):
         path = path[:-4]
-    return (parsed.scheme.lower(), parsed.netloc.lower(), path.lower())
+    if not path:
+        return None
+    if not path.startswith("/"):
+        path = f"/{path}"
+    return (parsed.hostname.lower(), path.lower())
 
 
 def _is_current_repository(repository_url):
@@ -39,7 +55,11 @@ def _is_current_repository(repository_url):
         ["git", "remote", "get-url", "origin"], cwd=ROOT,
         capture_output=True, text=True, check=False,
     )
-    return remotes.returncode == 0 and _normalized_repository_url(remotes.stdout.strip()) == _normalized_repository_url(repository_url)
+    if remotes.returncode != 0:
+        return False
+    origin = _normalized_repository_url(remotes.stdout.strip())
+    target = _normalized_repository_url(repository_url)
+    return origin is not None and origin == target
 
 
 def _github_repository(repository_url):

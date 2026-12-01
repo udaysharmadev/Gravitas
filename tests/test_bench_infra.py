@@ -238,6 +238,44 @@ class ProvenanceHygieneTests(unittest.TestCase):
         self.assertEqual(result, f"GitHub did not resolve the declared commit: {wrong_commit}")
         self.assertEqual(requests, [f"https://github.com/example/project/commit/{wrong_commit}.patch"])
 
+    def test_normalized_repository_url_handles_https_ssh_and_rejects_local_paths(self):
+        expected = ("github.com", "/udaysharmadev/gravitas")
+        for url in (
+            "https://github.com/udaysharmadev/Gravitas",
+            "https://github.com/udaysharmadev/Gravitas.git",
+            "http://github.com/udaysharmadev/Gravitas/",
+            "ssh://git@github.com/udaysharmadev/Gravitas.git",
+            "git@github.com:udaysharmadev/Gravitas.git",
+        ):
+            self.assertEqual(self.audit._normalized_repository_url(url), expected, url)
+        for non_url in (
+            r"C:\Users\dev\Temp\source.git",
+            "C:/Users/dev/Temp/source.git",
+            "/tmp/source.git",
+            "https://github.com/udaysharmadev/Gravitas?ref=main",
+            "",
+            None,
+        ):
+            self.assertIsNone(self.audit._normalized_repository_url(non_url), non_url)
+
+    def test_is_current_repository_matches_ssh_origin_and_never_matches_none(self):
+        from unittest import mock
+
+        for origin_url in (
+            "git@github.com:udaysharmadev/Gravitas.git\n",
+            "ssh://git@github.com/udaysharmadev/Gravitas.git\n",
+        ):
+            fake = subprocess.CompletedProcess(["git", "remote", "get-url", "origin"], 0, stdout=origin_url, stderr="")
+            with mock.patch.object(self.audit.subprocess, "run", return_value=fake):
+                self.assertTrue(self.audit._is_current_repository("https://github.com/udaysharmadev/Gravitas"))
+                self.assertFalse(self.audit._is_current_repository(r"C:\Users\dev\Temp\source.git"))
+                self.assertFalse(self.audit._is_current_repository("https://github.com/other/repo"))
+
+        local_origin = subprocess.CompletedProcess(["git", "remote", "get-url", "origin"], 0, stdout="/tmp/origin.git\n", stderr="")
+        with mock.patch.object(self.audit.subprocess, "run", return_value=local_origin):
+            self.assertFalse(self.audit._is_current_repository(r"C:\Users\dev\Temp\source.git"))
+
+
 
 class FixCycleEvalTests(unittest.TestCase):
     def test_fix_cycle_cases_present(self):
