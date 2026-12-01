@@ -306,6 +306,18 @@ class ShellScopeTests(unittest.TestCase):
             cwd=cwd, text=True, capture_output=True, check=False)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(json.loads(result.stdout)["decision"], "deny")
+        (cwd / ".gravitas" / "opencode-contract.json").write_text(json.dumps({
+            "mode": "implement", "allowed_write_scope": ["."],
+            "forbidden_scope": "",
+        }))
+        envelope["args"]["filePath"] = "src/ok.py"
+        malformed = subprocess.run(
+            [sys.executable, str(ROOT / "gravitas_cli.py"), "guard",
+             "--envelope", json.dumps(envelope)],
+            cwd=cwd, text=True, capture_output=True, check=False)
+        self.assertEqual(malformed.returncode, 0, malformed.stderr)
+        self.assertEqual(json.loads(malformed.stdout)["decision"], "deny")
+        self.assertIn("fail-closed", json.loads(malformed.stdout)["reason"])
 
 
 class EscapeTests(unittest.TestCase):

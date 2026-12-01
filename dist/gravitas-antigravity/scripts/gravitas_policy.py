@@ -105,10 +105,13 @@ def target_in_scope(target: str, scopes: list, roots: list[Path], *,
     return False
 
 
+_FORBIDDEN_SCOPE_UNSET = object()
+
+
 def evaluate_action(action: Action, *, mode: str, allowed_scope: list,
                     reads: set, failed_fingerprints: set,
                     roots: list[Path], fingerprint: str,
-                    forbidden_scope: list | None = None) -> tuple[str, str]:
+                    forbidden_scope: object = _FORBIDDEN_SCOPE_UNSET) -> tuple[str, str]:
     """Return (decision, reason) for one normalized action.
 
     Decisions: ``allow`` | ``deny`` | ``force_ask``.
@@ -128,7 +131,8 @@ def evaluate_action(action: Action, *, mode: str, allowed_scope: list,
     #     Mutation targets the runtime can enumerate (edit paths, shell
     #     redirects, tee/dd operands) are checked; reads stay available for
     #     diagnosis. A malformed list denies mutations fail-closed.
-    if forbidden_scope and action.kind in ("write", "execute", "network"):
+    if (forbidden_scope is not _FORBIDDEN_SCOPE_UNSET
+            and action.kind in ("write", "execute", "network")):
         if (not isinstance(forbidden_scope, list)
                 or any(not isinstance(entry, str) or not entry for entry in forbidden_scope)):
             return ("deny", "Contract forbidden_scope must be a list of non-empty strings; "

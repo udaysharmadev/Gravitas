@@ -326,10 +326,12 @@ class EvaluateActionTests(unittest.TestCase):
 
     def test_malformed_forbidden_scope_fails_closed(self):
         action = normalize("write_to_file", {"TargetFile": "src/ok.py"})
-        decision, _ = evaluate_action(
-            action, mode="implement", allowed_scope=["."], forbidden_scope="secrets",
-            reads=set(), failed_fingerprints=set(), roots=[Path.cwd()], fingerprint="x")
-        self.assertEqual(decision, "deny")
+        for malformed in ("secrets", "", None, [""]):
+            with self.subTest(forbidden_scope=malformed):
+                decision, _ = evaluate_action(
+                    action, mode="implement", allowed_scope=["."], forbidden_scope=malformed,
+                    reads=set(), failed_fingerprints=set(), roots=[Path.cwd()], fingerprint="x")
+                self.assertEqual(decision, "deny")
 
     def test_bypass_denied_end_to_end_in_plan_mode(self):
         temp = tempfile.TemporaryDirectory()
