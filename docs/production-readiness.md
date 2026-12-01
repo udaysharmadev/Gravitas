@@ -1,10 +1,14 @@
 # GRAVITAS production-readiness gates
 
-Last reviewed: **2026-11-29**. This board distinguishes locally verified
-properties from release readiness. The broader source-linked assessment is
-[the project review](project-review-2026-11-03.md). The subsequent
-[pre-push validation](prepush-validation-2026-11-03.md) repairs contributor
-workflow orchestration, user-install lookup, and native agent metadata.
+Last reviewed: **2026-12-01**. This board distinguishes locally verified
+properties from release readiness. It reflects `main` through `e348b8a`,
+including PRs [#122](https://github.com/udaysharmadev/Gravitas/pull/122),
+[#126](https://github.com/udaysharmadev/Gravitas/pull/126),
+[#128](https://github.com/udaysharmadev/Gravitas/pull/128), and
+[#129](https://github.com/udaysharmadev/Gravitas/pull/129). The broader
+source-linked assessment is [the project review](project-review-2026-11-03.md);
+the [pre-push validation](prepush-validation-2026-11-03.md) records the
+contributor workflow, user-install lookup, and native agent metadata work.
 
 | Gate | Status | Evidence / remaining boundary |
 |---|---|---|
@@ -16,24 +20,35 @@ workflow orchestration, user-install lookup, and native agent metadata.
 | OpenCode adapter | PARTIAL | The after-hook reads SDK-shaped input arguments, but the documented output shape does not establish successful reads. No automatic native-equivalent Stop hook or live model trajectory is verified. |
 | Delegated child handoff | PARTIAL | Local tests cover bounded scopes, parent-owned criteria, and anchored child evidence. Live host behavior, cancellation, and parallel conflicts remain to be established. |
 | Wheel/sdist installation | TESTED / PARTIAL | Fresh-venv and actual disposable user installs pass installed-mode and external-workspace init checks. Cross-platform installation coverage remains incomplete. |
-| Python/platform support | PARTIAL | Package preserves Python >=3.9; CI covers Ubuntu 3.9/3.12/3.14 with Node 22. Local full suites passed on macOS/Python 3.12.13 and 3.14.6. Python 3.9 is upstream end-of-life; Windows/live-host certification is not established here. |
-| Benchmark outcome integrity | TESTED | Failed checkpoints/additional mandatory validators prevent a solve; contradictory component values and duplicate criteria are rejected. |
+| Python/platform support | PARTIAL | Package preserves Python >=3.9; CI covers Ubuntu 3.9/3.12/3.14 with Node 22 and the Windows portability suite (PR #122). These runs validate tested paths, not every supported host/OS combination. Python 3.9 is upstream end-of-life. |
+| Benchmark outcome integrity | TESTED | Failed checkpoints and mandatory validators prevent a solve; contradictory components and duplicate criteria are rejected. PR #126 also makes tier/trigger evaluators require complete, unique, correctly typed inputs and enforces thresholds. PR #128 hardens the legacy trace scorer; it remains outside release scoring. |
+| Licensed repository fixture | TESTED / DEVELOPMENT | The pinned MIT-licensed fixture reproduces a baseline acceptance failure and passes with the historical fix and a distinct valid fix. Its evaluator is public, so it is not a secret holdout or model comparison. See [fixture evidence](../benchmarks/repository_tasks/evidence_freshness/README.md). |
 | Benchmark corpus | PARTIAL | 48 registered specs, 10 lanes, three holdouts; executable factory still rotates five synthetic exercises. HARV specifications are not real-repository runner integration. |
-| Publication eligibility | TESTED | Explicit repository provenance, paired revision consistency, uniqueness, and >=30 tasks x >=5 valid paired runs are required. The gate checks declarations, not artifact authenticity. |
+| Publication eligibility | TESTED | Explicit repository provenance, paired revision consistency, uniqueness, and >=30 distinct tasks with >=5 valid paired runs per task are required. The gate checks declarations, not artifact authenticity. |
 | Comparative results | BLOCKED | No eligible licensed repository experiment or published paired dataset is established. |
 | Measured performance claims | BLOCKED | No model gains, cost reduction, or competitor superiority were measured by this upgrade. |
+| Runtime overhead measurements | BLOCKED | No p50/p95 baseline for hook latency, CLI startup, guard calls, context compilation, ledger processing, or large repositories has been collected. |
+| Community link registry | TESTED / PARTIAL | All 19 original Instagram reel URLs are preserved and checked against the canonical set. The registry identifies them as original posts; creator and content metadata remain pending where not publicly verified. |
+| Public README claims | TESTED | PR #129 restores the project explanation, setup paths, policy/evidence details, research and benchmark findings, community links, contributor wall, and Star History. The public-claims check and link check pass. |
+| Research coverage | PARTIAL | The repository has source-linked papers, system notes, and project findings, but the 5.0 request to review 10 systems and at least 30 developer reports is not complete. |
 
 ## Verification boundaries
 
 The pre-upgrade local suite reported `Ran 391 tests in 19.666s` and `OK`.
-The integrity regressions add actual local subprocess lifecycles and
-provider-mocked benchmark cases; run the suite for the current total:
+On 2026-12-01, the full suite passed on merged `main` after PR #129. GitHub
+checks also passed for PR #122 and PR #129 on Python 3.9, 3.12, and 3.14,
+Windows portability, and Verify Skill. The integrity regressions add actual
+local subprocess lifecycles and provider-mocked benchmark cases. Run the full
+current suite and static gates with:
 
 ```bash
 PYTHONDONTWRITEBYTECODE=1 .venv/bin/python -B -m unittest discover -s tests
 .venv/bin/python benchmarks/runner/audit.py
+.venv/bin/python benchmarks/runner/validate.py --episodes benchmarks/results --allow-empty
+.venv/bin/python -m py_compile gravitas_cli.py gravitas_init.py plugins/gravitas-antigravity/scripts/*.py
 .venv/bin/python .github/scripts/validate_skill.py
 .venv/bin/python scripts/check_readme_claims.py
+bash scripts/build-native-bundle.sh
 ```
 
 Passing local tests does not certify an untested host version, a secure
