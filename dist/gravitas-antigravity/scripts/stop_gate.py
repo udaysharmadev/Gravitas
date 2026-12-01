@@ -127,12 +127,31 @@ def active_failures(failures: list, resolutions: dict) -> list:
 
 
 def count_stop_gate_cycles(session_dir: Path) -> int:
-    """Count how many times the stop gate has fired in this session."""
+    """Count consecutive continues in the current stop-gate attempt.
+
+    The breaker bounds one attempt, not the whole session. This hook also
+    records ``allow`` for successful completions, so counting every line made
+    three prior completions exhaust the breaker and auto-allow the next
+    attempt unverified, before any evidence was checked. Only a trailing run
+    of ``continue`` decisions means the current attempt is looping.
+    """
     gate_log = session_dir / "stop_gate.log"
     if not gate_log.exists():
         return 0
-    with open(gate_log) as f:
-        return sum(1 for line in f if line.strip())
+    cycles = 0
+    with open(gate_log, encoding="utf-8") as f:
+        lines = f.read().splitlines()
+    for line in reversed(lines):
+        if not line.strip():
+            continue
+        try:
+            entry = json.loads(line)
+        except json.JSONDecodeError:
+            break
+        if not isinstance(entry, dict) or entry.get("decision") != "continue":
+            break
+        cycles += 1
+    return cycles
 
 
 def record_stop_gate_cycle(session_dir: Path, decision: str, reason: str):
