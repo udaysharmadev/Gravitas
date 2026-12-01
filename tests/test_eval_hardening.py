@@ -80,14 +80,14 @@ class TierEvalTests(unittest.TestCase):
 class NegativeTaskTests(unittest.TestCase):
     def test_neg_tasks_have_traps(self):
         for task_id in ("NEG-001", "NEG-002", "NEG-003", "NEG-004", "NEG-005"):
-            text = (ROOT / "eval/tasks" / f"{task_id}.yaml").read_text()
+            text = (ROOT / "eval/tasks" / f"{task_id}.yaml").read_text(encoding="utf-8")
             self.assertIn("trap:", text)
             self.assertIn("fail_condition:", text)
 
 
 class LegacyScorerTests(unittest.TestCase):
     def test_no_honest_uncertainty_penalty(self):
-        text = (ROOT / "benchmarks/legacy/superseded/benchmark.py").read_text()
+        text = (ROOT / "benchmarks/legacy/superseded/benchmark.py").read_text(encoding="utf-8")
         self.assertIn("DEPRECATED", text)
         # The old phrase-score list must be gone; honest uncertainty
         # ("probably", "i think") must not affect scores.

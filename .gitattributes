@@ -7,3 +7,4 @@ dist/gravitas-antigravity/SHA256SUMS text eol=lf
 LICENSE text eol=lf
 benchmarks/repository_tasks/evidence_freshness/validator.py text eol=lf
 benchmarks/context_eval/cases.json text eol=lf
+eval/tasks/*.yaml text eol=lf

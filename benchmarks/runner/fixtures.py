@@ -94,9 +94,9 @@ def find_canary_leaks(destination, canary):
     leaked = []
     for path in sorted(root.rglob("*")):
         if path.is_symlink():
-            leaked.append(str(path.relative_to(root)))
+            leaked.append(path.relative_to(root).as_posix())
         elif path.is_file() and needle in path.read_bytes():
-            leaked.append(str(path.relative_to(root)))
+            leaked.append(path.relative_to(root).as_posix())
     return leaked
 
 
