@@ -2,7 +2,10 @@
 
 **Make AI coding agents more reliable.**
 
-GRAVITAS is an open-source, model-agnostic reliability runtime for coding agents. It gives a task explicit scope and acceptance criteria, checks tool actions against policy, records validator runs, and requires fresh evidence before verified completion.
+GRAVITAS is an open-source, model-agnostic reliability runtime for coding
+agents. It gives a task an explicit scope and acceptance criteria, checks
+tool actions against policy, records validator runs, and requires fresh
+evidence before verified completion.
 
 GRAVITAS changes the engineering process, not model weights.
 
@@ -10,20 +13,36 @@ GRAVITAS changes the engineering process, not model weights.
 
 > Research preview: comparative performance is not yet measured.
 
-## What Gravitas does
+## The problem
 
-A task contract names the objective, allowed write scope, acceptance criteria, and validators. The policy engine checks actions before they run. Validators execute their declared commands, and the runtime records hash-linked evidence. A completion gate checks that each required result is present, current, and tied to the task.
+Coding agents can edit files they have not inspected, make changes outside a
+task's intended scope, retry failed actions without changing their approach,
+or report completion using checks that ran before the last edit. GRAVITAS
+puts task requirements, policy decisions, executed checks, and their evidence
+in one workflow so the result can be inspected after the session.
 
-| Invariant | Runtime behavior |
-|---|---|
-| Ground before editing | Existing files must be read before they are changed. |
-| Keep changes in scope | Writes outside the contract's declared scope are denied where the host exposes the action. |
-| Verify the task | Each acceptance criterion needs a fresh PASS from its assigned validator. |
-| Learn from failures | An identical failed action is blocked until its diagnosis, context, or strategy changes. |
-| Keep criteria visible | The contract and evidence ledger show which requirements remain incomplete. |
-| Mark uncertainty | Missing or unverifiable evidence cannot be reported as a verified pass. |
+## What GRAVITAS does
 
-Planning scales with task risk. `gravitas decide --signals '{...}'` emits a machine-readable decision with reason codes. It can choose direct execution, compact or deep planning, or a replan after new evidence.
+A task contract names the objective, allowed write scope, acceptance criteria,
+and required validators. The policy engine checks actions before they run.
+Validators execute their declared commands, and the runtime records
+hash-linked evidence. The completion gate checks that required results are
+present, current, and tied to the task.
+
+### The six invariants
+
+| # | Invariant | Runtime consequence |
+|---|---|---|
+| 1 | Ground before editing | Existing files must be read before they are changed. |
+| 2 | Keep changes in scope | Writes outside the contract's declared scope are denied where the host exposes the action. |
+| 3 | Verify the task | Each acceptance criterion needs a fresh PASS from its assigned validator. |
+| 4 | Learn from failures | An identical failed action is blocked until its diagnosis, context, or strategy changes. |
+| 5 | Satisfy the contract | Acceptance criteria and required validators gate completion. |
+| 6 | Mark uncertainty | Missing or unverifiable evidence cannot be reported as a verified pass. |
+
+Planning scales with task risk. `gravitas decide --signals '{...}'` emits a
+machine-readable decision with reason codes. It can choose direct execution,
+compact or deep planning, or a replan after new evidence.
 
 ## Getting started
 
@@ -53,7 +72,8 @@ gravitas doctor
 gravitas validators --root . --depth targeted
 ```
 
-The Core skill provides portable procedures. Native hooks and the OpenCode shim add host-level checks; their enforcement and completion capabilities differ. See [installation](docs/install.md), [quickstart](docs/quickstart.md), and [host capabilities](docs/hosts.md) for setup, updates, and removal.
+See [installation](docs/install.md), [quickstart](docs/quickstart.md), and
+[host capabilities](docs/hosts.md) for setup, updates, and removal.
 
 ## How a task is checked
 
@@ -69,9 +89,10 @@ flowchart LR
   G -->|Yes| I[Verified completion]
 ```
 
-Validator evidence includes the declared command, criterion, exit status, timestamp, and repository snapshot. Later writes make an earlier PASS stale. Hash-linked ledgers and a user-local anchor make edits detectable while the anchor remains outside the changed files.
+## Host support and enforcement
 
-## Host support
+GRAVITAS began with Gemini in Antigravity and now carries its shared task
+contract and policy model across Antigravity and OpenCode.
 
 | Capability | Core skill | Antigravity Native | OpenCode |
 |---|---|---|---|
@@ -80,28 +101,100 @@ Validator evidence includes the declared command, criterion, exit status, timest
 | Evidence ledger | Manual workflow | Automatic | CLI-assisted |
 | Completion gate | Skill procedure | Automatic Stop hook | Manual through CLI |
 
-Host hooks are workflow controls. They are not operating-system sandboxes. The Antigravity plugin and OpenCode integration have separate payload and lifecycle boundaries; see [hosts](docs/hosts.md) and [security limits](SECURITY.md).
+The host integrations have different lifecycle guarantees. Antigravity hooks
+record tool events and gate stopping when required evidence is missing or
+stale. The OpenCode shim checks actions before execution and records supported
+after-event evidence, but it has no automatic Stop completion gate. See the
+[host capability details](docs/hosts.md) for the event-specific behavior.
 
-Gravitas began with Gemini in Antigravity. Its shared contract and policy model now supports more than one host. The project makes no claim that it changes Gemini's model weights or matches another model's performance.
+Hooks are workflow controls, not operating-system sandboxes. They cannot
+contain arbitrary processes or prevent every filesystem side effect. The
+[security policy](SECURITY.md) describes those trust boundaries.
+
+## Evidence and verification
+
+A completion-grade validator run is bound to its declared command and
+acceptance criteria. The runner records its exit status and a repository
+snapshot; a relevant later change makes an earlier PASS stale. Evidence is
+hash-linked and checked against a user-local anchor. Self-review, an old green
+run, and a reproducer alone do not satisfy the completion gate.
+
+The anchor makes ledger edits detectable while it remains outside the
+attacker-controlled write scope. It does not protect against an attacker who
+can rewrite both the ledger and its anchor. See [proof and evidence](docs/proof.md)
+for the receipt format and its limits.
+
+Run the local checks from the repository root:
+
+```bash
+.venv/bin/python -m unittest discover -s tests
+.venv/bin/python benchmarks/runner/audit.py
+.venv/bin/python benchmarks/runner/validate.py --episodes benchmarks/results --allow-empty
+.venv/bin/python -m py_compile gravitas_cli.py gravitas_init.py plugins/gravitas-antigravity/scripts/*.py
+.venv/bin/python .github/scripts/validate_skill.py
+.venv/bin/python scripts/check_readme_claims.py
+bash scripts/build-native-bundle.sh
+```
+
+GitHub Actions checks Python 3.9, 3.12, and 3.14, plus a Windows portability
+job. These checks cover the tested workflow; they do not certify every host
+version or operating system.
 
 ## Research and project results
 
-Research on coding-agent systems motivates measuring the full execution setup:
+Independent research treats an agent's tools, environment, and harness as part
+of the evaluated system:
 
-- [SWE-agent](https://arxiv.org/abs/2405.15793) studies how an agent-computer interface affects repository navigation, code editing, and test execution.
-- [Harness-Bench](https://arxiv.org/abs/2605.27922) evaluates model-and-harness configurations across 106 tasks and 5,194 trajectories, reporting variation in completion, process quality, efficiency, and failure behavior.
-- [The Scaffold Effect](https://arxiv.org/abs/2607.22585) reports that harness choice can change token cost per solved task substantially even when paired pass-rate differences are small.
-- [Agentic Harness Engineering](https://arxiv.org/abs/2604.25850) tests an observability-driven harness-evolution loop and reports gains from changes to tools, middleware, and memory in its evaluated setup.
+- [SWE-agent](https://arxiv.org/abs/2405.15793) studies how the agent-computer
+  interface affects repository navigation, code editing, and test execution.
+- [Harness-Bench](https://arxiv.org/abs/2605.27922) evaluates model-and-harness
+  configurations across tasks and trajectories, including completion,
+  process quality, efficiency, and failure behavior.
+- [The Scaffold Effect](https://arxiv.org/abs/2607.22585) reports that harness
+  choice can change token cost per solved task even when paired pass-rate
+  differences are small.
+- [Agentic Harness Engineering](https://arxiv.org/abs/2604.25850) studies an
+  observability-driven harness loop and reports results for its evaluated
+  setup.
 
-These are independent studies. They motivate Gravitas's focus on tool policy, execution traces, and measured model-harness configurations; they do not measure Gravitas.
+These studies inform the design questions; none measures GRAVITAS.
 
-The 2026 [project review](docs/project-review-2026-11-03.md) reproduced and repaired three integrity failures: a newer validator failure could be hidden by an older PASS, contradictory benchmark records could be counted as successful, and synthetic smoke runs could pass publication eligibility. Regression tests now cover those cases. A separate [offline repository fixture](benchmarks/repository_tasks/evidence_freshness/README.md) makes one historical Gravitas bug reproducible without a model call.
+The [2026 project review](docs/project-review-2026-11-03.md) records reproduced
+integrity problems and their regression coverage, including stale validator
+results masking newer failures and invalid benchmark records being counted as
+successes. The separate [offline repository fixture](benchmarks/repository_tasks/evidence_freshness/README.md)
+reproduces one historical GRAVITAS bug without a model call.
 
-The benchmark registry contains **48 registered task specifications across 10 planned lanes**. The model runner currently exercises five synthetic fixtures; harvested specifications do not yet execute their pinned repositories. No eligible comparative model results have been collected. Methodology and release gates are documented in [Benchmark Methodology](docs/benchmark.md) and [production readiness](docs/production-readiness.md).
+## Benchmark status
+
+The registry contains **48 registered task specifications across 10 planned lanes**.
+The model runner currently exercises five synthetic fixtures;
+harvested task descriptions do not yet make it execute their pinned
+repositories. No eligible comparative model results have been collected.
+
+The offline repository fixture uses a pinned MIT-licensed GRAVITAS revision
+and runs evaluator-side acceptance and regression checks. Its validator is
+public, so it is not a secret holdout or a model-comparison result. Read the
+[benchmark methodology](docs/benchmark.md) and
+[production-readiness board](docs/production-readiness.md) before interpreting
+any benchmark artifact.
+
+## Current limitations
+
+- Host hooks do not provide operating-system containment.
+- Antigravity and OpenCode have distinct event and lifecycle boundaries;
+  current certification limits are listed in [host support](docs/hosts.md).
+- The benchmark corpus and runner are not yet eligible for comparative
+  performance claims.
+- No model gains, cost reductions, or competitor superiority have been
+  measured for GRAVITAS.
 
 ## Community
 
-Gravitas began as an open-source effort in India. The [community page](COMMUNITY.md) preserves the 19 original Instagram reel links shared with the project.
+GRAVITAS began as an open-source effort in India. The
+[community page](COMMUNITY.md) preserves the 19 original Instagram reel links
+shared with the project. These are submitted coverage links; creator metadata
+remains pending where it could not be verified.
 
 ## Contributors
 
@@ -118,11 +211,18 @@ Gravitas began as an open-source effort in India. The [community page](COMMUNITY
 
 ## Contributing
 
-Code, documentation, host compatibility checks, and licensed benchmark tasks are welcome. Read [CONTRIBUTING.md](CONTRIBUTING.md) before opening a change; include a regression test for confirmed bugs and report the checks that ran.
+Code, documentation, host compatibility checks, and licensed benchmark tasks
+are welcome. Read [CONTRIBUTING.md](CONTRIBUTING.md) before opening a change;
+include a regression test for confirmed bugs and report the checks that ran.
+
+## Star History
+
+[![Star History Chart](https://api.star-history.com/svg?repos=udaysharmadev/Gravitas&type=timeline)](https://star-history.com/#udaysharmadev/Gravitas&timeline)
 
 ## Citation
 
-Use [CITATION.cff](CITATION.cff) and pin a commit until a versioned release and archived benchmark dataset exist.
+Use [CITATION.cff](CITATION.cff) and pin a commit until a versioned release
+and archived benchmark dataset exist.
 
 ## License
 
