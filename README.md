@@ -11,6 +11,12 @@ GRAVITAS changes the engineering process, not model weights.
 
 [![CI](https://github.com/udaysharmadev/Gravitas/actions/workflows/gravitas.yml/badge.svg)](https://github.com/udaysharmadev/Gravitas/actions/workflows/gravitas.yml) [![skills.sh](https://skills.sh/b/udaysharmadev/gravitas)](https://skills.sh/udaysharmadev/gravitas) [![License: MIT](https://img.shields.io/badge/license-MIT-2563EB.svg?style=flat-square)](LICENSE) [![Status: research preview](https://img.shields.io/badge/status-research%20preview-D97706.svg?style=flat-square)](docs/production-readiness.md)
 
+## Star History
+
+[![Star History Chart](https://api.star-history.com/svg?repos=udaysharmadev/Gravitas&type=timeline)](https://star-history.com/#udaysharmadev/Gravitas&timeline)
+
+[Open the full Star History chart](https://star-history.com/#udaysharmadev/Gravitas&timeline).
+
 > Research preview: comparative performance is not yet measured.
 
 ## The problem
@@ -85,9 +91,9 @@ gravitas doctor
 gravitas validators --root . --depth targeted
 ```
 
-Start with [installation](docs/install.md) or the one-minute
-[quickstart](docs/quickstart.md). Host-specific behavior, updates, and removal
-are described in [host capabilities](docs/hosts.md).
+Installation, first-run setup, updates, and removal are documented in the
+[installation guide](docs/install.md), [quickstart](docs/quickstart.md), and
+[host capability reference](docs/hosts.md).
 
 ## How a task is checked
 
@@ -127,12 +133,20 @@ Hooks are workflow controls, not operating-system sandboxes. They cannot
 contain arbitrary processes or prevent every filesystem side effect. The
 [security policy](SECURITY.md) describes those trust boundaries.
 
+Enforcement depends on the host reaching the hook. OpenCode's guard denies
+when it is unreachable, times out, returns malformed output, or reports an
+unknown verdict. Antigravity denies malformed pre-tool events and named-session
+mutations without a contract, but its host may ignore a nonzero hook exit or
+terminate a hook before its decision returns. Local fixtures cover these
+paths; they do not certify every installed host version.
+
 ## Action policy
 
 GRAVITAS normalizes host tool calls into four capability levels. The shell
-classifier uses tokenization and an operator scan; it treats uncertain or
-unparseable commands conservatively. Scope checks can reject writes whose
-paths the runtime can identify.
+classifier uses tokenization and an operator scan, examines command segments
+and recognized wrappers, and treats uncertain or unparseable commands
+conservatively. Scope checks can reject writes whose paths the runtime can
+identify.
 
 | Level | What it means | Example |
 |---|---|---|
@@ -147,18 +161,30 @@ in [SECURITY.md](SECURITY.md).
 
 ## Evidence and verification
 
+### Evidence model
+
 A completion-grade validator run is bound to its declared command and
 acceptance criteria. The runner records its exit status and a repository
 snapshot; a relevant later change makes an earlier PASS stale. Evidence is
 hash-linked and checked against a user-local anchor. Self-review, an old green
 run, and a reproducer alone do not satisfy the completion gate.
 
+The completion gate accepts only a fresh PASS from an owned validator assigned
+to the criterion. The command must match the contract, and timeout or
+interruption cannot produce a PASS. Freshness is recomputed from the evidence
+ledger, so a later relevant write makes earlier evidence pending again. The
+receipt also records the repository snapshot and the limits of what the host
+observed.
+
 The anchor makes ledger edits detectable while it remains outside the
 attacker-controlled write scope. It does not protect against an attacker who
 can rewrite both the ledger and its anchor. See [proof and evidence](docs/proof.md)
 for the receipt format and its limits.
 
-Run the local checks from the repository root:
+### Verification
+
+The repository's CI and contributor verification use these checks from the
+repository root:
 
 ```bash
 .venv/bin/python -m unittest discover -s tests
@@ -191,8 +217,24 @@ See [the receipt format and trust limits](docs/proof.md).
 
 ## Research and project results
 
-Independent research treats an agent's tools, environment, and harness as part
-of the evaluated system:
+Research on tool-using agents and repository tasks informs GRAVITAS's design.
+These findings motivate the workflow; they are not measurements of GRAVITAS:
+
+### Research foundations
+
+- [ReAct](https://openreview.net/forum?id=WE_vluYUL-X) grounds reasoning in
+  actions and observations, motivating repository inspection and feedback from
+  executed tools.
+- [Plan-and-Solve](https://aclanthology.org/2023.acl-long.147/) studies
+  explicit task decomposition. Its transfer to coding workflows remains a
+  project hypothesis.
+- [Huang et al.](https://openreview.net/forum?id=IkmD3fKBPQ) evaluate limits of
+  unaided self-correction, motivating external validators over self-review.
+- [SWE-bench](https://openreview.net/forum?id=VTF8yNQM66) evaluates repository
+  changes against tests, motivating checks of resulting artifacts rather than
+  final-message claims.
+
+### Harness and agent evaluation
 
 - [SWE-agent](https://arxiv.org/abs/2405.15793) studies how the agent-computer
   interface affects repository navigation, code editing, and test execution.
@@ -205,8 +247,16 @@ of the evaluated system:
 - [Agentic Harness Engineering](https://arxiv.org/abs/2604.25850) studies an
   observability-driven harness loop and reports results for its evaluated
   setup.
+- [Harness-IF](https://arxiv.org/abs/2608.11727) measures instruction following
+  across coding-agent instruction surfaces using execution evidence. It is a
+  preprint, not evidence about GRAVITAS.
 
-These studies inform the design questions; none measures GRAVITAS.
+The [research foundations](docs/research.md) map these sources to design
+choices and separate published results from GRAVITAS hypotheses. The central
+open question remains whether the GRAVITAS workflow improves reliability in a
+paired, release-grade study.
+
+### Project findings
 
 The [2026 project review](docs/project-review-2026-11-03.md) records reproduced
 integrity problems and their regression coverage, including stale validator
@@ -257,10 +307,6 @@ GRAVITAS began as an open-source effort in India. The
 [community page](COMMUNITY.md) preserves the 19 original Instagram reel links
 shared with this project. Creator details are included only where they have
 been publicly verified.
-
-## Star History
-
-[![Star History Chart](https://api.star-history.com/svg?repos=udaysharmadev/Gravitas&type=timeline)](https://star-history.com/#udaysharmadev/Gravitas&timeline)
 
 ## Contributors
 
