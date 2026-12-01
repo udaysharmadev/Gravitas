@@ -1,14 +1,15 @@
 # GRAVITAS production-readiness gates
 
 Last reviewed: **2026-12-01**. This board distinguishes locally verified
-properties from release readiness. It reflects `main` through `e348b8a`,
+properties from release readiness. It reflects `main` through `687b67e`,
 including PRs [#122](https://github.com/udaysharmadev/Gravitas/pull/122),
 [#126](https://github.com/udaysharmadev/Gravitas/pull/126),
 [#128](https://github.com/udaysharmadev/Gravitas/pull/128), and
-[#129](https://github.com/udaysharmadev/Gravitas/pull/129). The broader
-source-linked assessment is [the project review](project-review-2026-11-03.md);
-the [pre-push validation](prepush-validation-2026-11-03.md) records the
-contributor workflow, user-install lookup, and native agent metadata work.
+[#129](https://github.com/udaysharmadev/Gravitas/pull/129), and
+[#130](https://github.com/udaysharmadev/Gravitas/pull/130). The source-linked
+research includes [the project review](project-review-2026-11-03.md), the
+[5.0 system audit](research/gravitas-next-generation.md), and the
+[pre-push validation](prepush-validation-2026-11-03.md).
 
 | Gate | Status | Evidence / remaining boundary |
 |---|---|---|
@@ -30,7 +31,7 @@ contributor workflow, user-install lookup, and native agent metadata work.
 | Runtime overhead measurements | BLOCKED | No p50/p95 baseline for hook latency, CLI startup, guard calls, context compilation, ledger processing, or large repositories has been collected. |
 | Community link registry | TESTED / PARTIAL | All 19 original Instagram reel URLs are preserved and checked against the canonical set. The registry identifies them as original posts; creator and content metadata remain pending where not publicly verified. |
 | Public README claims | TESTED | PR #129 restores the project explanation, setup paths, policy/evidence details, research and benchmark findings, community links, contributor wall, and Star History. The public-claims check and link check pass. |
-| Research coverage | PARTIAL | The repository has source-linked papers, system notes, and project findings, but the 5.0 request to review 10 systems and at least 30 developer reports is not complete. |
+| Research coverage | PARTIAL | The dated system audit pins and reviews selected source surfaces for all 11 requested targets. Its scope is not a full teardown; no products were executed, the 30-report developer corpus is uncollected, and paper reviews remain abstract-level. |
 
 ## Verification boundaries
 
