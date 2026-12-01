@@ -1,4 +1,4 @@
-"""Offline integrity checks for the submitted community-link registry."""
+"""Offline integrity checks for the original community-link registry."""
 import json
 import re
 import unittest
@@ -8,7 +8,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).parents[1]
 REEL = re.compile(r"https://www\.instagram\.com/reel/[A-Za-z0-9_-]+/")
-SUBMITTED_IDS = {
+ORIGINAL_IDS = {
     "DgSUORhv3EB", "DgUavq8x8mN", "DgSXyweTtWK", "DgUAg7eCwBZ", "DgPzIcOvV37",
     "DgULqECx5NE", "DgUZFDWSGZh", "DgSyLkbTK2n", "DgU_TcxN0fj", "DgILITNjOfZ",
     "De4FPAuvB-C", "DgT98O0zbT4", "Dfv0Qc9hBEN", "Dfroplxv5lz", "DgVAA_euR8p",
@@ -48,21 +48,30 @@ def validate_entries(entries):
 
 
 class CommunityRegistryTests(unittest.TestCase):
-    def test_registry_preserves_submissions_and_matches_page(self):
+    def test_registry_preserves_original_links_and_matches_page(self):
         registry = json.loads((ROOT / "community/coverage.json").read_text(encoding="utf-8"))
         self.assertEqual(registry["version"], 1)
         date.fromisoformat(registry["verification_attempt"]["date"])
         urls = validate_entries(registry["entries"])
-        self.assertTrue(SUBMITTED_IDS.issubset({url.rstrip("/").split("/")[-1] for url in urls}))
-        page_urls = REEL.findall((ROOT / "COMMUNITY.md").read_text(encoding="utf-8"))
+        self.assertEqual(ORIGINAL_IDS, {url.rstrip("/").split("/")[-1] for url in urls})
+        community = (ROOT / "COMMUNITY.md").read_text(encoding="utf-8")
+        community_lower = community.lower()
+        self.assertIn("original instagram reel links shared with the project", community_lower)
+        self.assertNotIn("submitted for review", community_lower)
+        self.assertNotIn("reel review", community_lower)
+        self.assertNotIn("pending", community_lower)
+        page_urls = REEL.findall(community)
         self.assertEqual(len(page_urls), len(set(page_urls)))
         self.assertEqual(set(page_urls), urls)
         readme = (ROOT / "README.md").read_text(encoding="utf-8")
         self.assertIn("[community page](COMMUNITY.md)", readme)
+        self.assertIn("Make AI coding agents more reliable.", readme)
+        self.assertIn("## Research and project results", readme)
+        self.assertIn("Gemini in Antigravity", readme)
+        self.assertNotIn("Gemini alone", readme)
+        self.assertNotIn("Claude", readme)
         readme_urls = REEL.findall(readme)
-        self.assertLessEqual(len(readme_urls), 6)
-        self.assertEqual(len(readme_urls), len(set(readme_urls)))
-        self.assertTrue(set(readme_urls).issubset(urls))
+        self.assertEqual(readme_urls, [])
 
     def test_duplicate_and_unsubstantiated_verified_entries_are_rejected(self):
         entry = {"url": "https://www.instagram.com/reel/example/", "status": "pending"}
