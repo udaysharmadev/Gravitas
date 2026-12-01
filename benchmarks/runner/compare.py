@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Compare paired GravitasBench configurations without external statistics packages."""
 import argparse
+from itertools import combinations
 import json
 import math
 import random
@@ -53,6 +54,29 @@ def _hex_digest(value, lengths=(64,)):
 def _provenance(episode):
     value = episode.get("provenance")
     return value if isinstance(value, dict) else {}
+
+
+def configuration_identity(episodes, configuration):
+    """Return exact identity fields, using ``mixed`` when a config changes revisions."""
+    selected = [episode for episode in episodes
+                if isinstance(episode, dict) and episode.get("configuration") == configuration
+                and not episode.get("infrastructure_failure")]
+    fields = {
+        "model": lambda episode: episode.get("model"),
+        "effort": lambda episode: episode.get("effort"),
+        "model_revision": lambda episode: _provenance(episode).get("model_revision"),
+        "host_revision": lambda episode: _provenance(episode).get("host_revision"),
+        "harness_revision": lambda episode: _provenance(episode).get("harness_revision"),
+    }
+    identity = {}
+    for name, value_for_episode in fields.items():
+        values = {}
+        for episode in selected:
+            value = value_for_episode(episode)
+            key = json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+            values[key] = value
+        identity[name] = next(iter(values.values())) if len(values) == 1 else ("mixed" if values else None)
+    return identity
 
 
 def _episode_publication_blockers(episode):
@@ -186,6 +210,8 @@ def compare(episodes, baseline, treatment):
     treatment_rate = sum(bool(pair["treatment"].get("functional_solve")) for pair in normalized) / len(normalized) if normalized else None
     return {
         "baseline": baseline, "treatment": treatment, "paired_episodes": len(normalized),
+        "baseline_identity": configuration_identity(episodes, baseline),
+        "treatment_identity": configuration_identity(episodes, treatment),
         "baseline_fsr": round(baseline_rate, 4) if baseline_rate is not None else None,
         "treatment_fsr": round(treatment_rate, 4) if treatment_rate is not None else None,
         "fsr_delta": round(treatment_rate - baseline_rate, 4) if baseline_rate is not None else None,
@@ -196,20 +222,42 @@ def compare(episodes, baseline, treatment):
     }
 
 
+def compare_all_pairs(episodes):
+    """Return descriptive pairwise comparisons for every observed valid configuration."""
+    episodes = list(episodes)
+    configurations = sorted({
+        episode["configuration"] for episode in episodes
+        if isinstance(episode, dict) and isinstance(episode.get("configuration"), str)
+        and episode["configuration"].strip() and not episode.get("infrastructure_failure")
+    })
+    return [compare(episodes, baseline, treatment)
+            for baseline, treatment in combinations(configurations, 2)]
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--episodes", required=True)
-    parser.add_argument("--baseline", required=True)
-    parser.add_argument("--treatment", required=True)
+    parser.add_argument("--baseline")
+    parser.add_argument("--treatment")
+    parser.add_argument("--all-pairs", action="store_true",
+                        help="compare every pair of valid configurations descriptively")
     parser.add_argument("--output")
     args = parser.parse_args()
+    if args.all_pairs and (args.baseline or args.treatment):
+        parser.error("--all-pairs cannot be combined with --baseline or --treatment")
+    if not args.all_pairs and bool(args.baseline) != bool(args.treatment):
+        parser.error("--baseline and --treatment must be supplied together")
+    if not args.all_pairs and not args.baseline:
+        parser.error("supply --baseline and --treatment, or use --all-pairs")
     episodes = []
     for path in sorted(Path(args.episodes).glob("*.json")):
         payload = json.loads(path.read_text())
         if isinstance(payload, list):
             continue
         episodes.append(payload)
-    result = json.dumps(compare(episodes, args.baseline, args.treatment), indent=2)
+    result = json.dumps(
+        compare_all_pairs(episodes) if args.all_pairs else compare(episodes, args.baseline, args.treatment),
+        indent=2)
     if args.output:
         Path(args.output).write_text(result + "\n")
     else:
