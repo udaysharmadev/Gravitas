@@ -23,6 +23,16 @@ def _load(name, path):
     return module
 
 
+def _run_prediction_cli(script, rows):
+    with tempfile.TemporaryDirectory() as directory:
+        path = Path(directory) / "predictions.jsonl"
+        path.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
+        return subprocess.run(
+            [sys.executable, str(script), "--predictions", str(path)],
+            cwd=ROOT, capture_output=True, text=True, check=False,
+        )
+
+
 class HarvestTests(unittest.TestCase):
     def test_harvest_rejects_unlicensed(self):
         harvest = _load("harvest", ROOT / "benchmarks/runner/harvest.py")
@@ -298,6 +308,34 @@ class TriggerEvalRunnerTests(unittest.TestCase):
         self.assertEqual(result["activation_rate"]["rate"], 1.0)
         self.assertEqual(result["false_positive_rate"]["rate"], 0.0)
 
+    def test_trigger_eval_rejects_incomplete_and_wrongly_typed_predictions(self):
+        mod = _load("trig_strict", ROOT / "benchmarks/runner/trigger_eval.py")
+        truth, _ = mod.load_ground_truth()
+        predictions = {inp: exp for inp, exp in truth.items()}
+        predictions.pop(next(iter(predictions)))
+        with self.assertRaisesRegex(ValueError, "cover every trigger input"):
+            mod.evaluate(predictions)
+        predictions = {inp: exp for inp, exp in truth.items()}
+        predictions["unexpected trigger input"] = True
+        with self.assertRaisesRegex(ValueError, "cover every trigger input"):
+            mod.evaluate(predictions)
+        predictions = {inp: exp for inp, exp in truth.items()}
+        predictions[next(iter(predictions))] = 1
+        with self.assertRaisesRegex(ValueError, "booleans"):
+            mod.evaluate(predictions)
+
+    def test_trigger_eval_cli_rejects_duplicates_and_fails_threshold(self):
+        script = ROOT / "benchmarks/runner/trigger_eval.py"
+        mod = _load("trig_cli", script)
+        truth, _ = mod.load_ground_truth()
+        rows = [{"input": inp, "predicted": expected} for inp, expected in truth.items()]
+        duplicate = _run_prediction_cli(script, rows + [rows[0]])
+        self.assertEqual(duplicate.returncode, 2)
+        self.assertIn("duplicates prediction", duplicate.stdout)
+        failed = _run_prediction_cli(script, [{"input": inp, "predicted": False} for inp in truth])
+        self.assertEqual(failed.returncode, 1)
+        self.assertFalse(json.loads(failed.stdout)["passed"])
+
 
 class TierEvalRunnerTests(unittest.TestCase):
     def test_tier_accuracy_and_deep_slices(self):
@@ -322,6 +360,33 @@ class TierEvalRunnerTests(unittest.TestCase):
         result = mod.evaluate(naive)
         self.assertFalse(result["passed"])
         self.assertLess(result["single_file_auth_deep"]["accuracy"], 1.0)
+
+    def test_tier_eval_rejects_incomplete_and_invalid_predictions(self):
+        mod = _load("tiereval_strict", ROOT / "benchmarks/runner/tier_eval.py")
+        cases = mod.load_cases()
+        predictions = {case["id"]: case["expect"] for case in cases}
+        predictions.pop(next(iter(predictions)))
+        with self.assertRaisesRegex(ValueError, "cover every case"):
+            mod.evaluate(predictions)
+        predictions = {case["id"]: case["expect"] for case in cases}
+        predictions["unexpected-case"] = "direct"
+        with self.assertRaisesRegex(ValueError, "cover every case"):
+            mod.evaluate(predictions)
+        predictions = {case["id"]: case["expect"] for case in cases}
+        predictions[next(iter(predictions))] = "unsafe"
+        with self.assertRaisesRegex(ValueError, "invalid levels"):
+            mod.evaluate(predictions)
+
+    def test_tier_eval_cli_rejects_duplicates_and_fails_threshold(self):
+        script = ROOT / "benchmarks/runner/tier_eval.py"
+        mod = _load("tiereval_cli", script)
+        rows = [{"id": case["id"], "predicted": case["expect"]} for case in mod.load_cases()]
+        duplicate = _run_prediction_cli(script, rows + [rows[0]])
+        self.assertEqual(duplicate.returncode, 2)
+        self.assertIn("duplicates prediction", duplicate.stdout)
+        failed = _run_prediction_cli(script, [{"id": row["id"], "predicted": "direct"} for row in rows])
+        self.assertEqual(failed.returncode, 1)
+        self.assertFalse(json.loads(failed.stdout)["passed"])
 
 
 if __name__ == "__main__":

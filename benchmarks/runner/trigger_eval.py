@@ -20,10 +20,14 @@ ROOT = Path(__file__).resolve().parents[2]
 def load_ground_truth():
     data = json.loads((ROOT / "eval/trigger-eval.json").read_text())
     truth = {}
-    for item in data.get("intended_activations", []):
-        truth[item["input"]] = True
-    for item in data.get("non_activations", []):
-        truth[item["input"]] = False
+    for field, expected in (("intended_activations", True), ("non_activations", False)):
+        for item in data.get(field, []):
+            if (not isinstance(item, dict) or not isinstance(item.get("input"), str)
+                    or type(item.get("expect")) is not bool or item["expect"] is not expected):
+                raise ValueError(f"{field} contains an invalid ground-truth case")
+            if item["input"] in truth:
+                raise ValueError(f"trigger ground truth duplicates input {item['input']!r}")
+            truth[item["input"]] = expected
     near_miss_markers = ("regex", "summarize", "stack trace", "do not change",
                          "difference between", "configure my editor")
     near_miss = {inp for inp in truth if not truth[inp] and
@@ -31,8 +35,33 @@ def load_ground_truth():
     return truth, near_miss
 
 
+def load_predictions(path: str) -> dict:
+    predictions = {}
+    for line_number, line in enumerate(Path(path).read_text(encoding="utf-8").splitlines(), 1):
+        if not line.strip():
+            continue
+        row = json.loads(line)
+        if not isinstance(row, dict) or not isinstance(row.get("input"), str):
+            raise ValueError(f"line {line_number} must contain a string input and boolean prediction")
+        item, predicted = row["input"], row.get("predicted")
+        if item in predictions:
+            raise ValueError(f"line {line_number} duplicates prediction input {item!r}")
+        if type(predicted) is not bool:
+            raise ValueError(f"line {line_number} prediction must be true or false")
+        predictions[item] = predicted
+    return predictions
+
+
 def evaluate(predictions: dict) -> dict:
     truth, near_miss = load_ground_truth()
+    if not isinstance(predictions, dict) or any(not isinstance(key, str) for key in predictions):
+        raise ValueError("predictions must be an object keyed by trigger input")
+    missing, extra = set(truth) - set(predictions), set(predictions) - set(truth)
+    if missing or extra:
+        raise ValueError(f"predictions must cover every trigger input exactly once; missing={len(missing)}, extra={len(extra)}")
+    invalid = [item for item, value in predictions.items() if type(value) is not bool]
+    if invalid:
+        raise ValueError(f"predictions must be booleans; invalid inputs: {invalid[:3]}")
     intended = [inp for inp, exp in truth.items() if exp]
     non = [inp for inp, exp in truth.items() if not exp]
     near = [inp for inp in non if inp in near_miss]
@@ -60,13 +89,13 @@ def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--predictions", required=True)
     args = parser.parse_args()
-    predictions = {}
-    for line in Path(args.predictions).read_text().splitlines():
-        if line.strip():
-            row = json.loads(line)
-            predictions[row["input"]] = bool(row["predicted"])
-    print(json.dumps(evaluate(predictions), indent=2))
-    return 0
+    try:
+        result = evaluate(load_predictions(args.predictions))
+    except (OSError, UnicodeError, ValueError, KeyError, TypeError) as error:
+        print(json.dumps({"error": str(error), "passed": False}))
+        return 2
+    print(json.dumps(result, indent=2))
+    return 0 if result["passed"] else 1
 
 
 if __name__ == "__main__":
