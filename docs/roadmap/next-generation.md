@@ -31,8 +31,10 @@ is complete.
   the host hook threat model (see F5 in the [failure atlas](../research/failure-atlas.md)).
 - [ ] #74 Rule-precedence audit: migrate checkable rules from skill prose to
   enforcement (Harness-IF: skill text is the lowest-precedence surface).
-- [ ] #75 Scaffold-metric gaps: tokens-per-solve, time-to-solve, failure
-  fingerprints in `metrics.py`.
+- [x] #75 Scaffold metrics: solved-token cost, time to first validator PASS,
+  and episode-level failure fingerprints, with fixture coverage and explicit
+  n/a handling. These metrics add measurement support; comparative results
+  remain blocked until an eligible paired study is run.
 - [ ] #76 Corpus contamination-hygiene infra (canaries, provenance registry, CI).
 - [ ] #77 Hidden-test artifact hardening (private worktree root + scrub).
 - [ ] #78 OpenCode completion-event gap (write/shell after-events for freshness).
