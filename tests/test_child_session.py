@@ -155,6 +155,13 @@ class DeriveTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             derive_child_contract(PARENT, scope=["."], criteria=[], mode="implement")
 
+    def test_forbidden_scope_is_inherited_and_cannot_be_delegated_into(self):
+        parent = dict(PARENT, forbidden_scope=["secrets"])
+        child = derive_child_contract(parent, scope=["src"], criteria=["AC1"], mode="implement")
+        self.assertEqual(child["forbidden_scope"], ["secrets"])
+        with self.assertRaisesRegex(ValueError, "forbidden"):
+            derive_child_contract(parent, scope=["secrets"], criteria=["AC1"], mode="implement")
+
 
 class HandoffTests(unittest.TestCase):
     def setUp(self):

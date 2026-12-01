@@ -782,7 +782,8 @@ def cmd_guard(args: argparse.Namespace) -> int:
     reads = _load_opencode_reads(contract_path, session_id) if envelope.host == "opencode" else set()
     decision, reason = evaluate_action(
         action, mode=normalize_mode(contract.get("mode", "implement")),
-        allowed_scope=contract.get("allowed_write_scope", []), reads=reads,
+        allowed_scope=contract.get("allowed_write_scope", []),
+        forbidden_scope=contract.get("forbidden_scope", []), reads=reads,
         failed_fingerprints=set(), roots=workspace_roots(envelope),
         fingerprint=action_fingerprint(envelope.tool, envelope.args))
     out = {"decision": "deny" if decision == "force_ask" else decision,

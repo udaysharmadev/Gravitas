@@ -33,7 +33,7 @@
     },
     "budget_profile": { "type": "string", "enum": ["eco", "balanced", "deep", "team"] },
     "allowed_write_scope": { "type": "array", "items": { "type": "string" } },
-    "forbidden_scope": { "type": "array", "items": { "type": "string" } },
+    "forbidden_scope": { "type": "array", "items": { "type": "string" }, "description": "Mutation targets inside these paths are denied even when allowed_write_scope permits them." },
     "validators": {
       "type": "array",
       "items": {
