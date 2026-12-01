@@ -29,8 +29,9 @@ is complete.
 - [x] #59 Unenumerable classified shell mutations append unknown-path writes
   and invalidate stale evidence; path-level scope containment remains outside
   the host hook threat model (see F5 in the [failure atlas](../research/failure-atlas.md)).
-- [ ] #74 Rule-precedence audit: migrate checkable rules from skill prose to
-  enforcement (Harness-IF: skill text is the lowest-precedence surface).
+- [ ] #74 Rule-precedence audit: [register](../rule-precedence.md) published;
+  checkable gaps still need three tested migrations and remove-the-text spot
+  checks.
 - [x] #75 Scaffold metrics: solved-token cost, time to first validator PASS,
   and episode-level failure fingerprints, with fixture coverage and explicit
   n/a handling. These metrics add measurement support; comparative results
