@@ -30,6 +30,25 @@
     "functional_solve": {"type": "boolean"},
     "false_completion": {"type": "boolean"},
     "infrastructure_failure": {"type": "boolean"},
+    "started_at": {
+      "type": "string",
+      "format": "date-time",
+      "description": "Offset-aware episode start used with evidence_events to compute time to first validator PASS."
+    },
+    "evidence_events": {
+      "type": "array",
+      "description": "Optional timestamped evidence.jsonl rows copied into the episode; absent or incomplete rows produce n/a latency.",
+      "items": {
+        "type": "object",
+        "required": ["source", "timestamp"],
+        "properties": {
+          "source": {"type": "string", "minLength": 1},
+          "timestamp": {"type": "string", "format": "date-time"},
+          "verdict": {"type": "string", "enum": ["PASS", "FAIL", "INVALID"]}
+        },
+        "additionalProperties": true
+      }
+    },
     "run_index": {"type": "integer", "minimum": 1},
     "evidence_kind": {"type": "string", "enum": ["smoke", "synthetic", "repository"]},
     "provenance": {

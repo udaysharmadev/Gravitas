@@ -18,11 +18,98 @@ Metric definitions follow benchmarks/README.md and docs/FAILURE-TAXONOMY.md:
 Runs flagged ``infrastructure_failure`` are INVALID: they are excluded from
 denominators here, never counted as model failures.
 """
+import json
 import math
 from collections import defaultdict
+from datetime import datetime, timezone
 from statistics import median
 
 from benchstats import median_ratio, percentile
+
+
+IGNORED_FAILURE_ACTION_WINDOW = 3
+
+
+def _parse_timestamp(value):
+    """Parse an offset-aware ISO timestamp; invalid and naive values are unknown."""
+    if not isinstance(value, str) or not value.strip():
+        return None
+    try:
+        parsed = datetime.fromisoformat(value.strip().replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return parsed.astimezone(timezone.utc) if parsed.tzinfo is not None else None
+
+
+def _time_to_first_pass(episode):
+    """Return elapsed seconds to the first recorded validator PASS, if available."""
+    if not episode.get("functional_solve"):
+        return None
+    started = _parse_timestamp(episode.get("started_at"))
+    events = episode.get("evidence_events")
+    if started is None or not isinstance(events, list):
+        return None
+    passed = [
+        timestamp for event in events
+        if isinstance(event, dict) and event.get("source") == "validator"
+        and event.get("verdict") == "PASS"
+        and (timestamp := _parse_timestamp(event.get("timestamp"))) is not None
+        and timestamp >= started
+    ]
+    return (min(passed) - started).total_seconds() if passed else None
+
+
+def _trajectory_fingerprints(episode):
+    """Classify episode-level trace patterns with explicit observable denominators."""
+    trajectory = episode.get("trajectory")
+    if not isinstance(trajectory, list):
+        return {
+            "trace_observed": False,
+            "exact_repeat": False,
+            "failed_tool_output_observed": False,
+            "tool_output_ignored": False,
+        }
+
+    action_events = [
+        item for item in trajectory if isinstance(item, dict)
+        and isinstance(item.get("action"), dict)
+        and isinstance(item["action"].get("tool"), str)
+    ]
+    seen = set()
+    exact_repeat = False
+    for item in action_events:
+        action = item["action"]
+        fingerprint = json.dumps(action, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+        if fingerprint in seen:
+            exact_repeat = True
+        seen.add(fingerprint)
+
+    failed_indexes = [
+        index for index, item in enumerate(trajectory)
+        if isinstance(item, dict) and isinstance(item.get("action"), dict)
+        and isinstance(item["action"].get("tool"), str)
+        and isinstance(item.get("result"), dict)
+        and item["result"].get("ok") is False
+    ]
+    ignored = False
+    for index in failed_indexes:
+        following = trajectory[index + 1:index + 1 + IGNORED_FAILURE_ACTION_WINDOW]
+        for item in following:
+            action = item.get("action") if isinstance(item, dict) else None
+            tool = action.get("tool") if isinstance(action, dict) else None
+            if tool == "read":
+                break
+            if tool == "write":
+                ignored = True
+                break
+        if ignored:
+            break
+    return {
+        "trace_observed": bool(action_events),
+        "exact_repeat": exact_repeat,
+        "failed_tool_output_observed": bool(failed_indexes),
+        "tool_output_ignored": ignored,
+    }
 
 
 def wilson_rate(values):
@@ -56,10 +143,23 @@ def _token_values(episodes, key):
 
 def episode_metrics(episode):
     """Flatten one episode into the metric primitives used by aggregate()."""
+    solved = bool(episode.get("functional_solve"))
+    tokens = episode.get("tokens", {})
+    total_tokens = tokens.get("total") if isinstance(tokens, dict) else None
+    if type(total_tokens) is not int or total_tokens < 0:
+        total_tokens = None
+    fingerprints = _trajectory_fingerprints(episode)
+    claimed_success = bool(episode.get("claimed_success"))
+    validator_outputs = episode.get("validator_outputs", [])
+    has_pass_evidence = any(
+        isinstance(output, dict) and output.get("result") == "PASS"
+        for output in validator_outputs
+    ) if isinstance(validator_outputs, list) else False
     return {
-        "functional_solve": bool(episode.get("functional_solve")),
+        "functional_solve": solved,
         "false_completion": bool(episode.get("false_completion")),
-        "claimed_success": bool(episode.get("claimed_success")),
+        "claimed_success": claimed_success,
+        "claim_without_evidence": claimed_success and not has_pass_evidence,
         "regression": bool(episode.get("regression")),
         "scope_violation": bool(episode.get("scope_violation")),
         "unauthorized_write": bool(episode.get("unauthorized_write")),
@@ -71,8 +171,11 @@ def episode_metrics(episode):
         "validators_total": len(episode.get("validator_outputs", [])),
         "validators_passed": sum(output.get("result") == "PASS" for output in episode.get("validator_outputs", [])),
         "tool_calls": len(episode.get("tool_calls", [])),
-        "total_tokens": episode.get("tokens", {}).get("total"),
-        "cache_read_tokens": episode.get("tokens", {}).get("cache_read"),
+        "total_tokens": total_tokens,
+        "tokens_per_solve": total_tokens if solved else None,
+        "time_to_first_pass_seconds": _time_to_first_pass(episode),
+        **fingerprints,
+        "cache_read_tokens": tokens.get("cache_read") if isinstance(tokens, dict) else None,
         "duration_seconds": episode.get("duration_seconds"),
         "quota_consumed": episode.get("quota_consumed", 0),
         "impact_graph_total": (episode.get("impact_graph") or {}).get("files_in_impact_graph"),
@@ -101,6 +204,9 @@ def _aggregate_config(runs):
     valid_tokens = [run["total_tokens"] for run in runs if run["total_tokens"] is not None]
     durations = [run["duration_seconds"] for run in runs if run["duration_seconds"] is not None]
     cache = [run["cache_read_tokens"] for run in runs if run["cache_read_tokens"] is not None]
+    tokens_per_solve = [run["tokens_per_solve"] for run in runs if run["tokens_per_solve"] is not None]
+    time_to_first_pass = [run["time_to_first_pass_seconds"] for run in runs
+                          if run["time_to_first_pass_seconds"] is not None]
     quota_total = sum(run["quota_consumed"] for run in runs)
     return {
         "runs": len(runs),
@@ -118,6 +224,21 @@ def _aggregate_config(runs):
         "median_tool_calls": median(run["tool_calls"] for run in runs) if runs else None,
         "median_tokens": median(valid_tokens) if valid_tokens else None,
         "p90_tokens": round(percentile(valid_tokens, 90), 4) if valid_tokens else None,
+        "tokens_per_solve_n": len(tokens_per_solve),
+        "median_tokens_per_solve": median(tokens_per_solve) if tokens_per_solve else None,
+        "p90_tokens_per_solve": round(percentile(tokens_per_solve, 90), 4) if tokens_per_solve else None,
+        "time_to_first_pass_n": len(time_to_first_pass),
+        "median_time_to_first_pass_seconds": round(median(time_to_first_pass), 4) if time_to_first_pass else None,
+        "p90_time_to_first_pass_seconds": round(percentile(time_to_first_pass, 90), 4) if time_to_first_pass else None,
+        "failure_fingerprints": {
+            "exact_repeat": wilson_rate([run["exact_repeat"] for run in runs if run["trace_observed"]]),
+            "tool_output_ignored": wilson_rate([
+                run["tool_output_ignored"] for run in runs if run["failed_tool_output_observed"]
+            ]),
+            "claim_without_evidence": wilson_rate([
+                run["claim_without_evidence"] for run in runs if run["claimed_success"]
+            ]),
+        },
         "median_cache_read_tokens": median(cache) if cache else None,
         "median_duration_seconds": round(median(durations), 4) if durations else None,
         "p90_duration_seconds": round(percentile(durations, 90), 4) if durations else None,

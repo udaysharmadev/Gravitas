@@ -24,6 +24,20 @@ GravitasBench does not measure answers. It measures episodes: complete task traj
 | False Completion Rate | FCR | claimed_but_failed / all_claimed | Did the agent claim done when it wasn't? |
 | Evidence Integrity | EI | verified_successes / claimed_successes | Are completion claims backed by evidence? |
 | Solves per Quota Unit | SQE | successful_tasks / quota_consumed | Efficiency: reliability per quota unit |
+| Tokens per Solve | — | median and p90 total tokens over solved valid episodes | What did successful runs cost? |
+| Time to First PASS | — | median and p90 from `started_at` to first timestamped validator PASS | How long until recorded verification succeeded? |
+| Failure Fingerprints | — | episode rates for repeated tool+args, ignored failed output, and claims without PASS evidence | Which process failures occurred? |
+
+First-PASS latency requires offset-aware `started_at` plus timestamped
+`evidence_events` copied from `evidence.jsonl`; it is `n/a` when those records
+are absent or incomplete. Episode duration is not used as a substitute. An
+ignored-output fingerprint is a write within the next three trajectory
+actions after a failed tool result, with no intervening read. Its rate is over
+episodes with a failed tool result; repeat rate is over episodes with at least
+one recorded tool action; claim-without-evidence rate is over claimed successes. INVALID
+episodes are excluded from all rates. The current runners do not export start
+times or evidence ledger events, so they show `n/a` for first-PASS latency
+until those timestamped rows are provided with an episode.
 
 ## Cross-Model Reference (exploratory, not the primary metric)
 
@@ -108,11 +122,16 @@ python3 -m venv .venv
 # 5. Validate results
 .venv/bin/python benchmarks/runner/validate.py --episodes benchmarks/results/
 
-# 6. Compare matched configurations only after collecting paired runs
+# 6. Compare one matched pair after collecting paired runs
 .venv/bin/python benchmarks/runner/compare.py \
   --episodes benchmarks/results/ \
   --baseline baseline-flash \
   --treatment gravitas-native-flash
+
+# Or render a descriptive matrix for every valid configuration pair
+.venv/bin/python benchmarks/runner/compare.py \
+  --episodes benchmarks/results/ \
+  --all-pairs
 
 # 7. Audit schemas, registry cardinality, and trigger-eval data
 .venv/bin/python benchmarks/runner/audit.py
