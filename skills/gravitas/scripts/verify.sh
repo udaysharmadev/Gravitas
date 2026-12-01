@@ -49,11 +49,33 @@ detect_language() {
     echo "go"
     return
   fi
+  # Kotlin before Java: a Gradle/Maven project with .kt/.kts sources is
+  # Kotlin, not Java. build.gradle.kts / settings.gradle.kts imply Kotlin.
+  if [ -f "build.gradle.kts" ] || [ -f "settings.gradle.kts" ]; then
+    echo "kotlin"
+    return
+  fi
   if [ -f "pom.xml" ] || [ -f "build.gradle" ]; then
+    if find . -name "*.kt" -not -path "./.git/*" -print -quit 2>/dev/null | grep -q .; then
+      echo "kotlin"
+      return
+    fi
     echo "java"
     return
   fi
-  if [ -f "*.csproj" ] || [ -f "*.sln" ]; then
+  if [ -f "Package.swift" ] || compgen -G "*.xcodeproj" >/dev/null || compgen -G "*.xcworkspace" >/dev/null; then
+    echo "swift"
+    return
+  fi
+  if [ -f "pubspec.yaml" ]; then
+    if grep -qE "sdk:[[:space:]]*flutter" pubspec.yaml 2>/dev/null || grep -qE "^[[:space:]]*flutter:[[:space:]]*$" pubspec.yaml 2>/dev/null; then
+      echo "flutter"
+    else
+      echo "dart"
+    fi
+    return
+  fi
+  if compgen -G "*.csproj" >/dev/null || compgen -G "*.sln" >/dev/null; then
     echo "csharp"
     return
   fi
@@ -266,6 +288,218 @@ verify_go() {
 }
 
 # ============================================================
+# Kotlin (Gradle / Android / Maven)
+# ============================================================
+
+# Gradle wrapper preferred over a system Gradle; Android projects run the
+# unit-test task, JVM/Multiplatform projects run `test`. detekt / ktlint
+# run only when declared in the build file (or standalone ktlint installed).
+verify_kotlin() {
+  log_info "Running Kotlin verification chain..."
+  echo ""
+
+  if [ -x "./gradlew" ]; then
+    GRADLE="./gradlew"
+  elif command -v gradle &>/dev/null; then
+    GRADLE="gradle"
+  else
+    GRADLE=""
+  fi
+
+  log_info "Step 1/2: Lint (detekt / ktlint, only when declared)"
+  if [ -n "$GRADLE" ] && grep -q "detekt" build.gradle build.gradle.kts 2>/dev/null; then
+    if output=$($GRADLE detekt 2>&1); then
+      log_pass "Lint: detekt clean"
+    else
+      log_fail "Lint FAILED (detekt)"
+      echo "$output" | head -20
+    fi
+  elif [ -n "$GRADLE" ] && grep -q "ktlint" build.gradle build.gradle.kts 2>/dev/null; then
+    if output=$($GRADLE ktlintCheck 2>&1); then
+      log_pass "Lint: ktlintCheck clean"
+    else
+      log_fail "Lint FAILED (ktlintCheck)"
+      echo "$output" | head -20
+    fi
+  elif command -v ktlint &>/dev/null; then
+    if output=$(ktlint 2>&1); then
+      log_pass "Lint: ktlint clean"
+    else
+      log_fail "Lint FAILED (ktlint)"
+      echo "$output" | head -20
+    fi
+  else
+    log_warn "No detekt/ktlint declared or installed — skipping lint"
+  fi
+
+  log_info "Step 2/2: Tests"
+  if [ -n "$GRADLE" ]; then
+    if grep -q "com.android" build.gradle build.gradle.kts 2>/dev/null || [ -f "AndroidManifest.xml" ] || [ -f "src/main/AndroidManifest.xml" ]; then
+      if output=$($GRADLE testDebugUnitTest 2>&1); then
+        log_pass "Tests: testDebugUnitTest passed"
+      else
+        log_fail "Tests FAILED (testDebugUnitTest)"
+        echo "$output" | tail -30
+      fi
+    elif output=$($GRADLE test 2>&1); then
+      log_pass "Tests: gradle test passed"
+    else
+      log_fail "Tests FAILED (gradle test)"
+      echo "$output" | tail -30
+    fi
+  elif [ -f "pom.xml" ]; then
+    if [ -x "./mvnw" ]; then
+      MVN="./mvnw"
+    else
+      MVN="mvn"
+    fi
+    if output=$($MVN test 2>&1); then
+      log_pass "Tests: mvn test passed"
+    else
+      log_fail "Tests FAILED (mvn test)"
+      echo "$output" | tail -30
+    fi
+  else
+    log_fail "No Gradle wrapper/system Gradle or Maven wrapper found — cannot verify Kotlin project"
+  fi
+}
+
+# ============================================================
+# Swift (SwiftPM & Xcode)
+# ============================================================
+
+# Discovers an Xcode scheme via `xcodebuild -list -json`, preferring a
+# test-sounding scheme; scheme names are never guessed. Prints the scheme
+# or nothing.
+discover_xcode_scheme() {
+  if ! command -v xcodebuild &>/dev/null; then
+    return 0
+  fi
+  if ! command -v python3 &>/dev/null; then
+    return 0
+  fi
+  xcodebuild -list -json 2>/dev/null | python3 -c '
+import json, sys
+try:
+    data = json.load(sys.stdin)
+except Exception:
+    sys.exit(0)
+schemes = []
+for section in ("project", "workspace"):
+    schemes.extend(data.get(section, {}).get("schemes", []) or [])
+for scheme in schemes:
+    if "test" in scheme.lower():
+        print(scheme)
+        sys.exit(0)
+if schemes:
+    print(schemes[0])
+' 2>/dev/null || true
+}
+
+verify_swift() {
+  log_info "Running Swift verification chain..."
+  echo ""
+
+  log_info "Step 1/3: Lint (swiftlint, only when configured)"
+  if [ -f ".swiftlint.yml" ] && command -v swiftlint &>/dev/null; then
+    if output=$(swiftlint lint --strict 2>&1); then
+      log_pass "Lint: swiftlint clean"
+    else
+      log_fail "Lint FAILED (swiftlint)"
+      echo "$output" | head -20
+    fi
+  else
+    log_warn "No .swiftlint.yml / swiftlint found — skipping lint"
+  fi
+
+  if [ -f "Package.swift" ]; then
+    log_info "Step 2/3: Build (swift build)"
+    if ! command -v swift &>/dev/null; then
+      log_fail "swift toolchain not found — cannot verify SwiftPM project"
+      return
+    fi
+    if output=$(swift build 2>&1); then
+      log_pass "Build: clean"
+    else
+      log_fail "Build FAILED (swift build)"
+      echo "$output" | head -20
+    fi
+
+    log_info "Step 3/3: Tests (swift test)"
+    if output=$(swift test 2>&1); then
+      log_pass "Tests: swift test passed"
+    else
+      log_fail "Tests FAILED (swift test)"
+      echo "$output" | tail -30
+    fi
+  elif compgen -G "*.xcodeproj" >/dev/null || compgen -G "*.xcworkspace" >/dev/null; then
+    log_info "Step 2/3: Tests (xcodebuild, discovered scheme)"
+    SCHEME=$(discover_xcode_scheme)
+    if [ -z "$SCHEME" ]; then
+      log_fail "No xcodebuild toolchain or no discoverable scheme — cannot verify Xcode project (no pass claimed)"
+      return
+    fi
+    log_info "Discovered scheme: $SCHEME"
+    if output=$(xcodebuild test -scheme "$SCHEME" 2>&1); then
+      log_pass "Tests: xcodebuild test -scheme $SCHEME passed"
+    else
+      log_fail "Tests FAILED (xcodebuild test -scheme $SCHEME)"
+      echo "$output" | tail -30
+    fi
+  else
+    log_fail "No Package.swift or Xcode project found — cannot verify Swift project"
+  fi
+}
+
+# ============================================================
+# Dart & Flutter
+# ============================================================
+
+# Shared Dart/Flutter chain: `<tool> analyze`, then `<tool> test` -- but
+# the test step is skipped cleanly with a warning when no *_test.dart
+# exists under test/.
+verify_dart_like() {
+  local tool="$1"   # dart | flutter
+  local label="$2"  # Dart | Flutter
+
+  log_info "Running $label verification chain..."
+  echo ""
+
+  if ! command -v "$tool" &>/dev/null; then
+    log_fail "$tool toolchain not found — cannot verify $label project"
+    return
+  fi
+
+  log_info "Step 1/2: Analyze ($tool analyze)"
+  if output=$($tool analyze 2>&1); then
+    log_pass "Analyze: clean"
+  else
+    log_fail "Analyze FAILED ($tool analyze)"
+    echo "$output" | head -20
+  fi
+
+  log_info "Step 2/2: Tests ($tool test)"
+  if find test -name "*_test.dart" -print -quit 2>/dev/null | grep -q .; then
+    if output=$($tool test 2>&1); then
+      log_pass "Tests: $tool test passed"
+    else
+      log_fail "Tests FAILED ($tool test)"
+      echo "$output" | tail -30
+    fi
+  else
+    log_warn "No *_test.dart under test/ — skipping test step"
+  fi
+}
+
+verify_dart() {
+  verify_dart_like dart Dart
+}
+
+verify_flutter() {
+  verify_dart_like flutter Flutter
+}
+
+# ============================================================
 # Run detection
 # ============================================================
 
@@ -274,9 +508,13 @@ case "$LANG" in
   python|py) verify_python ;;
   rust|rs) verify_rust ;;
   go) verify_go ;;
+  kotlin|kt) verify_kotlin ;;
+  swift) verify_swift ;;
+  dart) verify_dart ;;
+  flutter) verify_flutter ;;
   *)
     log_warn "Language '$LANG' not auto-detected or supported yet."
-    log_info "Supported: typescript, python, rust, go"
+    log_info "Supported: typescript, python, rust, go, kotlin, swift, dart, flutter"
     log_info "Usage: bash verify.sh typescript"
     echo ""
     echo "VERDICT: UNKNOWN — language not identified"

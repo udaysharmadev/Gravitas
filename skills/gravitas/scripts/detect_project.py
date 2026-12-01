@@ -6,6 +6,7 @@ Detects the project language and discovers project-declared validators
 """
 import json
 import os
+import re
 import sys
 from pathlib import Path
 
@@ -23,8 +24,18 @@ LANGUAGE_MARKERS = {
     "python": ["pyproject.toml", "setup.py", "requirements.txt", "poetry.lock"],
     "rust": ["Cargo.toml"],
     "go": ["go.mod"],
+    # Kotlin is checked before Java: a Gradle/Maven project with .kt/.kts
+    # sources is Kotlin, not Java. build.gradle.kts / settings.gradle.kts
+    # alone already imply Kotlin (Kotlin DSL); build.gradle / pom.xml only
+    # imply Kotlin when .kt/.kts sources exist (see detect_language).
+    "kotlin": ["build.gradle.kts", "settings.gradle.kts"],
     "java": ["pom.xml", "build.gradle"],
-    "csharp": [".csproj", ".sln"],
+    "csharp": ["*.csproj", "*.sln"],
+    "swift": ["Package.swift", "*.xcodeproj", "*.xcworkspace"],
+    # pubspec.yaml covers both: detect_language distinguishes Flutter from
+    # pure Dart by the pubspec content (flutter: / sdk: flutter).
+    "flutter": ["pubspec.yaml"],
+    "dart": ["pubspec.yaml"],
     "ruby": ["Gemfile"],
     "php": ["composer.json"],
 }
@@ -35,20 +46,82 @@ TEST_MARKERS = {
     "rust": ["tests/"],
     "go": ["*_test.go"],
     "java": ["src/test/"],
+    "kotlin": ["src/test/", "src/commonTest/", "*Test.kt"],
+    "swift": ["Tests/", "*Tests.swift"],
+    "dart": ["test/", "*_test.dart", "integration_test/"],
+    "flutter": ["test/", "*_test.dart", "integration_test/"],
 }
+
+# Directories never counted as source (build outputs, dependency caches).
+EXCLUDE_DIRS = {
+    "node_modules", ".git", "__pycache__", "target", "dist", "build",
+    ".gradle", ".build", "DerivedData", ".swiftpm", ".dart_tool",
+    ".symlinks", "Pods",
+}
+
+
+def _has_kotlin_sources(root: Path) -> bool:
+    """True when .kt/.kts sources exist outside excluded build dirs."""
+    for ext in (".kt", ".kts"):
+        for path in root.rglob(f"*{ext}"):
+            if not any(ex in path.parts for ex in EXCLUDE_DIRS):
+                return True
+    return False
+
+
+def _uses_flutter(root: Path) -> bool:
+    """True when pubspec.yaml declares the Flutter SDK.
+
+    A `flutter:` key under dependencies (usually `sdk: flutter`) means the
+    package is a Flutter package; anything else with a pubspec.yaml is
+    pure Dart.
+    """
+    pubspec = root / "pubspec.yaml"
+    try:
+        text = pubspec.read_text(encoding="utf-8", errors="ignore")
+    except OSError:
+        return False
+    if re.search(r"sdk:\s*flutter\b", text):
+        return True
+    return bool(re.search(r"(?m)^\s*flutter:\s*$", text))
+
+
+def _marker_matches(root: Path, marker: str) -> bool:
+    """True when a marker matches at the root or recursively.
+
+    Glob markers ("*.csproj", "*.xcodeproj", ...) match at any depth
+    including the root itself; plain markers are root-level files/dirs.
+    """
+    if marker.startswith("*"):
+        return any(root.rglob(marker))
+    return (root / marker).exists()
 
 
 def detect_language(root: Path) -> str:
     for lang, markers in LANGUAGE_MARKERS.items():
         for marker in markers:
-            if marker.startswith("*"):
-                ext = marker[1:]
-                matches = list(root.rglob(f"*{ext}"))
-                if matches:
-                    return lang
-            elif (root / marker).exists():
-                return lang
+            if not _marker_matches(root, marker):
+                continue
+            if lang == "java" and marker in ("pom.xml", "build.gradle"):
+                # Gradle/Maven + Kotlin sources => Kotlin, not Java.
+                if _has_kotlin_sources(root):
+                    return "kotlin"
+            if lang in ("flutter", "dart") and marker == "pubspec.yaml":
+                return "flutter" if _uses_flutter(root) else "dart"
+            return lang
     return "unknown"
+
+
+def has_tests(root: Path, language: str) -> bool:
+    """True when test markers for the language (or generic test dirs) exist."""
+    for marker in TEST_MARKERS.get(language, []):
+        if _marker_matches(root, marker):
+            return True
+    return (
+        (root / "tests").exists()
+        or (root / "test").exists()
+        or (root / "spec").exists()
+    )
 
 
 def count_source_files(root: Path, language: str) -> int:
@@ -58,13 +131,17 @@ def count_source_files(root: Path, language: str) -> int:
         "rust": [".rs"],
         "go": [".go"],
         "java": [".java"],
+        "kotlin": [".kt", ".kts"],
         "csharp": [".cs"],
+        "swift": [".swift"],
+        "dart": [".dart"],
+        "flutter": [".dart"],
         "ruby": [".rb"],
         "php": [".php"],
     }.get(language, [])
 
     count = 0
-    exclude = {"node_modules", ".git", "__pycache__", "target", "dist", "build"}
+    exclude = EXCLUDE_DIRS
     for ext in extensions:
         for path in root.rglob(f"*{ext}"):
             if not any(ex in path.parts for ex in exclude):
@@ -88,14 +165,14 @@ def main():
 
     language = detect_language(root)
     source_count = count_source_files(root, language)
-    has_tests = (root / "tests").exists() or (root / "test").exists() or (root / "spec").exists()
+    has_tests_flag = has_tests(root, language)
     catalog = discover_validators(root) if _DISCOVERY else {"validators": [], "ci": []}
-    suggested_budget = suggest_budget(source_count, has_tests)
+    suggested_budget = suggest_budget(source_count, has_tests_flag)
 
     result = {
         "language": language,
         "source_files": source_count,
-        "has_tests": has_tests,
+        "has_tests": has_tests_flag,
         "validators": catalog["validators"],
         "ci": catalog.get("ci", []),
         "suggested_budget": suggested_budget,

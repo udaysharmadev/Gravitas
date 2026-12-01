@@ -74,6 +74,21 @@ go test ./... -cover 2>&1        # coverage
 ./mvnw verify 2>&1               # full chain
 ```
 
+### Kotlin (Gradle / Android)
+```bash
+# Detection: build.gradle.kts / settings.gradle.kts, or build.gradle /
+# pom.xml when .kt/.kts sources exist (checked before Java so Kotlin
+# projects are never misclassified as java).
+./gradlew test 2>&1              # JVM / Multiplatform (wrapper preferred)
+./gradlew testDebugUnitTest 2>&1 # Android projects
+./mvnw test 2>&1                 # Maven fallback (pom.xml)
+
+# Linters run only when declared in the build file:
+./gradlew detekt 2>&1            # when detekt is configured
+./gradlew ktlintCheck 2>&1       # when ktlint is configured
+ktlint 2>&1                      # standalone ktlint, when installed
+```
+
 ### C#
 ```bash
 dotnet build --no-restore 2>&1
@@ -94,9 +109,38 @@ composer test 2>&1
 
 ### Swift
 ```bash
+# SwiftPM
 swift build 2>&1
 swift test 2>&1
+
+# Lint, only when configured (.swiftlint.yml) and swiftlint is installed:
+swiftlint lint --strict 2>&1
+
+# Xcode-only projects (*.xcodeproj / *.xcworkspace, no Package.swift):
+# discover the scheme -- never guess a scheme name.
+xcodebuild -list -json 2>&1
+xcodebuild test -scheme <discovered-scheme> 2>&1
+
+# If xcodebuild is unavailable (e.g. Linux) or no scheme can be listed,
+# report FAIL / unavailable honestly instead of faking a pass.
 ```
+
+### Dart / Flutter
+```bash
+# Detection: pubspec.yaml content decides -- a `flutter:` / `sdk: flutter`
+# dependency means Flutter, otherwise pure Dart. The same rule applies in
+# detect_project.py, verify.py, verify.sh, and run-checks.sh.
+
+# Flutter
+flutter analyze 2>&1
+flutter test 2>&1                # skipped cleanly with a warning when no
+                                 # *_test.dart exists under test/
+
+# Pure Dart
+dart analyze 2>&1
+dart test 2>&1                   # same skip rule as Flutter
+```
+
 
 ---
 
