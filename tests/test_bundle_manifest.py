@@ -43,6 +43,7 @@ CANONICAL_FILES = (
     ("plugins/gravitas-antigravity/hooks.json", "hooks.json"),
     ("schemas/evidence.schema.json", "scripts/evidence.schema.json"),
     ("schemas/policy-decision.schema.json", "scripts/policy-decision.schema.json"),
+    ("schemas/completion-receipt.schema.json", "scripts/completion-receipt.schema.json"),
 )
 
 
@@ -306,6 +307,7 @@ class TrackedBundleTests(unittest.TestCase):
                 "sys.path.insert(0, sys.argv[1])\n"
                 "from evidence_chain import append_evidence\n"
                 "from gravitas_policy import decide, validate_decision_record\n"
+                "from gravitas_proof import validate_receipt\n"
                 "try:\n"
                 "    append_evidence(Path(sys.argv[2]), {'source': 'read', 'file': 'x.py', 'unknown': True})\n"
                 "except ValueError as error:\n"
@@ -320,6 +322,13 @@ class TrackedBundleTests(unittest.TestCase):
                 "    print('bundle schemas enforced')\n"
                 "else:\n"
                 "    raise SystemExit('invalid policy record was accepted')\n"
+                "try:\n"
+                "    validate_receipt({})\n"
+                "except ValueError as error:\n"
+                "    assert 'completion receipt schema violation' in str(error)\n"
+                "    print('bundle receipt schema enforced')\n"
+                "else:\n"
+                "    raise SystemExit('invalid completion receipt was accepted')\n"
             )
             env = os.environ.copy()
             env["HOME"] = str(root / "home")
@@ -335,6 +344,7 @@ class TrackedBundleTests(unittest.TestCase):
             )
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             self.assertIn("bundle schemas enforced", result.stdout)
+            self.assertIn("bundle receipt schema enforced", result.stdout)
 
     def test_interpreter_check_precedes_bundle_deletion(self):
         script = (ROOT / "scripts" / "build-native-bundle.sh").read_text(encoding="utf-8")

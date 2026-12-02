@@ -30,6 +30,7 @@ system containment.
 | Mark claims that cannot be verified as uncertain. | B | `gravitas explain --json` and `gravitas proof --json` expose criterion and receipt states, including incomplete or unverified outcomes. There is no final-response linter that binds natural-language claims to those states. |
 | Emit a planning-policy record before risky or multi-file work. | B | `gravitas decide` emits machine-readable levels and reason codes, covered by `tests/test_policy.py::test_decide_command_emits_record`. The hook does not require a decision record before the first mutation. |
 | Emit policy decisions with a schema-constrained shape. | A | `decide` and `policy_record_for_contract` validate returned records against `schemas/policy-decision.schema.json`. See `tests/test_policy.py::test_generated_decision_records_match_published_schema` and `::test_policy_record_schema_enforcement_survives_rule_removal`. |
+| Validate every completion receipt against `schemas/completion-receipt.schema.json` before exporting or verifying it. | A | `build_receipt` validates exports and `verify_receipt` rejects invalid structures before digest comparison. See `tests/test_proof.py::test_schema_enforcement_survives_skill_rule_removal`. |
 | Store policy decisions in session state before non-trivial work. | B | The API returns a validated record, but the runtime does not persist or require it before the first mutation. |
 | Do not store hidden reasoning in arbitrary text or artifacts. | C | The append boundary rejects undeclared fields such as `reasoning`, but valid free-form fields can still contain text whose intent cannot be inferred reliably. This structural check does not inspect or certify prose. |
 | Emit a decision record before non-trivial actions. | B | The skill gives a checkable format, but no hook requires or validates that record before an action. |
@@ -63,13 +64,13 @@ Related completed work includes #58 reproducer binding and #80 re-verification
 after failure resolution. #65 remains an OpenCode host-observability gap; see
 the [host limits](hosts.md).
 
-Evidence-ledger writes and policy-decision output shapes now use published
-schemas at their runtime boundaries. Policy records are still not required to
-be persisted before an action. The remaining code migration validates the
-evidence-bound completion receipt. These checks can tighten machine-generated artifacts;
-they cannot certify the truth of arbitrary final prose or detect hidden
-reasoning in arbitrary text. Each migration requires a regression test and a
-remove-the-rule-text spot check before it is counted complete.
+Evidence-ledger writes, policy-decision output shapes, and evidence-bound
+completion receipts now use published schemas at their runtime boundaries.
+Policy records are still not required to be persisted before an action. These
+checks can tighten machine-generated artifacts; they cannot certify the truth
+of arbitrary final prose or detect hidden reasoning in arbitrary text. Each
+migration requires a regression test and a remove-the-rule-text spot check
+before it is counted complete.
 
 ## Remove-the-text spot check
 

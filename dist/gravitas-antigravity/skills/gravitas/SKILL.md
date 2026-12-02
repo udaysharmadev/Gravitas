@@ -120,6 +120,7 @@ VERDICT: FAIL -- [reason] with failing output
 ### Evidence records
 
 Validate every evidence entry against schemas/evidence.schema.json before appending it.
+Validate every completion receipt against schemas/completion-receipt.schema.json before exporting or verifying it.
 
 See `references/verification.md` for validator discovery and escalation
 (targeted -> neighborhood -> regression -> full CI).
