@@ -82,7 +82,7 @@ is complete.
 - [ ] #73 Developer-report corpus (anecdotal/reproduced/corroborated).
 
 ## Host integration
-- [ ] #65 OpenCode `tool.execute.after` payload audit across versions.
+- [ ] #65 OpenCode V1.18.23 payload contract and malformed-shape fixtures are tested; live cross-version host audits remain pending.
 
 ## Beginner-friendly
 - [ ] #66 Seeded reproducible benchmark task (offline MIT fixture and saved baseline report; hidden-evaluator custody and a raw solver episode remain pending).
