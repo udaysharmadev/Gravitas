@@ -506,10 +506,19 @@ class BenchmarkRunnerTests(unittest.TestCase):
                 cwd=root, capture_output=True, text=True, check=False,
             )
             self.assertEqual(smoke.returncode, 0)
+            before = {
+                path.relative_to(root): path.read_bytes()
+                for path in root.rglob("*") if path.is_file()
+            }
             # The withheld acceptance test fails against the broken fixture.
             hidden = implementation.run_hidden_validation(root, "BF-001")
             self.assertFalse(hidden["passed"])
             self.assertFalse((root / "tests" / "test_hidden_acceptance.py").exists())
+            after = {
+                path.relative_to(root): path.read_bytes()
+                for path in root.rglob("*") if path.is_file()
+            }
+            self.assertEqual(after, before)
             self.assertEqual(metadata["allowed_write_scope"], ["src/target.py"])
             self.assertEqual(len(metadata["hidden_validator_hash"]), 64)
 
@@ -538,6 +547,60 @@ class BenchmarkRunnerTests(unittest.TestCase):
             self.assertFalse((root / "tests" / "test_hidden_acceptance.py").exists())
             self.assertEqual(metadata["allowed_write_scope"], ["src/target.py"])
             self.assertEqual(len(metadata["hidden_validator_hash"]), 64)
+
+    def test_hidden_validator_uses_private_candidate_copy_and_cleans_up(self):
+        with tempfile.TemporaryDirectory() as directory:
+            worktree = Path(directory) / "solver"
+            fixtures.materialize("BF-001", worktree)
+            private_roots = []
+
+            def inspect_private_run(command, *, cwd, returncode, **kwargs):
+                tests_root = Path(cwd)
+                validator_root = tests_root.parent
+                private_roots.append(validator_root)
+                self.assertFalse(validator_root.is_relative_to(worktree))
+                self.assertTrue((tests_root / "test_hidden_acceptance.py").is_file())
+                self.assertEqual(
+                    (validator_root / "src" / "target.py").read_bytes(),
+                    (worktree / "src" / "target.py").read_bytes(),
+                )
+                self.assertFalse((worktree / "tests" / "test_hidden_acceptance.py").exists())
+                if os.name != "nt":
+                    self.assertEqual(stat.S_IMODE(validator_root.stat().st_mode), 0o700)
+                output = "Ran 1 test\nOK\n" if returncode == 0 else ""
+                error = "" if returncode == 0 else "failed"
+                return subprocess.CompletedProcess(command, returncode, output, error)
+
+            for returncode in (0, 1):
+                with self.subTest(returncode=returncode):
+                    private_roots.clear()
+                    with patch.object(
+                        implementation.subprocess, "run",
+                        side_effect=lambda command, *, cwd, **kwargs: inspect_private_run(
+                            command, cwd=cwd, returncode=returncode, **kwargs
+                        ),
+                    ):
+                        result = implementation.run_hidden_validation(worktree, "BF-001")
+                    self.assertEqual(result["passed"], returncode == 0)
+                    self.assertEqual(len(private_roots), 1)
+                    self.assertFalse(private_roots[0].exists())
+
+    def test_hidden_validator_cleans_private_workspace_on_execution_error(self):
+        with tempfile.TemporaryDirectory() as directory:
+            worktree = Path(directory) / "solver"
+            fixtures.materialize("BF-001", worktree)
+            private_roots = []
+
+            def fail_run(command, *, cwd, **kwargs):
+                private_roots.append(Path(cwd).parent)
+                raise OSError("validator execution failed")
+
+            with patch.object(implementation.subprocess, "run", side_effect=fail_run):
+                with self.assertRaisesRegex(OSError, "validator execution failed"):
+                    implementation.run_hidden_validation(worktree, "BF-001")
+            self.assertEqual(len(private_roots), 1)
+            self.assertFalse(private_roots[0].exists())
+            self.assertFalse((worktree / "tests" / "test_hidden_acceptance.py").exists())
 
     def test_hidden_validator_worktree_is_private(self):
         with tempfile.TemporaryDirectory() as directory:

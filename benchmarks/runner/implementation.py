@@ -97,20 +97,70 @@ def prompt(task, fixture, last_result):
 
 
 def run_hidden_validation(worktree, task_id):
-    """Execute the withheld acceptance test against the final worktree.
+    """Run post-trajectory acceptance in a private evaluation workspace.
 
-    The hidden test is copied into the worktree only after the trajectory
-    ends (the episode is over; nothing leaks to the solver).  Returns
-    {"passed": bool, "output": str}.
+    The validator source never enters the solver worktree. This is artifact
+    isolation for the constrained runner, not an OS sandbox for candidate code.
+    Returns {"passed": bool, "output": str}.
     """
-    hidden_path = worktree / "tests" / "test_hidden_acceptance.py"
-    hidden_path.write_text(hidden_test_source(task_id))
+    worktree = Path(worktree)
+    source_root = worktree / "src"
+    candidate_source = source_root / "target.py"
     try:
+        root_info = source_root.lstat()
+    except FileNotFoundError:
+        root_info = None
+    except OSError:
+        return {"passed": False, "output": "candidate src could not be inspected"}
+
+    if root_info is not None and not stat.S_ISDIR(root_info.st_mode):
+        return {"passed": False, "output": "candidate src is not a regular directory"}
+
+    try:
+        candidate_info = candidate_source.lstat()
+    except FileNotFoundError:
+        candidate_info = None
+    except OSError:
+        return {"passed": False, "output": "candidate target could not be inspected"}
+    if candidate_info is not None and not stat.S_ISREG(candidate_info.st_mode):
+        return {"passed": False, "output": "candidate target is not a regular file"}
+
+    candidate_bytes = None
+    if candidate_info is not None:
+        try:
+            flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+            descriptor = os.open(candidate_source, flags)
+            try:
+                if not stat.S_ISREG(os.fstat(descriptor).st_mode):
+                    return {"passed": False, "output": "candidate target is not a regular file"}
+                with os.fdopen(descriptor, "rb", closefd=False) as stream:
+                    candidate_bytes = stream.read()
+            finally:
+                os.close(descriptor)
+        except OSError:
+            return {"passed": False, "output": "candidate target could not be read"}
+
+    validator_root = create_private_worktree(
+        task_id, fallback_root=ROOT / ".gravitas" / "benchmark-worktrees"
+    )
+    try:
+        validator_src = validator_root / "src"
+        validator_tests = validator_root / "tests"
+        validator_src.mkdir()
+        validator_tests.mkdir()
+        if candidate_bytes is not None:
+            private_candidate = validator_src / "target.py"
+            private_candidate.write_bytes(candidate_bytes)
+            if os.name != "nt":
+                private_candidate.chmod(0o600)
+        (validator_tests / "test_hidden_acceptance.py").write_text(
+            hidden_test_source(task_id), encoding="utf-8"
+        )
         result = subprocess.run(
             [sys.executable, "-m", "unittest", "test_hidden_acceptance", "-v"],
-            cwd=worktree / "tests", capture_output=True, text=True, timeout=30, check=False)
+            cwd=validator_tests, capture_output=True, text=True, timeout=30, check=False)
     finally:
-        hidden_path.unlink(missing_ok=True)
+        shutil.rmtree(validator_root)
     output = (result.stdout + result.stderr)[-4000:]
     return {"passed": result.returncode == 0, "output": output}
 

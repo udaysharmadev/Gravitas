@@ -1,6 +1,6 @@
 # GRAVITAS production-readiness gates
 
-Last reviewed: **2026-12-01**. This board distinguishes locally verified
+Last reviewed: **2026-12-02**. This board distinguishes locally verified
 properties from release readiness. Its main baseline is `8b3d54a`; F10's
 trace-linter capability is assessed separately as a bounded partial feature.
 It includes PRs
@@ -24,8 +24,8 @@ research includes [the project review](project-review-2026-11-03.md), the
 | Runtime evidence reduction | TESTED | Latest required-validator failures block completion; assigned coverage and saved recovery state share the reducer. |
 | Trace diagnostics | PARTIAL | `gravitas trace-lint` detects repeated unresolved failures, unchanged repeated reads, and validator PASSes followed by writes. It is bounded and diagnostic-only; current ledgers do not expose every tool call, plan revision, or completion claim. |
 | Full host lifecycle | PARTIAL | Local native validator intent/run/PostToolUse ordering and async-shell reconciliation are tested. Fixtures pin malformed and aliased payloads, interleaved OpenCode sessions, slow-guard denial, uninitialized sessions, and stale installed-shim detection (`tests/test_adapter.py`, `tests/test_opencode.py`, `tests/test_lifecycle.py`, `tests/test_cli.py`; `gravitas doctor`). Overwritten-argument behavior still needs live Antigravity verification. No new live model trajectory was executed. |
-| OpenCode adapter | PARTIAL | The after-hook reads SDK-shaped input arguments, but the documented output shape does not establish successful reads. No automatic native-equivalent Stop hook or live model trajectory is verified. |
-| Delegated child handoff | PARTIAL | Local tests cover bounded scopes, parent-owned criteria, and anchored child evidence. Live host behavior, cancellation, and parallel conflicts remain to be established. |
+| OpenCode adapter | PARTIAL | Local V1.18.23 fixtures cover call-correlated read evidence, fsynced pre-mutation intent, fail-closed unknown tools, and per-target `apply_patch` checks. V2 compatibility, live host loading/execution, and an automatic Stop completion gate remain unverified. |
+| Delegated child handoff | TESTED / PARTIAL | Local hook tests cover scope intersection, parent validator inheritance, anchored evidence handoff, sibling conflict downgrade, registration cancellation, deadlines, and active-work stop blocking. Cancellation revokes future hook authority but cannot stop host-owned processes. Live Antigravity scheduling and process behavior remain unverified. |
 | Wheel/sdist installation | TESTED / PARTIAL | Fresh-venv and actual disposable user installs pass installed-mode and external-workspace init checks. Cross-platform installation coverage remains incomplete. |
 | Python/platform support | PARTIAL | Package preserves Python >=3.9; CI covers Ubuntu 3.9/3.12/3.14 with Node 22 and the Windows portability suite (PR #122). These runs validate tested paths, not every supported host/OS combination. Python 3.9 is upstream end-of-life. |
 | Benchmark outcome integrity | TESTED | Failed checkpoints and mandatory validators prevent a solve; contradictory components and duplicate criteria are rejected. PR #126 also makes tier/trigger evaluators require complete, unique, correctly typed inputs and enforces thresholds. PR #128 hardens the legacy trace scorer; it remains outside release scoring. |
@@ -70,7 +70,8 @@ needed.
 ## Release blockers
 
 1. Verify native validator and delegated child behavior in live Antigravity;
-   resolve OpenCode read-success and host-version compatibility boundaries.
+   verify OpenCode V1.18.23 behavior in a live host and resolve V2
+   compatibility.
 2. Verify clean installed CLI behavior across declared installation schemes
    and supported Python/OS versions.
 3. Execute real licensed pinned tasks with independently held executable

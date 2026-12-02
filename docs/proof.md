@@ -18,6 +18,11 @@ It contains hashes instead of source content, commands, and private checkout
 paths. `diff_identity.working_tree_sha256` identifies the Git index and
 unignored worktree snapshot; it is not a patch file.
 
+Exports and verification inputs are validated against the published
+[completion receipt schema](../schemas/completion-receipt.schema.json). The
+runtime loads this schema from the checkout or installed data files; native
+bundles carry an adjacent copy for standalone use.
+
 Statuses are `VERIFIED` when the evidence chain is intact, the Git snapshot is
 available, all criteria and required validators have fresh bound PASS evidence,
 and no unresolved failures remain. `INCOMPLETE` means required evidence is

@@ -255,6 +255,12 @@ class SummaryTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         return cwd / ".gravitas/sessions/t"
 
+    def test_context_docs_describe_provenance_and_snapshot_limits(self):
+        docs = (ROOT / "docs/concepts.md").read_text(encoding="utf-8")
+        self.assertIn("provenance manifest", docs)
+        self.assertIn("retrieval-index digest", docs)
+        self.assertIn("not an atomic snapshot", docs)
+
     def test_summary_preserves_identifiers(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
@@ -296,6 +302,30 @@ class SummaryTests(unittest.TestCase):
         self.assertEqual(context["summary"]["objective"], "x")
         self.assertIn("acceptance_criteria", context["summary"])
         self.assertIn("failed_approaches", context["summary"])
+
+    def test_context_summary_rejects_ledger_change_after_capture(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        session = self.init(Path(temp.name), {
+            "mode": "implement", "objective": "snapshot recovery",
+            "acceptance_criteria": [{"id": "AC1", "statement": "retain exact evidence"}],
+        })
+        snapshot = {
+            "contract": json.loads((session / "contract.json").read_text()),
+            "state": json.loads((session / "state.json").read_text()),
+            "evidence": [], "failures": [],
+            "evidence_bytes": (session / "evidence.jsonl").read_bytes(),
+        }
+
+        def change_ledger(session_dir):
+            (session_dir / "evidence.jsonl").write_bytes(b"changed after snapshot\n")
+            return True, "chain valid"
+
+        with patch("evidence_chain.verify_with_anchor", side_effect=change_ledger):
+            summary = summarize_session(session, snapshot=snapshot)
+        self.assertFalse(summary["evidence_integrity"]["valid"])
+        self.assertEqual(summary["evidence_integrity"]["reason"],
+                         "evidence ledger changed during context compilation")
 
     def test_resume_recomputes_freshness_and_rejects_invalid_ledger(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -423,10 +453,48 @@ class SummaryTests(unittest.TestCase):
         self.assertEqual(full["mandatory"]["evidence.jsonl"], "")
         self.assertIn("# changed", full["mandatory"]["git_diff"]["text"])
         self.assertEqual(full["files"][0]["sha256"], hashlib.sha256((root / "module.py").read_bytes()).hexdigest())
+        sources = full["provenance"]["sources"]
+
+        def source_record(kind, path):
+            matches = [item for item in sources if item["kind"] == kind and item["path"] == path]
+            self.assertEqual(len(matches), 1)
+            return matches[0]
+
+        session_path = session.relative_to(root).as_posix()
+        for kind, name in (("contract", "contract.json"), ("recovery", "state.json"),
+                           ("recovery", "failures.jsonl"), ("recovery", "evidence.jsonl")):
+            raw = (session / name).read_bytes()
+            recorded = source_record(kind, f"{session_path}/{name}")
+            self.assertEqual(recorded["sha256"], hashlib.sha256(raw).hexdigest())
+            self.assertEqual(recorded["byte_length"], len(raw))
+        diff_bytes = subprocess.run(
+            ["git", "diff", "--no-ext-diff", "--no-textconv", "--no-color", "HEAD", "--"],
+            cwd=root, capture_output=True, check=True).stdout
+        self.assertEqual(source_record("git_diff", "git diff HEAD")["sha256"],
+                         hashlib.sha256(diff_bytes).hexdigest())
+        index_bytes = json.dumps(gravitas_repo.get_index(root, refresh=False), sort_keys=True,
+                                 separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+        index_record = source_record("retrieval_index", ".gravitas/repo-index.json")
+        self.assertEqual(index_record["sha256"], hashlib.sha256(index_bytes).hexdigest())
+        self.assertEqual(full["retrieval"]["index_sha256"], index_record["sha256"])
+        module_record = source_record("retrieved_file", "module.py")
+        self.assertEqual(module_record["sha256"], hashlib.sha256((root / "module.py").read_bytes()).hexdigest())
+        summary_bytes = json.dumps(full["mandatory"]["summary"], sort_keys=True,
+                                   separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+        summary_record = source_record("derived", "session summary")
+        self.assertEqual(summary_record["sha256"], hashlib.sha256(summary_bytes).hexdigest())
+        self.assertEqual(sources, sorted(sources, key=lambda item: (item["kind"], item["path"])))
+        self.assertEqual(len([item for item in sources
+                              if item["kind"] == "retrieved_file" and item["path"] == "module.py"]), 1)
         self.assertEqual(full, compile_context(root, session, ["module.py", "module.py"], "dependency", 100000, 500))
         with patch.object(gravitas_repo, "MAX_FILES", 2):
             incomplete_index = compile_context(root, session, ["module.py"], "dependency", 100000, 500)
         self.assertIn({"reason": "source-file-limit"}, incomplete_index["retrieval"]["index_limitations"])
+        self.assertIn({"reason": "source-file-limit"},
+                      incomplete_index["provenance"]["truncations"]["index_limitations"])
+        limited_index = next(item for item in incomplete_index["provenance"]["sources"]
+                             if item["kind"] == "retrieval_index")
+        self.assertEqual(incomplete_index["retrieval"]["index_sha256"], limited_index["sha256"])
         cli = subprocess.run([
             sys.executable, str(ROOT / "gravitas_cli.py"), "context", "--root", str(root),
             "--changed", "module.py", "--session-dir", str(session), "--input-budget", "100000",
@@ -440,11 +508,18 @@ class SummaryTests(unittest.TestCase):
         self.assertEqual(limited["status"], "ok")
         self.assertTrue(any(item["path"] == "consumer.py" and item["reason"] == "input budget"
                             for item in limited["omitted"]))
+        limited_consumer = next(item for item in limited["provenance"]["sources"]
+                                if item["kind"] == "retrieved_file" and item["path"] == "consumer.py")
+        self.assertEqual(limited_consumer["status"], "omitted")
+        self.assertEqual(limited_consumer["reason"], "input budget")
         self.assertLessEqual(limited["budget"]["estimated_input_tokens"], limited["budget"]["input_tokens"])
         constrained = compile_context(root, session, ["module.py"], "dependency", 10, 500)
         self.assertEqual(constrained["status"], "budget_conflict")
         self.assertEqual(constrained["files"][0]["content"], MODULE + "# changed\n")
         self.assertTrue(constrained["omitted"])
+        self.assertEqual(next(item for item in constrained["provenance"]["sources"]
+                              if item["kind"] == "retrieved_file" and item["path"] == "module.py")["status"],
+                         "included")
         self.assertGreater(constrained["budget"]["estimated_input_tokens"], 10)
         missing = compile_context(root, session, ["missing.py"], "target", 100000, 500)
         self.assertEqual(missing["status"], "incomplete")
@@ -453,6 +528,14 @@ class SummaryTests(unittest.TestCase):
         oversized = compile_context(root, session, ["module.py"], "target", 100000, 500)
         self.assertEqual(oversized["status"], "incomplete")
         self.assertFalse(oversized["mandatory"]["git_diff"]["available"])
+        oversized_diff = next(item for item in oversized["provenance"]["sources"]
+                              if item["kind"] == "git_diff")
+        self.assertEqual(oversized_diff["status"], "unavailable")
+        self.assertIsNone(oversized_diff["sha256"])
+        oversized_source = next(item for item in oversized["provenance"]["sources"]
+                                if item["kind"] == "retrieved_file" and item["path"] == "module.py")
+        self.assertEqual(oversized_source["status"], "unavailable")
+        self.assertIsNone(oversized_source["sha256"])
         self.assertTrue(any("one megabyte" in item for item in oversized["missing_targets"]))
 
     def test_budgeted_context_reports_missing_git_and_rejects_session_escape(self):
@@ -489,6 +572,27 @@ class SummaryTests(unittest.TestCase):
                 self.skipTest(f"symlinks unavailable: {error}")
             with self.assertRaisesRegex(ValueError, "escapes"):
                 compile_context(root, session, ["module.py"], "target", 100000, 500)
+
+    def test_budgeted_context_records_retrieval_truncation(self):
+        temp, root = make_repo()
+        self.addCleanup(temp.cleanup)
+        session = self.init(root, {"mode": "implement", "objective": "record truncation"})
+        ranked = {"depth": "dependency", "files": ["module.py"],
+                  "omitted_files": ["hidden.py", "pyproject.toml"], "reasons": {}}
+        with patch.object(gravitas_repo, "context_for", return_value=ranked):
+            result = compile_context(root, session, ["module.py"], "dependency", 100000, 500)
+        self.assertEqual(result["provenance"]["truncations"]["retrieval_paths"],
+                         ["hidden.py", "pyproject.toml"])
+        self.assertEqual(result["provenance"]["truncations"]["selected_via_config"], ["pyproject.toml"])
+        self.assertIn({"path": "hidden.py", "reason": "retrieval file limit"}, result["omitted"])
+        self.assertFalse(any(item["path"] == "pyproject.toml" for item in result["omitted"]))
+        hidden = next(item for item in result["provenance"]["sources"]
+                      if item["kind"] == "retrieved_file" and item["path"] == "hidden.py")
+        self.assertEqual(hidden["status"], "omitted")
+        self.assertIsNone(hidden["sha256"])
+        config = next(item for item in result["provenance"]["sources"]
+                      if item["kind"] == "retrieved_file" and item["path"] == "pyproject.toml")
+        self.assertEqual(config["status"], "included")
 
     def test_budgeted_context_cli_returns_failure_on_mandatory_overflow(self):
         temp, root = make_repo()
@@ -529,6 +633,9 @@ class SummaryTests(unittest.TestCase):
         self.assertEqual(next(item for item in instructions if item["path"] == "src/AGENTS.md")["content"], "local rule\n")
         self.assertEqual(next(item for item in instructions if item["path"] == "skill.md")["sha256"],
                          hashlib.sha256(b"task procedure\n").hexdigest())
+        skill_record = next(item for item in result["provenance"]["sources"]
+                            if item["kind"] == "instruction" and item["path"] == "skill.md")
+        self.assertEqual(skill_record["sha256"], hashlib.sha256(b"task procedure\n").hexdigest())
         limited = compile_context(root, session, ["src/module.py"], "target", 10, 500,
                                   instruction_paths=["skill.md"])
         self.assertEqual(limited["status"], "budget_conflict")
@@ -538,6 +645,9 @@ class SummaryTests(unittest.TestCase):
         self.assertEqual(missing["status"], "incomplete")
         self.assertTrue(any("absent.md" in item for item in missing["missing_mandatory"]))
         self.assertTrue(any("outside workspace" in item for item in missing["missing_mandatory"]))
+        missing_skill = next(item for item in missing["provenance"]["sources"]
+                             if item["kind"] == "instruction" and item["path"] == "absent.md")
+        self.assertEqual(missing_skill["status"], "unavailable")
         instruction_target = compile_context(root, session, ["AGENTS.md"], "target", 100000, 500)
         self.assertEqual(instruction_target["files"][0]["content_ref"], "AGENTS.md")
         self.assertNotIn("content", instruction_target["files"][0])

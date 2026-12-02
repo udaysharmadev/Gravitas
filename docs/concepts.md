@@ -30,14 +30,20 @@ root and target-ancestor `AGENTS.md` files when present. Add repeatable
 `--instruction <workspace-path>` options for relevant skill files or other
 instructions. Missing or unsafe explicit references are reported. Host-level
 instructions and active skill selection cannot be discovered by this CLI.
-Related source files are selected in deterministic relevance order. Omitted files, missing targets,
-unavailable diffs and budget conflicts are explicit. The estimate uses
+Related source files are selected in deterministic relevance order. Omitted
+files, missing targets, unavailable diffs and budget conflicts are explicit. The estimate uses
 pretty-printed JSON UTF-8 bytes divided by four, so actual model tokens can
 differ. Output budget is reported for the host to apply; this CLI does not
-enforce the host's context window. Git diffs exclude untracked files, and
-diffs above four megabytes are reported as unavailable. Source files above one
-megabyte or outside the workspace are not included. Recovery files above four
-megabytes are reported as unavailable; an oversized contract is rejected.
+enforce the host's context window. The output includes a provenance manifest
+with SHA-256 digests and byte lengths for the contract, recovery inputs, diff,
+instructions, retrieved files, and derived summary, plus the canonical
+retrieval-index digest and explicit omission reasons. Unavailable inputs have
+no digest and include a reason. Each source is captured individually, so the
+manifest is not an atomic snapshot of concurrent filesystem changes. Git diffs
+exclude untracked files, and diffs above four megabytes are reported as
+unavailable. Source files above one megabyte or outside the workspace are not
+included. Recovery files above four megabytes are reported as unavailable; an
+oversized contract is rejected.
 
 ## Evidence
 
@@ -90,21 +96,29 @@ or missing child-session state blocks the stop gate rather than being treated
 as an empty child list. Registration compares the canonical scopes of active
 sibling delegates under the same lock. An overlapping or unknown active scope
 causes a new implementation child to receive a read-only advisory contract
-and a conflict notice in its prompt. Current native spawn requests inherit the
-parent's full scope, so parallel implementation children usually conflict.
+and a conflict notice in its prompt. Spawn requests inherit the parent's scope
+by default; a child may request narrower paths, which are intersected with the
+parent's scope. Mutating children inherit only the parent validators assigned
+to their delegated criteria. A criterion without an assigned parent validator
+cannot be delegated as implementation work and falls back to an advisory child.
 Before a mutating child acts or hands off, its current scope is checked again
 against active siblings, including older registrations with unknown scope.
 This coordination depends on all state writers using the lock; it does not
 isolate filesystem mutations by a parent, unrelated session, or external process.
-Pending children are bound to their registered mode, scope, criteria, and
-advisory status. Before a child executes, writes, accesses the network, or
-delegates, the native hook checks its registration and each current ancestor
-contract. Pre-existing child registrations without this binding cannot exercise
-those capabilities or hand off; recreate the delegation after upgrading. The
-handoff and stop gate also recheck the registration, parent association, and
-current ancestor authority, so cancelled or revoked work cannot be marked
-complete. These checks are
-hook policy, not isolation from external processes or concurrent contract edits.
+Pending children are bound to their registered mode, scope, criteria,
+validator assignments, and advisory status. Before a child executes, writes,
+accesses the network, or delegates, the native hook checks its registration
+and each current ancestor contract. Pre-existing child registrations without
+this binding cannot exercise those capabilities or hand off; recreate the
+delegation after upgrading. The handoff and stop gate also recheck the
+registration, parent association, and current ancestor authority, so cancelled
+or revoked work cannot be marked complete. `gravitas cancel-children` revokes
+active registrations, and child deadlines expire them automatically. These
+actions deny future hook-authorized operations; they cannot stop a process
+already owned by the host. Local tests cover these policy paths, while live
+Antigravity scheduling and process behavior remain unverified. These checks
+are hook policy, not isolation from external processes or concurrent contract
+edits.
 
 For Git worktrees, the validator runner compares content-based snapshots
 of the index, tracked files, and unignored untracked files before and after

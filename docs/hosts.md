@@ -45,15 +45,13 @@
   specialists via `.opencode/agents/`, enforcement via `permission`
   profiles + the `tool.execute.before` plugin shim (`gravitas guard`).
 - Install: `gravitas init --host opencode --profile fast|balanced|strict`.
-- Compatibility (verified 2026-10-15): OpenCode v2.0.28 installed; shim
-  hook signature `(input, output)` with args in `output.args` matches the
-  official plugin docs verbatim (incl. the `tool.execute.before` arg-mutation
-  example); project `.opencode/plugins/` auto-load confirmed in docs, so
-  `gravitas init` output lands on the documented load path. No live
-  model-backed tool run performed (would spend paid quota); V1
-  `permission`-schema profiles ship in `adapters/opencode/permissions/`
-  (V1 runtime not installed here -- unvalidated). v2 uses a
-  `permissions`-array schema (see `adapters/opencode/README.md`).
+- The OpenCode V1 payload contract has an executable 1.18.23 fixture and a
+  source-derived hook-signature fixture at
+  `tests/fixtures/opencode/v1.18.29.json`. The latter links upstream type
+  declarations and is not a live observation.
+  The V2 `setup()`/`ctx.tool.hook` API is unsupported. No live model-backed
+  tool run has verified host loading or execution. Shipped permission profiles
+  use the V1 schema; the V2 schema differs (see `adapters/opencode/README.md`).
 - Failure policy is fail-closed: unreachable/slow/broken guard denies
   mutating calls; see shim header.
 
@@ -67,8 +65,8 @@
 | Antigravity `PostToolUse` | Records reads, mutations, and validator ordering. A malformed event yields no usable evidence; it cannot grant permission or create a validator PASS. | Runs after the tool, so it cannot undo or block the completed action. |
 | Antigravity `PostInvocation` | Refreshes durable state from the evidence ledger. Missing or invalid session state is not completion evidence. | Recovery metadata only; it does not authorize writes or complete criteria. |
 | Antigravity `Stop` | Continues the conversation when the payload/workspace is malformed, a named session is uninitialized, or required evidence is missing or stale. | Legacy events without a conversation ID retain the pre-existing no-session allow behavior. |
-| OpenCode `tool.execute.before` | The shim denies when `gravitas guard` is unreachable, times out, returns malformed output, or returns an unknown verdict. Missing session identity denies mutations; missing or degraded contracts deny mutations. | The guard subprocess has a 10-second timeout. If the host itself terminates the plugin before that handler returns, the result depends on host behavior and is not verified as fail-closed. |
-| OpenCode `tool.execute.after` | Ambiguous mutations are recorded as unknown and dirty evidence; reads receive credit only with explicit success. | Telemetry runs after the action and cannot block it. OpenCode has no automatic Stop completion gate. |
+| OpenCode `tool.execute.before` | Unknown tools are denied. The guard denies when unreachable, timed out, malformed, or undecidable. Mutations require session/call IDs and a persisted, fsynced intent before the host tool runs; every `apply_patch` file target is checked. | The guard subprocess has a 10-second timeout. Host termination before the handler returns is not verified as fail-closed. |
+| OpenCode `tool.execute.after` | A read is credited only for a matching V1 before/after session, call, tool, and args pair with the pinned result shape. Mutation after events do not create evidence. | The pinned V1 wrapper calls after following a returned tool result; failed reads do not reach it. No live host run or automatic Stop completion gate is verified. |
 
 These behaviors are local fixture/subprocess coverage. They do not attest to
 how every installed host version handles a hook that fails to start or is
