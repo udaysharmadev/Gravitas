@@ -15,7 +15,7 @@ from datetime import datetime, timezone
 from impact_graph import build_impact_graph
 from child_session import claim_pending_child, save_state, state_lock
 from evidence_chain import resolution_matches, verified_resolution_records, verify_with_anchor
-from session_context import enter_workspace, session_dir_for_payload
+from session_context import conversation_key, enter_workspace, session_dir_for_payload
 from gravitas_evidence import criterion_states
 
 
@@ -125,7 +125,13 @@ def main():
         print(json.dumps({"injectSteps": [], "terminationBehavior": ""}))
         return
 
-    session_dir = claim_pending_child(payload) or session_dir_for_payload(payload, create=True)
+    has_conv = bool(conversation_key(payload))
+    session_dir = claim_pending_child(payload) or session_dir_for_payload(
+        payload, create=not has_conv
+    )
+    if has_conv and (session_dir is None or not (session_dir / "contract.json").exists()):
+        print(json.dumps({"injectSteps": [], "terminationBehavior": ""}))
+        return
     with state_lock(session_dir):
         state = load_state(session_dir)
         state = update_state_from_evidence(state, session_dir)

@@ -64,6 +64,10 @@ delegation:
   expected_benefit: independent verification of auth behavior change
   quota_estimate: medium
 
+## Auto-Swarm Escalation (`gravitas swarm-plan`)
+
+When a task crosses single-agent complexity or length thresholds (deep planning, 2+ independent workstreams, 4+ files, 3+ acceptance criteria, lengthy execution, multi-stage pipeline, or architectural scope), `gravitas swarm-plan` sets `should_swarm: true`, recommends `/swarm`, and outputs a role-by-role roster (`explorer`, `architect`, `implementer`, `verifier`) with autonomous `model_tier`, `effort`, and `workspace` (`inherit` vs `share`) assignments.
+
 ## Budget Profiles and Delegation
 
 | Profile | Delegation behavior |

@@ -14,7 +14,12 @@ import json
 import sys
 
 from child_session import claim_pending_child
-from session_context import enter_workspace
+from session_context import (
+    conversation_key,
+    ensure_session_contract,
+    enter_workspace,
+    strict_uninitialized_enabled,
+)
 
 
 def main():
@@ -24,7 +29,9 @@ def main():
         payload = {}
     try:
         enter_workspace(payload)
-        claim_pending_child(payload)
+        claimed = claim_pending_child(payload)
+        if claimed is None and conversation_key(payload) and not strict_uninitialized_enabled():
+            ensure_session_contract(payload)
     except (OSError, ValueError):
         # A host hook must not crash the session. A failed claim leaves the
         # child uninitialized; the stop gate terminates it explicitly as

@@ -103,6 +103,7 @@ def cmd_doctor(args: argparse.Namespace) -> int:
         "post_invocation_hook": (SCRIPTS / "post_invocation.py").is_file(),
         "stop_gate_hook": (SCRIPTS / "stop_gate.py").is_file(),
         "evidence_chain": (SCRIPTS / "evidence_chain.py").is_file(),
+        "swarm_planner": (SCRIPTS / "gravitas_swarm.py").is_file(),
         "contract_schema": (ROOT / "schemas" / "contract.json").is_file(),
         "evidence_schema": (ROOT / "schemas" / "evidence.schema.json").is_file(),
         "project_session_store": (project / ".gravitas" / "sessions").is_dir(),
@@ -134,7 +135,7 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     cli_on_path = shutil.which("gravitas") is not None
     required = ["skill", "highstakes_skill", "plugin_manifest", "hooks", "plugin_rules",
                 "validator_runner", "pre_tool_hook", "post_tool_hook", "post_invocation_hook",
-                "stop_gate_hook", "evidence_chain", "contract_schema", "evidence_schema"]
+                "stop_gate_hook", "evidence_chain", "swarm_planner", "contract_schema", "evidence_schema"]
     runtime_ready = all(checks[key] for key in required)
     actions = []
     if not antigravity_cli["available"]:
@@ -362,7 +363,60 @@ def cmd_decide(args: argparse.Namespace) -> int:
     if not isinstance(signals, dict):
         print(json.dumps({"error": "signals must be a JSON object"}))
         return 1
-    print(json.dumps(decide(signals), indent=2))
+    record = decide(signals)
+    if getattr(args, "with_swarm", False):
+        try:
+            from gravitas_swarm import plan_swarm
+        except ModuleNotFoundError:
+            print(json.dumps({"error": f"swarm planner not found under {ROOT}; reinstall gravitas or run from a checkout"}))
+            return 1
+        record = {
+            **record,
+            "swarm_plan": plan_swarm(
+                signals,
+                decision=record,
+                budget_profile=getattr(args, "budget_profile", None),
+                quota_low=True if getattr(args, "quota_low", False) else None,
+            ),
+        }
+    print(json.dumps(record, indent=2))
+    return 0
+
+
+def cmd_swarm_plan(args: argparse.Namespace) -> int:
+    """Emit an auto-swarm initiation and per-role model/effort plan."""
+    try:
+        from gravitas_swarm import plan_swarm, plan_swarm_for_contract
+    except ModuleNotFoundError:
+        print(json.dumps({"error": f"runtime assets not found under {ROOT}; reinstall gravitas or run from a checkout"}))
+        return 1
+    if args.signals:
+        try:
+            signals = json.loads(args.signals)
+        except json.JSONDecodeError as error:
+            print(json.dumps({"error": f"signals is not valid JSON: {error}"}))
+            return 1
+    else:
+        signals = {}
+    if not isinstance(signals, dict):
+        print(json.dumps({"error": "signals must be a JSON object"}))
+        return 1
+    budget = getattr(args, "budget_profile", None)
+    quota_low = True if getattr(args, "quota_low", False) else None
+    if getattr(args, "contract", None):
+        contract_path = Path(args.contract)
+        try:
+            contract = json.loads(contract_path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as error:
+            print(json.dumps({"error": f"could not load contract {contract_path}: {error}"}))
+            return 1
+        if not isinstance(contract, dict):
+            print(json.dumps({"error": "contract must be a JSON object"}))
+            return 1
+        result = plan_swarm_for_contract(contract, signals, budget_profile=budget, quota_low=quota_low)
+    else:
+        result = plan_swarm(signals, budget_profile=budget, quota_low=quota_low)
+    print(json.dumps(result, indent=2))
     return 0
 
 
@@ -996,7 +1050,16 @@ def main() -> int:
     validator = sub.add_parser("validator"); validator.add_argument("--native", action="store_true", help=argparse.SUPPRESS); validator.add_argument("--session-dir", required=True); validator.add_argument("--validator-id", required=True); validator.add_argument("--criterion-id", action="append", default=[]); validator.add_argument("command", nargs=argparse.REMAINDER); validator.set_defaults(func=cmd_validator)
     decide = sub.add_parser("decide", help="Emit a planning-policy record (planning, context/verification depth, delegation, reason codes) from --signals JSON")
     decide.add_argument("--signals", default="", help="JSON object of policy signals, e.g. '{\"dependent_files\": true, \"files\": 3}'")
+    decide.add_argument("--with-swarm", action="store_true", help="Attach deterministic auto-swarm & model/effort recommendations")
+    decide.add_argument("--budget-profile", choices=["eco", "balanced", "deep", "team"], help="Optional budget profile override for --with-swarm")
+    decide.add_argument("--quota-low", action="store_true", help="Apply low-quota model fallback rules when --with-swarm is set")
     decide.set_defaults(func=cmd_decide)
+    swarm_plan = sub.add_parser("swarm-plan", help="Recommend /swarm initiation and autonomous per-role model tier + effort level from signals or a contract")
+    swarm_plan.add_argument("--signals", default="", help="JSON object of task/complexity signals, e.g. '{\"files\": 5, \"independent_workstreams\": 2}'")
+    swarm_plan.add_argument("--contract", help="Optional path to a Gravitas task contract JSON file")
+    swarm_plan.add_argument("--budget-profile", choices=["eco", "balanced", "deep", "team"], help="Budget profile override (default: balanced or contract budget)")
+    swarm_plan.add_argument("--quota-low", action="store_true", help="Apply quota-aware graceful model step-down while preserving critical reasoning effort")
+    swarm_plan.set_defaults(func=cmd_swarm_plan)
     summarize = sub.add_parser("summarize", help="Emit the durable compact session state for handoff or resume")
     summarize.add_argument("--session-dir", required=True)
     summarize.set_defaults(func=cmd_summarize)

@@ -54,6 +54,10 @@ Gravitas + Teamwork and Gravitas + Boost are compatible and complementary.
 Any of these may serve as baseline, treatment, or reference model in a
 matched GravitasBench configuration. No model is the product's identity.
 
+## Autonomous Swarm Model & Effort Selection (`gravitas swarm-plan`)
+
+Use `gravitas swarm-plan --signals '{...}'` (or `--contract contract.json`) to obtain deterministic per-role recommendations (`fast` | `balanced` | `frontier` model tiers paired with `low` | `medium` | `high` reasoning effort) for `coordinator`, `explorer`, `architect`, `implementer`, and `verifier`. Pass `--quota-low` when premium quota is constrained to step down `frontier -> balanced` and `explorer -> fast` while preserving high effort on critical roles; switch live workers via `swarm{action:"model"}` instead of killing them.
+
 ## Quota-Aware Routing
 
 Monitor quota state with /usage before starting a long session.

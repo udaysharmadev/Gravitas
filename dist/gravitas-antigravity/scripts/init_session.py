@@ -35,6 +35,10 @@ def validate_contract(contract: object, parser: argparse.ArgumentParser) -> dict
         parser.error("contract objective must be a non-empty string")
     if "acceptance_criteria" in contract and not isinstance(contract["acceptance_criteria"], list):
         parser.error("contract acceptance_criteria must be a list")
+    if "require_interview" in contract and type(contract["require_interview"]) is not bool:
+        parser.error("contract require_interview must be a boolean")
+    if "interview_completed" in contract and type(contract["interview_completed"]) is not bool:
+        parser.error("contract interview_completed must be a boolean")
     return contract
 
 
@@ -44,6 +48,10 @@ def main():
     parser.add_argument('--task-id', help='Optional task ID (auto-generated if not provided)')
     parser.add_argument('--conversation-id', help='Antigravity conversation ID for isolated native-hook sessions')
     parser.add_argument('--contract-json', help='Task contract as inline JSON string')
+    parser.add_argument('--require-interview', action='store_true',
+                        help='Require pre-execution /grill-me interview completion before writes or shell commands')
+    parser.add_argument('--interviewed', action='store_true',
+                        help='Mark the pre-execution /grill-me interview as completed')
     args = parser.parse_args()
 
     # Load contract
@@ -79,6 +87,12 @@ def main():
     # digest-derived key on disk so logs do not retain the raw host identifier.
     session_key = conversation_key({'conversationId': args.conversation_id}) or task_id
     contract['session_key'] = session_key
+    if args.require_interview:
+        contract['require_interview'] = True
+    if args.interviewed:
+        contract['interview_completed'] = True
+    elif contract.get('require_interview') is True and contract.get('interview_completed') is not True:
+        contract['interview_completed'] = False
     session_dir = Path('.gravitas') / 'sessions' / session_key
     session_dir.mkdir(parents=True, exist_ok=True)
 
@@ -118,7 +132,9 @@ def main():
         'session_dir': str(session_dir),
         'mode': contract.get('mode', 'implement'),
         'criteria_count': len(contract.get('acceptance_criteria', [])),
-        'budget': contract.get('budget', 'balanced')
+        'budget': contract.get('budget', 'balanced'),
+        'require_interview': bool(contract.get('require_interview', False)),
+        'interview_completed': contract.get('interview_completed'),
     }
     print(json.dumps(result, indent=2))
 

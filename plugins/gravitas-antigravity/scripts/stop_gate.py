@@ -332,14 +332,12 @@ def main():
 
     session_dir = claim_pending_child(payload) or session_dir_for_payload(payload)
 
-    # Legacy hooks can run before Gravitas is initialized. A named native
-    # conversation, however, must not silently fall back to verified stop.
+    # An uninitialized conversation (no session directory at all) has no
+    # Gravitas contract and no recorded mutations (PreToolUse already blocks
+    # mutations without a contract), so allow plain Q&A / read-only sessions
+    # to stop cleanly.
     if not session_dir:
-        if conversation_key(payload):
-            print(json.dumps({"decision": "continue", "reason":
-                              "Completion gate: native session is not initialized; initialize its contract before stopping"}))
-        else:
-            print(json.dumps({"decision": "allow"}))
+        print(json.dumps({"decision": "allow"}))
         return
 
     # Circuit breaker: after 3+ cycles terminate safely as EXPLICITLY
@@ -371,6 +369,15 @@ def main():
 
     contract = load_contract(session_dir)
     if contract is None:
+        contract_exists = (session_dir / "contract.json").exists()
+        state_exists = (session_dir / "state.json").exists()
+        has_writes = any(
+            isinstance(entry, dict) and entry.get("source") == "write"
+            for entry in load_evidence(session_dir)
+        )
+        if not contract_exists and not state_exists and not has_writes:
+            print(json.dumps({"decision": "allow"}))
+            return
         reason = "Completion gate: contract is missing or invalid; cannot verify completion"
         record_stop_gate_cycle(session_dir, "continue", reason)
         print(json.dumps({"decision": "continue", "reason": reason}))
@@ -410,6 +417,27 @@ def main():
         reason = f"Completion gate: {len(running_tasks)} background task(s) still running."
         record_stop_gate_cycle(session_dir, "continue", reason)
         print(json.dumps({"decision": "continue", "reason": reason}))
+        return
+
+    # Auto-bootstrapped native sessions with no explicit criteria or validators
+    # allow clean stop once child authority, idle status, pending children,
+    # running tasks, and evidence chain integrity (when non-empty) pass.
+    if (
+        contract.get("auto_bootstrapped") is True
+        and not contract.get("acceptance_criteria")
+        and not contract.get("required_validators")
+        and not contract.get("validators")
+    ):
+        evidence_path = session_dir / "evidence.jsonl"
+        if evidence_path.exists() and evidence_path.read_text(encoding="utf-8").strip():
+            valid, chain_reason = verify_with_anchor(session_dir)
+            if not valid:
+                reason = f"Completion gate: evidence chain invalid ({chain_reason}); refusing completion"
+                record_stop_gate_cycle(session_dir, "continue", reason)
+                print(json.dumps({"decision": "continue", "reason": reason}))
+                return
+        record_stop_gate_cycle(session_dir, "allow", "auto-bootstrapped session complete")
+        print(json.dumps({"decision": "allow"}))
         return
 
     # A host idle report permits recovery from ambiguous mutations, but only

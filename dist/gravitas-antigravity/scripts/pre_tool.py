@@ -6,6 +6,7 @@ normalized action model (gravitas_action) through the policy engine
 (gravitas_policy); this file owns Antigravity I/O and session state only.
 
 Order: fail-closed parsing -> uninitialized-conversation guard ->
+pre-execution /grill-me interview gate (when enabled) ->
 action lock -> scope guard -> destructive confirm -> read-before-write ->
 duplicate-failure guard.
 
@@ -14,6 +15,7 @@ Output (stdout): JSON with decision: allow|deny|force_ask and an optional reason
 """
 from __future__ import annotations
 import json
+import os
 import secrets
 import shlex
 import sys
@@ -36,7 +38,13 @@ from gravitas_policy import (
     normalize,
     normalize_mode,
 )
-from session_context import conversation_key, enter_workspace, session_dir_for_payload
+from session_context import (
+    conversation_key,
+    ensure_session_contract,
+    enter_workspace,
+    session_dir_for_payload,
+    strict_uninitialized_enabled,
+)
 
 
 def load_contract(session_dir: Path) -> dict:
@@ -106,8 +114,57 @@ def load_reads(session_dir: Path) -> set:
     }
 
 
+def is_minimal_auto_contract(contract: dict) -> bool:
+    """Return True for an auto-bootstrapped contract with no explicit criteria/validators."""
+    return (
+        isinstance(contract, dict)
+        and contract.get("auto_bootstrapped") is True
+        and not contract.get("acceptance_criteria")
+        and not contract.get("required_validators")
+        and not contract.get("validators")
+    )
+
+
 def deny(reason: str):
     print(json.dumps({"decision": "deny", "reason": reason}))
+
+
+def interview_gate_enabled(contract: dict, payload: dict) -> bool:
+    """Return True when the pre-execution /grill-me gate is active for this session.
+
+    Backwards-compatible with legacy contracts that omit interview fields:
+    enforced whenever the contract opts in (``require_interview: true``),
+    explicitly records ``interview_completed: false``, or the environment sets
+    ``GRAVITAS_REQUIRE_INTERVIEW=1`` for a native conversation. Delegated child
+    sessions (``parent_session`` set) inherit the parent's completed interview.
+    """
+    if not isinstance(contract, dict) or not contract:
+        return False
+    if contract.get("parent_session"):
+        return False
+    if contract.get("require_interview") is True:
+        return True
+    if contract.get("interview_completed") is False:
+        return True
+    env_flag = os.environ.get("GRAVITAS_REQUIRE_INTERVIEW", "").strip().lower()
+    if env_flag in ("1", "true", "yes") and conversation_key(payload):
+        return True
+    return False
+
+
+def interview_gate_reason(contract: dict, payload: dict, action) -> str | None:
+    """Return a denial reason if an uninterviewed session attempts mutation/exec."""
+    if action.kind not in ("write", "execute", "network"):
+        return None
+    if not interview_gate_enabled(contract, payload):
+        return None
+    if contract.get("interview_completed") is True:
+        return None
+    return (
+        "Pre-execution /grill-me interview not completed; ask all relevant questions "
+        "and initialize with --interviewed (or set interview_completed: true) "
+        "before mutating or executing."
+    )
 
 
 def native_validator_request(command: object) -> dict | None:
@@ -170,15 +227,39 @@ def main():
         claimed = claim_pending_child(payload)
         if claimed is not None:
             session_dir = claimed
-    contract = load_contract(session_dir) if session_dir else {}
+
+    has_contract = bool(session_dir and (session_dir / "contract.json").exists())
+    if conversation_key(payload) and not has_contract:
+        if strict_uninitialized_enabled():
+            if action.kind in ("write", "execute", "network"):
+                deny("Native session is not initialized with a Gravitas contract; mutations and shell commands fail closed.")
+                return
+        else:
+            bootstrapped = ensure_session_contract(payload)
+            if bootstrapped is not None:
+                session_dir = bootstrapped
+                has_contract = bool(session_dir and (session_dir / "contract.json").exists())
+
+    if session_dir and (session_dir / "contract.json").exists():
+        try:
+            contract = load_contract(session_dir)
+        except (OSError, json.JSONDecodeError):
+            deny("Gravitas contract is corrupt or unreadable; denied fail-closed.")
+            return
+        if not isinstance(contract, dict):
+            deny("Gravitas contract must be a JSON object; denied fail-closed.")
+            return
+    else:
+        contract = {}
+
     raw_mode = contract.get("mode", "implement")
     if raw_mode not in MODES and raw_mode not in MODE_ALIASES:
         deny(f"Unknown contract mode {raw_mode!r}; denied fail-closed.")
         return
     mode = normalize_mode(raw_mode)
 
-    if (session_dir and (action.kind in ("write", "execute", "network")
-                         or action.tool == "invoke_subagent")):
+    if (has_contract and (action.kind in ("write", "execute", "network")
+                          or action.tool == "invoke_subagent")):
         try:
             validate_child_authority(session_dir, contract)
         except (OSError, ValueError):
@@ -192,7 +273,7 @@ def main():
     # PreToolUse block for invoke_subagent, so denying here would only hide the
     # missing contract instead of preventing the spawn.
     overwrite = None
-    if action.tool == "invoke_subagent" and session_dir:
+    if action.tool == "invoke_subagent" and has_contract:
         specs = subagent_specs(envelope.args)
         if specs:
             try:
@@ -205,13 +286,10 @@ def main():
                     "Subagents": json.dumps(modified) if isinstance(original, str) else modified
                 }
 
-    # A native conversation without an initialized contract is deliberately
-    # unable to mutate. This prevents one task from inheriting another task's
-    # policy via a "latest session" fallback.
-    if conversation_key(payload) and not (session_dir and (session_dir / "contract.json").exists()):
-        if action.kind in ("write", "execute", "network"):
-            deny("Native session is not initialized with a Gravitas contract; mutations and shell commands fail closed.")
-            return
+    interview_denial = interview_gate_reason(contract, payload, action)
+    if interview_denial:
+        deny(interview_denial)
+        return
 
     if action.kind == "write" and not session_dir:
         target = action.paths[0] if action.paths else ""
@@ -310,10 +388,12 @@ def main():
             elif conversation_key(payload) and (action.kind == "write" or envelope.tool == "run_command"):
                 operation = native_operation_id(conversation_key(payload), payload.get("stepIdx"), envelope.tool, envelope.args)
                 if operation is None:
-                    deny("Gravitas cannot correlate this native mutation without a valid step index; denied fail-closed.")
-                    return
-                kind = "native_file" if action.kind == "write" else "native_shell"
-                intent.update({"mutation_kind": kind, "mutation_id": operation})
+                    if not is_minimal_auto_contract(contract):
+                        deny("Gravitas cannot correlate this native mutation without a valid step index; denied fail-closed.")
+                        return
+                else:
+                    kind = "native_file" if action.kind == "write" else "native_shell"
+                    intent.update({"mutation_kind": kind, "mutation_id": operation})
             append_evidence(session_dir, intent)
             valid, _ = verify_with_anchor(session_dir)
         except (OSError, ValueError):

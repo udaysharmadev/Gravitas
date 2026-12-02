@@ -7,12 +7,119 @@ newest unrelated session and the raw host identifier is not written to disk.
 from __future__ import annotations
 
 import hashlib
+import json
 import os
-from datetime import date
+import secrets
+from datetime import date, datetime, timezone
 from pathlib import Path
 
 
 SESSION_ROOT = Path(".gravitas") / "sessions"
+
+
+def _write_json_if_absent(path: Path, payload: dict) -> bool:
+    """Atomically publish JSON at ``path`` without overwriting an existing file.
+
+    Writes the complete document to a unique sibling temp file first, then
+    hard-links it into place so concurrent hooks never observe a zero-byte or
+    half-written file. Falls back to exclusive create on filesystems without
+    hard-link support. Returns True when this call created ``path``.
+    """
+    serialized = json.dumps(payload, indent=2)
+    tmp_path = path.parent / f".{path.name}.{os.getpid()}.{secrets.token_hex(4)}.tmp"
+    try:
+        tmp_path.write_text(serialized, encoding="utf-8")
+        try:
+            os.link(tmp_path, path)
+            return True
+        except FileExistsError:
+            return False
+        except OSError:
+            try:
+                with path.open("x", encoding="utf-8") as handle:
+                    handle.write(serialized)
+                return True
+            except FileExistsError:
+                return False
+    finally:
+        tmp_path.unlink(missing_ok=True)
+
+
+def strict_uninitialized_enabled() -> bool:
+    """Return True when uninitialized native conversations must fail closed."""
+    return os.environ.get("GRAVITAS_STRICT_UNINITIALIZED", "").strip().lower() in (
+        "1",
+        "true",
+        "yes",
+    )
+
+
+def ensure_session_contract(payload: object) -> Path | None:
+    """Auto-bootstrap a minimal session contract for a native conversation.
+
+    Never overwrites an existing (or corrupt) ``contract.json`` or existing
+    session files. Returns the session directory when a conversation key is
+    present, or ``None`` otherwise.
+    """
+    key = conversation_key(payload)
+    if not key:
+        return None
+    session_dir = SESSION_ROOT / key
+    contract_path = session_dir / "contract.json"
+    if contract_path.exists():
+        return session_dir
+
+    session_dir.mkdir(parents=True, exist_ok=True)
+    task_id = f"auto-{key}"
+    contract = {
+        "task_id": task_id,
+        "session_key": key,
+        "mode": "implement",
+        "objective": "Auto-bootstrapped native Gravitas session",
+        "acceptance_criteria": [],
+        "allowed_write_scope": [],
+        "validators": [],
+        "required_validators": [],
+        "risk_level": "low",
+        "budget_profile": "balanced",
+        "budget": "balanced",
+        "auto_bootstrapped": True,
+    }
+    if not _write_json_if_absent(contract_path, contract):
+        return session_dir
+
+    state_path = session_dir / "state.json"
+    if not state_path.exists():
+        now = datetime.now(timezone.utc).isoformat()
+        initial_state = {
+            "task_id": task_id,
+            "session_key": key,
+            "contract": "./contract.json",
+            "phase": "recon",
+            "completed_criteria": [],
+            "pending_criteria": [],
+            "files_touched": [],
+            "known_failures": [],
+            "read_files": [],
+            "background_tasks": [],
+            "impact_graph": {},
+            "last_successful_action": None,
+            "next_action": "Begin reconnaissance",
+            "created_at": now,
+            "last_updated": now,
+        }
+        _write_json_if_absent(state_path, initial_state)
+
+    for ledger_name in ("evidence.jsonl", "failures.jsonl"):
+        ledger_path = session_dir / ledger_name
+        if not ledger_path.exists():
+            ledger_path.touch()
+
+    coverage_path = session_dir / "coverage.json"
+    if not coverage_path.exists():
+        _write_json_if_absent(coverage_path, {})
+
+    return session_dir
 
 
 def enter_workspace(payload: object) -> None:

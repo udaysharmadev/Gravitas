@@ -62,6 +62,18 @@
     "required_validators": { "type": "array", "items": { "type": "string", "pattern": "^VAL-\\d{3}$" } },
     "optional_validators": { "type": "array", "items": { "type": "string", "pattern": "^VAL-\\d{3}$" } },
     "delegation_policy": { "type": "string", "enum": ["forbidden", "allowed", "required"] },
+    "require_interview": {
+      "type": "boolean",
+      "description": "When true, PreToolUse blocks writes and shell execution until interview_completed is true (delegated child sessions are exempt)."
+    },
+    "interview_completed": {
+      "type": "boolean",
+      "description": "True once the pre-execution /grill-me interview has resolved design decisions. Explicit false blocks mutations until updated."
+    },
+    "auto_bootstrapped": {
+      "type": "boolean",
+      "description": "True when the session contract was automatically bootstrapped by a native Gravitas hook."
+    },
     "completion_requirements": { "type": "array", "items": { "type": "string" } }
   },
   "required": [

@@ -131,7 +131,12 @@ def main():
     timestamp = datetime.now(timezone.utc).isoformat()
     roots = workspace_roots(antigravity_envelope(payload)[0])
 
-    session_dir = claim_pending_child(payload) or session_dir_for_payload(payload, create=True)
+    session_dir = claim_pending_child(payload) or session_dir_for_payload(
+        payload, create=not bool(conversation_key(payload))
+    )
+    if session_dir is None:
+        print("{}")
+        return
     fingerprint = action_fingerprint(tool_name, tool_input)
 
     # Record file reads for read-before-write enforcement. The stored path is
@@ -222,7 +227,7 @@ def main():
 
     # Record file writes
     if tool_name in WRITE_TOOLS:
-        target = tool_input.get("TargetFile", tool_input.get("target_file", ""))
+        target = target_file(tool_name, tool_input)
         operation = native_operation_id(conversation_key(payload), payload.get("stepIdx"), tool_name, tool_input)
         record_evidence(session_dir, {
             "source": "write",

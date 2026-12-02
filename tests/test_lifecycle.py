@@ -25,12 +25,15 @@ from session_context import conversation_key, session_dir_for_payload
 import test_runtime
 
 
-def run_script(name, raw_stdin, cwd, *, home_root=None):
+def run_script(name, raw_stdin, cwd, *, home_root=None, extra_env=None):
     env = os.environ.copy()
     isolated_home = str(Path(home_root or cwd) / ".test-user-home")
     env["HOME"] = isolated_home
     if os.name == "nt":
         env["USERPROFILE"] = isolated_home
+    env.pop("GRAVITAS_STRICT_UNINITIALIZED", None)
+    if extra_env:
+        env.update(extra_env)
     return subprocess.run(
         [sys.executable, str(SCRIPTS / name)],
         input=raw_stdin,
@@ -153,10 +156,26 @@ class MalformedPayloadTests(unittest.TestCase):
         fixture = json.loads(UNINITIALIZED_FIXTURE.read_text(encoding="utf-8"))
         native_payload = dict(fixture["antigravity"])
         native_payload["workspacePaths"] = [str(self.cwd)]
-        native = run_script("pre_tool.py", json.dumps(native_payload), self.cwd)
-        native_decision = json.loads(native.stdout)
-        self.assertEqual(native_decision["decision"], "deny")
-        self.assertIn("not initialized", native_decision["reason"])
+
+        # Strict mode preserves fail-closed denial without creating a contract.
+        strict_native = run_script(
+            "pre_tool.py",
+            json.dumps(native_payload),
+            self.cwd,
+            extra_env={"GRAVITAS_STRICT_UNINITIALIZED": "1"},
+        )
+        strict_decision = json.loads(strict_native.stdout)
+        self.assertEqual(strict_decision["decision"], "deny")
+        self.assertIn("not initialized", strict_decision["reason"])
+        self.assertFalse((self.cwd / ".gravitas" / "sessions").exists())
+
+        # Default dynamic mode auto-bootstraps contract.json and allows valid mutations.
+        dynamic_native = run_script("pre_tool.py", json.dumps(native_payload), self.cwd)
+        dynamic_decision = json.loads(dynamic_native.stdout)
+        self.assertEqual(dynamic_decision["decision"], "allow", dynamic_decision)
+        bootstrapped_dir = self.cwd / ".gravitas" / "sessions" / conversation_key(native_payload)
+        bootstrapped_contract = json.loads((bootstrapped_dir / "contract.json").read_text(encoding="utf-8"))
+        self.assertTrue(bootstrapped_contract.get("auto_bootstrapped"))
 
         envelope = dict(fixture["opencode"])
         envelope["workspace_roots"] = [str(self.cwd)]
@@ -169,7 +188,7 @@ class MalformedPayloadTests(unittest.TestCase):
         self.assertEqual(missing_decision["policy_state"], "unconfigured")
 
         gravitas = self.cwd / ".gravitas"
-        gravitas.mkdir()
+        gravitas.mkdir(exist_ok=True)
         (gravitas / "opencode-contract.json").write_text("{not-json", encoding="utf-8")
         degraded = subprocess.run(command, text=True, capture_output=True,
                                   cwd=self.cwd, check=False)
@@ -361,16 +380,88 @@ class PluginWorkingDirectoryTests(unittest.TestCase):
                 self.assertEqual(result.returncode, 0, result.stderr)
             self.assertFalse((plugin / ".gravitas").exists())
 
-    def test_unknown_native_conversation_cannot_stop_as_verified(self):
+    def test_unknown_native_conversation_allows_read_only_stop_and_blocks_mutations(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             workspace, plugin = root / "workspace", root / "plugin"
             workspace.mkdir()
             plugin.mkdir()
+            sample = workspace / "README.md"
+            sample.write_text("hello\n", encoding="utf-8")
+            strict_env = {"GRAVITAS_STRICT_UNINITIALIZED": "1"}
+
+            # Read-only PostToolUse in an uninitialized native conversation
+            # must not create a bare session directory.
+            read_payload = {
+                "conversationId": "unknown",
+                "workspacePaths": [str(workspace)],
+                "toolCall": {"name": "read_file", "args": {"Path": str(sample)}},
+            }
+            post = run_script("post_tool.py", json.dumps(read_payload), plugin, home_root=workspace)
+            self.assertEqual(post.returncode, 0, post.stderr)
+            self.assertFalse((workspace / ".gravitas" / "sessions").exists())
+
+            # In strict mode, mutations/shell in an uninitialized conversation
+            # fail closed with the uninitialized-session reason.
+            exec_payload = {
+                "conversationId": "unknown",
+                "workspacePaths": [str(workspace)],
+                "toolCall": {"name": "run_command", "args": {"CommandLine": "echo hi"}},
+            }
+            pre = run_script(
+                "pre_tool.py", json.dumps(exec_payload), plugin,
+                home_root=workspace, extra_env=strict_env,
+            )
+            self.assertEqual(pre.returncode, 0, pre.stderr)
+            pre_decision = json.loads(pre.stdout)
+            self.assertEqual(pre_decision["decision"], "deny")
+            self.assertIn("not initialized", pre_decision["reason"])
+
+            # Plain read-only / Q&A conversation can stop cleanly.
             payload = {"conversationId": "unknown", "workspacePaths": [str(workspace)]}
             result = run_script("stop_gate.py", json.dumps(payload), plugin, home_root=workspace)
             self.assertEqual(result.returncode, 0, result.stderr)
-            self.assertEqual(json.loads(result.stdout)["decision"], "continue")
+            self.assertEqual(json.loads(result.stdout)["decision"], "allow")
+
+            # Even if a bare session directory exists with only read evidence
+            # (no contract.json, no state.json, no writes), strict PreToolUse
+            # still reports "not initialized" and Stop allows clean exit.
+            bare_dir = workspace / ".gravitas" / "sessions" / conversation_key(payload)
+            bare_dir.mkdir(parents=True, exist_ok=True)
+            pre_bare = run_script(
+                "pre_tool.py", json.dumps(exec_payload), plugin,
+                home_root=workspace, extra_env=strict_env,
+            )
+            pre_bare_decision = json.loads(pre_bare.stdout)
+            self.assertEqual(pre_bare_decision["decision"], "deny")
+            self.assertIn("not initialized", pre_bare_decision["reason"])
+            stop_bare = run_script("stop_gate.py", json.dumps(payload), plugin, home_root=workspace)
+            self.assertEqual(json.loads(stop_bare.stdout)["decision"], "allow")
+
+            # If a write was recorded without a contract, Stop still fails closed.
+            (bare_dir / "evidence.jsonl").write_text(
+                json.dumps({"source": "write", "file": str(sample)}) + "\n",
+                encoding="utf-8",
+            )
+            stop_dirty = run_script("stop_gate.py", json.dumps(payload), plugin, home_root=workspace)
+            self.assertEqual(json.loads(stop_dirty.stdout)["decision"], "continue")
+
+            # In default dynamic mode, a fresh native conversation auto-bootstraps
+            # contract.json on first tool call and allows clean stop.
+            dynamic_exec = {
+                "conversationId": "dynamic-conv",
+                "workspacePaths": [str(workspace)],
+                "toolCall": {"name": "run_command", "args": {"CommandLine": "echo hi"}},
+            }
+            pre_dyn = run_script("pre_tool.py", json.dumps(dynamic_exec), plugin, home_root=workspace)
+            self.assertEqual(json.loads(pre_dyn.stdout)["decision"], "allow", pre_dyn.stdout)
+            stop_dyn = run_script(
+                "stop_gate.py",
+                json.dumps({"conversationId": "dynamic-conv", "workspacePaths": [str(workspace)], "fullyIdle": True}),
+                plugin,
+                home_root=workspace,
+            )
+            self.assertEqual(json.loads(stop_dyn.stdout)["decision"], "allow", stop_dyn.stdout)
 
     def test_corrupt_session_files_do_not_crash_guard_or_stop(self):
         for malformed in ("{broken", "[]", "null"):

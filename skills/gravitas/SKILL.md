@@ -42,6 +42,17 @@ machine-checkable ones at hook level; the rest are on you.
 
 ---
 
+## PRE-EXECUTION `/grill-me` GATE
+
+The `/grill-me` gate is **dynamic and ambiguity-driven** -- never gate clear, unambiguous tasks or block execution unnecessarily:
+
+1. **Only interview when needed:** Run `/grill-me` (using `ask_question` one question at a time with a recommended answer) **only** when requirements, scope, architecture, or tradeoffs genuinely need the user's opinions or decisions. Proceed directly on clear, well-specified tasks.
+2. **Dynamic `contract.json` auto-bootstrap:** Native Antigravity sessions automatically bootstrap a default `contract.json` (`"auto_bootstrapped": true`) on `SessionStart` / first tool use so invariants (read-before-write, destructive confirmation, duplicate-failure prevention, evidence tracking) are enforced immediately without deadlocking execution.
+3. **Upgrading & strict modes:** Explicit contracts (`init_session.py` / `gravitas init`) upgrade the session with strict scope, acceptance criteria, and required validators whenever needed. Pass `--require-interview --interviewed` (or set `"interview_completed": true`) when an interview is required, or set `GRAVITAS_STRICT_UNINITIALIZED=1` for opt-in strict fail-closed mode.
+4. **Hook enforcement & child sessions:** `pre_tool.py` blocks `write`, `execute`, and `network` calls only when the interview gate is explicitly enabled (`"require_interview": true`, explicit `"interview_completed": false`, or `GRAVITAS_REQUIRE_INTERVIEW=1`) until `"interview_completed": true` is recorded. Delegated child sessions (`parent_session` set) inherit the parent's completed interview.
+
+---
+
 ## POLICY RECORD
 
 Before multi-file or risky work, emit the planning-policy record
@@ -139,9 +150,9 @@ command blindly -- depth follows blast radius and uncertainty.
 
 ---
 
-## DELEGATION
+## DELEGATION & AUTO-SWARM
 
-Default to one capable agent. Delegate only when the policy record says so:
+Default to one capable agent for trivial or localized single-file tasks. Delegate when the policy record says so:
 
 | Signal | Role |
 |--------|------|
@@ -149,6 +160,30 @@ Default to one capable agent. Delegate only when the policy record says so:
 | Risky implementation | reviewer |
 | Broad dependency fanout | impact-auditor |
 | Strict security work | test-adversary |
+
+### Auto-Swarm Initiation (`gravitas swarm-plan`)
+
+For complex or lengthy tasks, evaluate `gravitas swarm-plan --signals '{...}'` (or `gravitas decide --signals '{...}' --with-swarm`) and **initiate `/swarm` automatically** when `should_swarm` is `true` — triggered by:
+
+- `planning == "deep"` (security, auth, migration, destructive, broad fanout, or high uncertainty)
+- `independent_workstreams >= 2` (parallelizable slices)
+- `files >= 4` (or `files >= 3` with dependent files / shared module)
+- `criteria_count >= 3`
+- Lengthy execution (`lengthy: true`, `estimated_steps >= 15`, or `estimated_minutes >= 15`)
+- Multi-stage (`research -> implement -> verify`) or architectural work, or `replan` escalation
+
+### Autonomous Model Tier & Reasoning Effort Selection
+
+Inspect live availability with `swarm{action:"models"}` and assign each swarm role's model tier (`fast` / `balanced` / `frontier`) and reasoning effort (`low` / `medium` / `high`) autonomously from `gravitas swarm-plan`:
+
+| Role | Default Tier / Effort | Escalation Conditions |
+|------|-----------------------|-----------------------|
+| `explorer` (researcher) | `fast` / `low` | `medium` effort on high uncertainty or broad fanout; `balanced` when both hold |
+| `architect` | `frontier` / `high` | `balanced` / `medium` only when scope is bounded and low-uncertainty |
+| `implementer` | `balanced` / `medium` | `high` effort on deep/replan/strict/repeated failures; `frontier` on security, auth, migration, destructive, or architecture |
+| `verifier` | `balanced` / `medium` | `high` effort on 4+ files / 3+ criteria / shared module; `frontier` / `high` on high-stakes, strict, full verification, or deep/replan |
+
+When premium quota runs low (`--quota-low`), step down `frontier -> balanced` and `explorer` to `fast` via `swarm{action:"model"}` (preserving conversation history and keeping high effort on critical verification/implementation).
 
 Subagents get minimum necessary context plus explicit permissions. Never
 assume a child inherits restrictions unless the host guarantees it.

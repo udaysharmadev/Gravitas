@@ -22,12 +22,15 @@ if str(SCRIPTS) not in sys.path:
     sys.path.insert(0, str(SCRIPTS))
 
 
-def run_script(name, payload=None, *args, cwd):
+def run_script(name, payload=None, *args, cwd, extra_env=None):
     env = os.environ.copy()
     isolated_home = str(Path(cwd) / ".test-user-home")
     env["HOME"] = isolated_home
     if os.name == "nt":
         env["USERPROFILE"] = isolated_home
+    env.pop("GRAVITAS_STRICT_UNINITIALIZED", None)
+    if extra_env:
+        env.update(extra_env)
     return subprocess.run(
         [sys.executable, str(SCRIPTS / name), *args],
         input=json.dumps(payload) if payload is not None else None,
@@ -1029,8 +1032,23 @@ class RuntimeTests(unittest.TestCase):
 
     def test_native_conversation_without_contract_fails_closed_for_shell(self):
         payload = {"conversationId": "uninitialized", "toolCall": {"name": "run_command", "args": {"CommandLine": "pytest -q"}}}
-        decision = json.loads(run_script("pre_tool.py", payload, cwd=self.cwd).stdout)
-        self.assertEqual(decision["decision"], "deny")
+        strict = json.loads(
+            run_script("pre_tool.py", payload, cwd=self.cwd, extra_env={"GRAVITAS_STRICT_UNINITIALIZED": "1"}).stdout
+        )
+        self.assertEqual(strict["decision"], "deny")
+        self.assertIn("not initialized", strict["reason"])
+
+        # Default dynamic mode auto-bootstraps contract.json and enforces invariants.
+        dynamic = json.loads(run_script("pre_tool.py", payload, cwd=self.cwd).stdout)
+        self.assertEqual(dynamic["decision"], "allow", dynamic)
+        destructive = json.loads(
+            run_script(
+                "pre_tool.py",
+                {"conversationId": "uninitialized", "toolCall": {"name": "run_command", "args": {"CommandLine": "rm stale.txt"}}},
+                cwd=self.cwd,
+            ).stdout
+        )
+        self.assertEqual(destructive["decision"], "force_ask")
 
     def test_conversation_ids_isolate_read_before_write_state(self):
         first = self.init({"mode": "implement", "objective": "first"}, task_id="first", conversation_id="conversation-a")
