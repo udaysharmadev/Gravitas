@@ -11,6 +11,7 @@ import json
 import os
 import stat
 import tempfile
+import errno
 import threading
 import time
 from contextlib import contextmanager
@@ -56,42 +57,42 @@ def _session_key(session_dir: Path) -> str:
     return hashlib.sha256(str(session_dir.resolve()).encode("utf-8")).hexdigest()
 
 
-_EVIDENCE_THREAD_LOCKS: dict[str, threading.Lock] = {}
-_EVIDENCE_THREAD_LOCKS_GUARD = threading.Lock()
+_THREAD_LOCKS_GUARD = threading.Lock()
+_THREAD_LOCKS: dict[Path, threading.Lock] = {}
 
 
-def _thread_lock_for(session_dir: Path) -> threading.Lock:
-    key = os.path.normcase(str(session_dir.resolve()))
-    with _EVIDENCE_THREAD_LOCKS_GUARD:
-        lock = _EVIDENCE_THREAD_LOCKS.get(key)
+def _thread_lock_for(lock_path: Path) -> threading.Lock:
+    """Return one in-process mutex per resolved lock-file path."""
+    key = Path(lock_path).resolve(strict=False)
+    with _THREAD_LOCKS_GUARD:
+        lock = _THREAD_LOCKS.get(key)
         if lock is None:
             lock = threading.Lock()
-            _EVIDENCE_THREAD_LOCKS[key] = lock
+            _THREAD_LOCKS[key] = lock
         return lock
 
 
 @contextmanager
-def _evidence_lock(session_dir: Path):
-    """Serialize ledger and anchor operations through a stable sidecar lock."""
-    session_dir = Path(session_dir)
-    with _thread_lock_for(session_dir):
-        with (session_dir / ".evidence.lock").open("a+b") as handle:
-            if os.name == "nt":
-                import errno
-                import msvcrt
+def file_lock(lock_path: Path, *, mode: int | None = None, timeout: float = 30.0):
+    """Lock a sidecar file across threads and processes on POSIX and Windows."""
+    lock_path = Path(lock_path)
+    with _thread_lock_for(lock_path):
+        lock_path.parent.mkdir(parents=True, exist_ok=True)
+        if os.name == "nt":
+            import msvcrt
 
-                handle.seek(0, os.SEEK_END)
-                if handle.tell() == 0:
+            with lock_path.open("a+b") as handle:
+                if handle.seek(0, os.SEEK_END) == 0:
                     handle.write(b"\0")
                     handle.flush()
-                deadline = time.monotonic() + 30.0
+                deadline = time.monotonic() + timeout
                 while True:
                     handle.seek(0)
                     try:
                         msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
                         break
                     except OSError as error:
-                        if (error.errno not in (errno.EACCES, errno.EDEADLK)
+                        if (error.errno not in (errno.EACCES, errno.EDEADLK, errno.EAGAIN)
                                 or time.monotonic() >= deadline):
                             raise
                         time.sleep(0.01)
@@ -100,14 +101,34 @@ def _evidence_lock(session_dir: Path):
                 finally:
                     handle.seek(0)
                     msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
-            else:
-                import fcntl
+        else:
+            import fcntl
 
+            if mode is None:
+                stream = lock_path.open("a+b")
+            else:
+                descriptor = os.open(lock_path, os.O_APPEND | os.O_CREAT | os.O_RDWR, mode)
+                try:
+                    os.chmod(lock_path, mode)
+                    if stat.S_IMODE(lock_path.stat().st_mode) != mode:
+                        raise OSError(f"could not secure lock file: {lock_path}")
+                except BaseException:
+                    os.close(descriptor)
+                    raise
+                stream = os.fdopen(descriptor, "a+b")
+            with stream as handle:
                 fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
                 try:
                     yield
                 finally:
                     fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+
+
+@contextmanager
+def _evidence_lock(session_dir: Path):
+    """Serialize ledger and anchor operations through their sidecar lock."""
+    with file_lock(Path(session_dir) / ".evidence.lock"):
+        yield
 
 
 def anchor_path(session_dir: Path) -> Path:
@@ -241,29 +262,33 @@ def _append_anchor(session_dir: Path, ledger_head: str) -> None:
         os.chmod(path.parent, 0o700)
         if stat.S_IMODE(path.parent.stat().st_mode) != 0o700:
             raise OSError(f"could not secure anchor directory: {path.parent}")
-    descriptor = os.open(path, os.O_APPEND | os.O_CREAT | os.O_RDWR, 0o600)
-    if os.name != "nt":
-        os.chmod(path, 0o600)
-        if stat.S_IMODE(path.stat().st_mode) != 0o600:
-            os.close(descriptor)
-            raise OSError(f"could not secure anchor file: {path}")
-    with os.fdopen(descriptor, "a+", encoding="utf-8") as handle:
-        handle.seek(0)
-        records, error = _parse_anchor_records(handle.read(), key)
-        if error:
-            raise ValueError(error)
-        record = {
-            "session_key": key,
-            "sequence": len(records) + 1,
-            "ledger_head": ledger_head,
-            "previous_anchor_hash": records[-1]["anchor_hash"] if records else None,
-            "timestamp": datetime.now(timezone.utc).isoformat(),
-        }
-        record["anchor_hash"] = sha256(record)
-        handle.seek(0, os.SEEK_END)
-        handle.write(canonical_json(record) + "\n")
-        handle.flush()
-        os.fsync(handle.fileno())
+    with file_lock(path.with_suffix(".lock"), mode=0o600):
+        descriptor = os.open(path, os.O_APPEND | os.O_CREAT | os.O_RDWR, 0o600)
+        if os.name != "nt":
+            try:
+                os.chmod(path, 0o600)
+                if stat.S_IMODE(path.stat().st_mode) != 0o600:
+                    raise OSError(f"could not secure anchor file: {path}")
+            except BaseException:
+                os.close(descriptor)
+                raise
+        with os.fdopen(descriptor, "a+", encoding="utf-8") as handle:
+            handle.seek(0)
+            records, error = _parse_anchor_records(handle.read(), key)
+            if error:
+                raise ValueError(error)
+            record = {
+                "session_key": key,
+                "sequence": len(records) + 1,
+                "ledger_head": ledger_head,
+                "previous_anchor_hash": records[-1]["anchor_hash"] if records else None,
+                "timestamp": datetime.now(timezone.utc).isoformat(),
+            }
+            record["anchor_hash"] = sha256(record)
+            handle.seek(0, os.SEEK_END)
+            handle.write(canonical_json(record) + "\n")
+            handle.flush()
+            os.fsync(handle.fileno())
 
 
 def resolution_links(
