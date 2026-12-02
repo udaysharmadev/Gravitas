@@ -37,7 +37,10 @@ is complete.
   n/a handling. These metrics add measurement support; comparative results
   remain blocked until an eligible paired study is run.
 - [ ] #76 Corpus contamination-hygiene infra (canaries, provenance registry, CI).
-- [ ] #77 Hidden-test artifact hardening (private worktree root + scrub).
+- [x] #77 Synthetic hidden-test artifact hardening: the validator runs after
+  the trajectory in a private evaluation workspace against a copy of the allowed
+  candidate file; it never enters the solver worktree, and report exports scrub
+  validator output. This is not an OS sandbox or a blind holdout.
 - [ ] #78 OpenCode completion-event gap (write/shell after-events for freshness).
 - [x] #80 `resolve-failure` re-arms a retry but leaves completion blocked
   until required files are re-read and linked criteria have fresh validator
