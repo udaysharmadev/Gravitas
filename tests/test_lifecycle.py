@@ -191,6 +191,39 @@ class MalformedPayloadTests(unittest.TestCase):
 
 
 class PluginWorkingDirectoryTests(unittest.TestCase):
+    def test_active_host_work_and_children_precede_stop_circuit_breaker(self):
+        cases = ("host", "background", "child")
+        for active in cases:
+            with self.subTest(active=active), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                workspace, plugin = root / "workspace", root / "plugin"
+                workspace.mkdir()
+                plugin.mkdir()
+                session = init_conversation(workspace, "parent", "task", {
+                    "mode": "implement", "objective": "x",
+                    "acceptance_criteria": [{"id": "AC1", "statement": "pass"}],
+                })
+                (session / "stop_gate.log").write_text("".join(
+                    json.dumps({"decision": "continue", "reason": "prior verification loop"}) + "\n"
+                    for _ in range(3)
+                ))
+                state_path = session / "state.json"
+                state = json.loads(state_path.read_text())
+                payload = {"conversationId": "parent", "workspacePaths": [str(workspace)]}
+                if active == "host":
+                    payload["fullyIdle"] = False
+                else:
+                    payload["fullyIdle"] = True
+                    if active == "background":
+                        state["background_tasks"] = [{"id": "task-1", "status": "running"}]
+                    else:
+                        state["child_sessions"] = [{"key": "child-1", "status": "incomplete"}]
+                    state_path.write_text(json.dumps(state))
+                result = run_script("stop_gate.py", json.dumps(payload), plugin, home_root=workspace)
+                decision = json.loads(result.stdout)
+                self.assertEqual(decision["decision"], "continue", decision)
+                self.assertNotIn("unverified", decision)
+
     def test_overlapping_parallel_child_is_read_only_at_hook_boundary(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -200,6 +233,9 @@ class PluginWorkingDirectoryTests(unittest.TestCase):
             init_conversation(workspace, "parent", "task", {
                 "mode": "implement", "objective": "x", "allowed_write_scope": ["."],
                 "acceptance_criteria": [{"id": "AC1", "statement": "pass"}],
+                "validators": [{"id": "unit", "command": [sys.executable, "-c", "pass"],
+                                "criterion_ids": ["AC1"]}],
+                "required_validators": ["unit"],
             })
             base = {"workspacePaths": [str(workspace)]}
             spawn = {**base, "conversationId": "parent", "toolCall": {
@@ -225,6 +261,9 @@ class PluginWorkingDirectoryTests(unittest.TestCase):
             parent = init_conversation(workspace, "parent", "task", {
                 "mode": "implement", "objective": "x", "allowed_write_scope": ["."],
                 "acceptance_criteria": [{"id": "AC1", "statement": "pass"}],
+                "validators": [{"id": "unit", "command": [sys.executable, "-c", "pass"],
+                                "criterion_ids": ["AC1"]}],
+                "required_validators": ["unit"],
             })
             base = {"workspacePaths": [str(workspace)]}
             spawn = {**base, "conversationId": "parent", "toolCall": {

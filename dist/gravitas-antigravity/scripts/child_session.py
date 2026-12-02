@@ -38,7 +38,7 @@ import re
 import threading
 import uuid
 from contextlib import contextmanager
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from functools import wraps
 from pathlib import Path
 
@@ -50,6 +50,9 @@ from session_context import SESSION_ROOT, conversation_key, session_dir_for_payl
 
 PENDING_ROOT = Path(".gravitas") / "pending-children"
 CHILD_MARKER = re.compile(r"\[GRAVITAS-CHILD:([A-Za-z0-9._-]+)\]")
+DEFAULT_CHILD_TIMEOUT_SECONDS = 1800
+MAX_CHILD_TIMEOUT_SECONDS = 86400
+TERMINAL_CHILD_STATUSES = frozenset({"complete", "cancelled", "timed_out"})
 
 
 class ChildScopeConflict(ValueError):
@@ -109,6 +112,112 @@ def _scope_contains(parent_scope: list, child_entry: str, roots: list[Path]) -> 
     return False
 
 
+def intersect_scopes(parent_scope: list, requested_scope: list) -> list[str]:
+    """Return the path-set intersection, retaining the narrower spelling."""
+    if (not isinstance(parent_scope, list) or not isinstance(requested_scope, list)
+            or any(not isinstance(item, str) or not item for item in parent_scope + requested_scope)):
+        raise ValueError("child and parent scopes must contain non-empty path strings")
+    roots = [Path.cwd().resolve()]
+    intersection = []
+    for requested in requested_scope:
+        if _scope_contains(parent_scope, requested, roots):
+            intersection.append(requested)
+            continue
+        intersection.extend(
+            entry for entry in parent_scope
+            if _scope_contains([requested], entry, roots)
+        )
+    result = []
+    seen = set()
+    for entry in intersection:
+        canonical = canonical_path(entry, roots)
+        if canonical not in seen:
+            seen.add(canonical)
+            result.append(entry)
+    return result
+
+
+def _validator_bindings(parent_contract: dict, criteria: list[str]) -> tuple[list[dict], dict[str, list[str]]]:
+    """Select parent validators assigned to the delegated criterion subset."""
+    raw_validators = parent_contract.get("validators", [])
+    if not isinstance(raw_validators, list):
+        raise ValueError("parent validators must be a list")
+    by_id = {}
+    for validator in raw_validators:
+        if not isinstance(validator, dict) or not isinstance(validator.get("id"), str):
+            continue
+        identifier = validator["id"]
+        if identifier in by_id:
+            raise ValueError(f"parent validator {identifier!r} is duplicated")
+        command = validator.get("command")
+        if not isinstance(command, list) or not command or not all(isinstance(part, str) for part in command):
+            continue
+        assigned = validator.get("criterion_ids", [])
+        if not isinstance(assigned, list) or any(not isinstance(item, str) for item in assigned):
+            raise ValueError(f"parent validator {identifier!r} has invalid criterion_ids")
+        by_id[identifier] = validator
+
+    criterion_assignments = {}
+    for criterion in parent_contract.get("acceptance_criteria", []):
+        if not isinstance(criterion, dict) or not isinstance(criterion.get("id"), str):
+            continue
+        explicit = criterion.get("validators", [])
+        if not isinstance(explicit, list) or any(not isinstance(item, str) for item in explicit):
+            raise ValueError(f"parent criterion {criterion['id']!r} has invalid validators")
+        mapped = [
+            identifier for identifier, validator in by_id.items()
+            if criterion["id"] in validator.get("criterion_ids", [])
+        ]
+        if explicit:
+            unknown = set(explicit) - set(by_id)
+            if unknown:
+                raise ValueError(
+                    f"parent criterion {criterion['id']!r} names undeclared validators: "
+                    + ", ".join(sorted(unknown))
+                )
+            assigned = [identifier for identifier in explicit
+                        if not by_id[identifier].get("criterion_ids")
+                        or criterion["id"] in by_id[identifier].get("criterion_ids", [])]
+        else:
+            assigned = mapped
+        criterion_assignments[criterion["id"]] = assigned
+
+    selected = []
+    for identifier, validator in by_id.items():
+        relevant = [criterion for criterion in criteria
+                    if identifier in criterion_assignments.get(criterion, [])]
+        if relevant:
+            copied = dict(validator)
+            copied["criterion_ids"] = relevant
+            selected.append(copied)
+    return selected, criterion_assignments
+
+
+def child_timeout_seconds(spec: dict) -> int:
+    """Read a bounded child deadline from an Antigravity subagent spec."""
+    value = spec.get("TimeoutSeconds", spec.get("timeout_seconds"))
+    if value is None:
+        return DEFAULT_CHILD_TIMEOUT_SECONDS
+    if type(value) is not int or not 1 <= value <= MAX_CHILD_TIMEOUT_SECONDS:
+        raise ValueError(f"child timeout_seconds must be an integer between 1 and {MAX_CHILD_TIMEOUT_SECONDS}")
+    return value
+
+
+def _deadline_expired(value: object, now: datetime | None = None) -> bool:
+    if value is None:
+        return False
+    if not isinstance(value, str) or not value:
+        return True
+    try:
+        deadline = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        return True
+    if deadline.tzinfo is None:
+        deadline = deadline.replace(tzinfo=timezone.utc)
+    now = now or datetime.now(timezone.utc)
+    return deadline <= now
+
+
 def derive_child_contract(
     parent_contract: dict,
     *,
@@ -147,8 +256,9 @@ def derive_child_contract(
         if not isinstance(criteria, list) or not criteria:
             raise ValueError("child criteria must be a non-empty list of parent criterion ids")
     parent_scope = parent_contract.get("allowed_write_scope", [])
-    if not isinstance(parent_scope, list):
-        raise ValueError("parent allowed_write_scope must be a list")
+    if not isinstance(parent_scope, list) or any(
+            not isinstance(entry, str) or not entry for entry in parent_scope):
+        raise ValueError("parent allowed_write_scope must be a list of non-empty strings")
     parent_forbidden = parent_contract.get("forbidden_scope", [])
     if not isinstance(parent_forbidden, list) or any(
             not isinstance(entry, str) or not entry for entry in parent_forbidden):
@@ -165,15 +275,36 @@ def derive_child_contract(
     for identifier in criteria:
         if identifier not in available:
             raise ValueError(f"child criterion {identifier!r} is not in the parent contract")
+    parent_criteria = {
+        str(item.get("id", f"AC{index}")): item
+        for index, item in enumerate(parent_contract.get("acceptance_criteria", []), 1)
+        if isinstance(item, dict)
+    }
+    validators, assignments = _validator_bindings(parent_contract, criteria)
+    child_criteria = []
+    for identifier in criteria:
+        source = parent_criteria.get(identifier, {})
+        child_criteria.append({
+            "id": identifier,
+            "statement": str(source.get("statement") or identifier),
+            "validators": list(assignments.get(identifier, [])),
+        })
     child = {
         "mode": child_mode,
         "objective": objective or f"Delegated work from parent session {parent_session or 'unknown'}",
-        "acceptance_criteria": [
-            {"id": identifier, "statement": f"Delegated: {identifier}"} for identifier in criteria
-        ],
+        "acceptance_criteria": child_criteria,
         "allowed_write_scope": list(scope),
         "budget": parent_contract.get("budget", "balanced"),
         "parent_session": parent_session,
+        "validators": validators,
+        "required_validators": [
+            identifier for identifier in parent_contract.get("required_validators", [])
+            if any(item["id"] == identifier for item in validators)
+        ],
+        "optional_validators": [
+            identifier for identifier in parent_contract.get("optional_validators", [])
+            if any(item["id"] == identifier for item in validators)
+        ],
     }
     if parent_forbidden:
         child["forbidden_scope"] = list(parent_forbidden)
@@ -183,10 +314,11 @@ def derive_child_contract(
 
 
 def authority_digest(contract: dict) -> str:
-    """Bind delegation authority without freezing validator or descriptive fields."""
+    """Bind delegation authority, including the validator commands and gates."""
     return sha256({key: contract.get(key) for key in
                    ("mode", "allowed_write_scope", "acceptance_criteria", "advisory",
-                    "forbidden_scope")})
+                    "forbidden_scope", "validators", "required_validators",
+                    "optional_validators", "timeout_seconds")})
 
 
 def _session_path(key: object) -> Path:
@@ -219,8 +351,23 @@ def validate_delegation(parent: dict, child: dict, parent_key: str) -> None:
     advisory = child.get("advisory", False)
     if type(advisory) is not bool or (advisory and identifiers):
         raise ValueError("advisory child criteria are invalid")
-    derive_child_contract(parent, scope=child.get("allowed_write_scope"), criteria=identifiers,
-                          mode=child["mode"], parent_session=parent_key, advisory=advisory)
+    derived = derive_child_contract(
+        parent,
+        scope=child.get("allowed_write_scope"),
+        criteria=identifiers,
+        mode=child["mode"],
+        parent_session=parent_key,
+        advisory=advisory,
+    )
+    if "timeout_seconds" in child:
+        derived["timeout_seconds"] = child_timeout_seconds(
+            {"timeout_seconds": child["timeout_seconds"]}
+        )
+    if (normalize_mode(child["mode"]) not in READ_ONLY_MODES
+            and any(not criterion.get("validators") for criterion in derived["acceptance_criteria"])):
+        raise ValueError("parent no longer assigns validators to every delegated criterion")
+    if authority_digest(derived) != authority_digest(child):
+        raise ValueError("child authority no longer matches the parent contract")
 
 
 def validate_child_authority(session_dir: Path, contract: dict) -> None:
@@ -248,6 +395,7 @@ def validate_child_authority(session_dir: Path, contract: dict) -> None:
         matching = [item for item in children if isinstance(item, dict)
                     and item.get("key") == session_dir.name] if isinstance(children, list) else []
         if (len(matching) != 1 or matching[0].get("status") != "incomplete"
+                or _deadline_expired(matching[0].get("expires_at"))
                 or matching[0].get("authority_sha256") != authority_digest(contract)
                 or matching[0].get("pending_key") != contract.get("child_key")
                 or matching[0].get("criteria") != [item["id"] for item in contract["acceptance_criteria"]]):
@@ -259,7 +407,7 @@ def validate_child_authority(session_dir: Path, contract: dict) -> None:
         scope = contract.get("allowed_write_scope")
         if normalize_mode(contract["mode"]) not in READ_ONLY_MODES and scope:
             if any(not isinstance(item, dict) or
-                   (item is not matching[0] and item.get("status") != "complete"
+                   (item is not matching[0] and item.get("status") not in TERMINAL_CHILD_STATUSES
                     and scopes_overlap(scope, item.get("scope"))) for item in children):
                 raise ChildScopeConflict("active sibling scope overlaps or is unknown")
         session_dir, contract = parent_dir, parent
@@ -367,15 +515,39 @@ def plan_child_contract(
             if isinstance(explicit, list) and explicit
             else parent_criterion_ids(parent_contract)
         )
+        parent_scope = parent_contract.get("allowed_write_scope", [])
+        requested_scope = next((spec[key] for key in
+                                ("AllowedWriteScope", "allowed_write_scope", "WriteScope", "write_scope")
+                                if key in spec), None)
+        child_scope = (list(parent_scope) if requested_scope is None
+                       else intersect_scopes(parent_scope, requested_scope))
+        if not child_scope:
+            advisory = True
+        else:
+            contract = derive_child_contract(
+                parent_contract,
+                scope=child_scope,
+                criteria=criteria,
+                mode=normalize_mode(parent_contract.get("mode", "implement")),
+                objective=objective,
+                parent_session=parent_session,
+            )
+            if any(not item.get("validators") for item in contract["acceptance_criteria"]):
+                advisory = True
+            else:
+                contract["delegation"] = "implementation"
+    if advisory:
         contract = derive_child_contract(
             parent_contract,
-            scope=list(parent_contract.get("allowed_write_scope", [])),
-            criteria=criteria,
-            mode=normalize_mode(parent_contract.get("mode", "implement")),
+            scope=[],
+            criteria=[],
+            mode="research",
             objective=objective,
             parent_session=parent_session,
+            advisory=True,
         )
-        contract["delegation"] = "implementation"
+        contract["delegation"] = "advisory"
+    contract["timeout_seconds"] = child_timeout_seconds(spec)
     contract["role"] = role[:200]
     contract["type_name"] = str(
         spec.get("TypeName") or spec.get("type_name") or spec.get("Type") or spec.get("type") or ""
@@ -391,13 +563,18 @@ def write_pending_child(
 ) -> dict:
     """Persist a pending child contract before the child conversation exists."""
     PENDING_ROOT.mkdir(parents=True, exist_ok=True)
+    created_at = datetime.now(timezone.utc)
+    timeout_seconds = contract.get("timeout_seconds", DEFAULT_CHILD_TIMEOUT_SECONDS)
+    if type(timeout_seconds) is not int or not 1 <= timeout_seconds <= MAX_CHILD_TIMEOUT_SECONDS:
+        raise ValueError("pending child has an invalid timeout_seconds")
     pending = {
         "child_key": child_key,
         "parent_session": parent_session_dir.name,
         "contract": contract,
         "prompt_sha256": prompt_digest(prompt),
         "marker": f"[GRAVITAS-CHILD:{child_key}]",
-        "created_at": datetime.now(timezone.utc).isoformat(),
+        "created_at": created_at.isoformat(),
+        "expires_at": (created_at + timedelta(seconds=timeout_seconds)).isoformat(),
     }
     path = PENDING_ROOT / f"{child_key}.json"
     temporary = path.with_suffix(".tmp")
@@ -416,15 +593,19 @@ def register_pending_spawns(
     modified = []
     for index, spec in enumerate(specs):
         prompt = str(spec.get("Prompt") or spec.get("prompt") or "")
+        expire_children(parent_session_dir)
         try:
             contract = plan_child_contract(
                 parent_contract, spec, parent_session=parent_session_dir.name, index=index
             )
         except ValueError:
             contract = plan_child_contract(
-                _default_parent_contract(), spec, parent_session=parent_session_dir.name, index=index
+                _default_parent_contract(),
+                {"Role": _spec_role(spec), "Prompt": prompt, "ReadOnly": True},
+                parent_session=parent_session_dir.name,
+                index=index,
             )
-        child_key = f"child-{uuid.uuid4().hex[:12]}"
+        child_key = f"child-{uuid.uuid4().hex}"
         pending = write_pending_child(parent_session_dir, child_key, contract, prompt)
         conflict = False
         try:
@@ -436,6 +617,7 @@ def register_pending_spawns(
                 status="pending",
                 authority=authority_digest(contract),
                 scope=contract["allowed_write_scope"],
+                expires_at=pending["expires_at"],
             )
         except ChildScopeConflict:
             conflict = True
@@ -444,7 +626,8 @@ def register_pending_spawns(
             )
             pending = write_pending_child(parent_session_dir, child_key, contract, prompt)
             register_child(parent_session_dir, child_key, [], label=contract.get("role", ""),
-                           status="pending", authority=authority_digest(contract), scope=[])
+                           status="pending", authority=authority_digest(contract), scope=[],
+                           expires_at=pending["expires_at"])
         marker = pending["marker"]
         updated = dict(spec)
         if marker not in prompt:
@@ -612,6 +795,17 @@ def claim_pending_child(payload: object) -> Path | None:
     parent_dir = _session_path(parent_session)
     if not parent_dir.is_dir():
         raise ValueError("pending child's parent session is missing")
+    expire_children(parent_dir)
+    parent_state = load_state(parent_dir)
+    registrations = parent_state.get("child_sessions", [])
+    registration = next((item for item in registrations if isinstance(item, dict)
+                         and (item.get("key") == pending.get("child_key")
+                              or item.get("pending_key") == pending.get("child_key"))), None) \
+        if isinstance(registrations, list) else None
+    if (registration is None or registration.get("status") not in ("pending", "incomplete")
+            or _deadline_expired(pending.get("expires_at"))):
+        _remove_pending(parent_dir, pending.get("child_key"))
+        return None
     try:
         parent_contract = json.loads((parent_dir / "contract.json").read_text(encoding="utf-8"))
     except (OSError, ValueError) as error:
@@ -713,6 +907,91 @@ def locked_parent_state(function):
     return locked
 
 
+def _pending_root_for(parent_session_dir: Path) -> Path:
+    if PENDING_ROOT.is_absolute():
+        return PENDING_ROOT
+    try:
+        workspace_root = parent_session_dir.parents[2]
+    except IndexError:
+        workspace_root = Path.cwd()
+    return workspace_root / PENDING_ROOT
+
+
+def _remove_pending(parent_session_dir: Path, key: object) -> None:
+    if not isinstance(key, str) or not key or Path(key).name != key or "\\" in key:
+        return
+    try:
+        (_pending_root_for(parent_session_dir) / f"{key}.json").unlink()
+    except OSError:
+        pass
+
+
+@locked_parent_state
+def expire_children(parent_session_dir: Path, *, now: datetime | None = None) -> list[str]:
+    """Revoke expired delegations and remove their unclaimed spawn records."""
+    state = load_state(parent_session_dir)
+    children = state.get("child_sessions", [])
+    if not isinstance(children, list):
+        raise ValueError("child session state is invalid")
+    now = now or datetime.now(timezone.utc)
+    if now.tzinfo is None:
+        now = now.replace(tzinfo=timezone.utc)
+    expired = []
+    for child in children:
+        if not isinstance(child, dict):
+            raise ValueError("child session state is invalid")
+        if child.get("status") in TERMINAL_CHILD_STATUSES:
+            continue
+        if _deadline_expired(child.get("expires_at"), now):
+            child["status"] = "timed_out"
+            child["timed_out_at"] = now.isoformat()
+            child["terminal_reason"] = "delegation deadline expired"
+            expired.append(str(child.get("pending_key") or child.get("key") or ""))
+    if expired:
+        save_state(parent_session_dir, state)
+        for key in expired:
+            _remove_pending(parent_session_dir, key)
+    return expired
+
+
+@locked_parent_state
+def cancel_children(
+    parent_session_dir: Path,
+    *,
+    child_key: str | None = None,
+    reason: str = "parent cancelled delegated work",
+) -> list[str]:
+    """Revoke active child authority; this does not stop host-owned processes."""
+    if not isinstance(reason, str) or not reason.strip():
+        raise ValueError("cancellation reason must be a non-empty string")
+    state = load_state(parent_session_dir)
+    children = state.get("child_sessions", [])
+    if not isinstance(children, list):
+        raise ValueError("child session state is invalid")
+    now = datetime.now(timezone.utc).isoformat()
+    cancelled = []
+    pending_keys = []
+    for child in children:
+        if not isinstance(child, dict):
+            raise ValueError("child session state is invalid")
+        if child.get("status") in TERMINAL_CHILD_STATUSES:
+            continue
+        if child_key is not None and child_key not in (child.get("key"), child.get("pending_key")):
+            continue
+        child["status"] = "cancelled"
+        child["cancelled_at"] = now
+        child["terminal_reason"] = reason.strip()[:500]
+        cancelled.append(str(child.get("key", "")))
+        pending_keys.append(str(child.get("pending_key") or child.get("key") or ""))
+    if child_key is not None and not cancelled:
+        raise ValueError(f"no active child registration matches {child_key!r}")
+    if cancelled:
+        save_state(parent_session_dir, state)
+        for key in pending_keys:
+            _remove_pending(parent_session_dir, key)
+    return cancelled
+
+
 @locked_parent_state
 def register_child(
     parent_session_dir: Path,
@@ -723,6 +1002,7 @@ def register_child(
     status: str = "incomplete",
     authority: str | None = None,
     scope: list | None = None,
+    expires_at: str | None = None,
 ) -> dict:
     """Record a delegated child in the parent state. Child starts incomplete."""
     state = load_state(parent_session_dir)
@@ -738,7 +1018,8 @@ def register_child(
         if not isinstance(scope, list) or any(not isinstance(item, str) or not item for item in scope):
             raise ValueError("child scope must contain non-empty path strings")
         if scope and any(not isinstance(item, dict) or
-                         (item.get("status") != "complete" and scopes_overlap(scope, item.get("scope")))
+                         (item.get("status") not in TERMINAL_CHILD_STATUSES
+                          and scopes_overlap(scope, item.get("scope")))
                          for item in children):
             raise ChildScopeConflict("active child scope overlaps or is unknown")
     children.append({
@@ -746,6 +1027,7 @@ def register_child(
         "criteria": list(criteria),
         "status": status,
         "label": label,
+        **({"expires_at": expires_at} if expires_at is not None else {}),
         **({"scope": list(scope)} if scope is not None else {}),
         **({"authority_sha256": authority} if authority is not None else {}),
     })
@@ -966,5 +1248,5 @@ def incomplete_children(parent_session_dir: Path) -> list:
         raise ValueError("child session state is invalid")
     return [
         str(item.get("key")) for item in children
-        if isinstance(item, dict) and item.get("status") != "complete" and item.get("key")
+        if isinstance(item, dict) and item.get("status") not in TERMINAL_CHILD_STATUSES and item.get("key")
     ]
