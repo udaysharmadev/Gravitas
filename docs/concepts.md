@@ -30,14 +30,20 @@ root and target-ancestor `AGENTS.md` files when present. Add repeatable
 `--instruction <workspace-path>` options for relevant skill files or other
 instructions. Missing or unsafe explicit references are reported. Host-level
 instructions and active skill selection cannot be discovered by this CLI.
-Related source files are selected in deterministic relevance order. Omitted files, missing targets,
-unavailable diffs and budget conflicts are explicit. The estimate uses
+Related source files are selected in deterministic relevance order. Omitted
+files, missing targets, unavailable diffs and budget conflicts are explicit. The estimate uses
 pretty-printed JSON UTF-8 bytes divided by four, so actual model tokens can
 differ. Output budget is reported for the host to apply; this CLI does not
-enforce the host's context window. Git diffs exclude untracked files, and
-diffs above four megabytes are reported as unavailable. Source files above one
-megabyte or outside the workspace are not included. Recovery files above four
-megabytes are reported as unavailable; an oversized contract is rejected.
+enforce the host's context window. The output includes a provenance manifest
+with SHA-256 digests and byte lengths for the contract, recovery inputs, diff,
+instructions, retrieved files, and derived summary, plus the canonical
+retrieval-index digest and explicit omission reasons. Unavailable inputs have
+no digest and include a reason. Each source is captured individually, so the
+manifest is not an atomic snapshot of concurrent filesystem changes. Git diffs
+exclude untracked files, and diffs above four megabytes are reported as
+unavailable. Source files above one megabyte or outside the workspace are not
+included. Recovery files above four megabytes are reported as unavailable; an
+oversized contract is rejected.
 
 ## Evidence
 
