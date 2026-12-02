@@ -9,7 +9,9 @@ episode artifact containing hidden_validator_hash only.
 import argparse
 import importlib.util
 import json
+import subprocess
 import sys
+import tarfile
 import tempfile
 from pathlib import Path
 
@@ -198,14 +200,15 @@ def main(argv=None) -> int:
             result = evaluate(repo, args.workspace.absolute(), configuration=args.configuration)
         else:
             result = _evaluate_baseline(repo, configuration=args.configuration)
-    except (OSError, ValueError, json.JSONDecodeError) as error:
+    except (OSError, ValueError, json.JSONDecodeError, subprocess.TimeoutExpired, tarfile.TarError) as error:
         print(json.dumps({"status": "INVALID", "error": str(error)}))
         return 2
 
     rendered = json.dumps(result, indent=2) + "\n"
     if args.output is not None:
         args.output.parent.mkdir(parents=True, exist_ok=True)
-        args.output.write_text(rendered, encoding="utf-8", newline="\n")
+        with args.output.open("w", encoding="utf-8", newline="\n") as handle:
+            handle.write(rendered)
     print(rendered, end="")
     return 0 if args.operation == "prepare" or result["functional_solve"] else 1
 

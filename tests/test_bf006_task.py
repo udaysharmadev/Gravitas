@@ -1,12 +1,15 @@
 """Tests for seeded benchmark task BF-006 (withholding, oracle audit, mutations, hygiene)."""
 import importlib.util
+import io
 import json
 import shutil
 import subprocess
 import sys
 import tempfile
 import unittest
+from contextlib import redirect_stdout
 from pathlib import Path
+from unittest.mock import patch
 
 from jsonschema import Draft7Validator
 import yaml
@@ -171,6 +174,30 @@ class BF006RegistrationAndArtifactTests(unittest.TestCase):
         self.assertNotIn(canary, raw)
         self.assertNotIn("assertRaises", raw)
         self.assertNotIn("TierEvalCompletenessAcceptance", raw)
+
+    def test_reproduce_cli_writes_output_and_handles_timeout_as_invalid(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out_path = Path(tmp) / "nested" / "episode.json"
+            fake_episode = {"task_id": "BF-006", "functional_solve": False}
+            stdout_ok = io.StringIO()
+            with patch.object(reproduce, "_evaluate_baseline", return_value=fake_episode), redirect_stdout(stdout_ok):
+                rc = reproduce.main(["reproduce", "--repo", str(ROOT), "--output", str(out_path)])
+            self.assertEqual(rc, 1)
+            raw_bytes = out_path.read_bytes()
+            self.assertNotIn(b"\r\n", raw_bytes)
+            self.assertEqual(json.loads(raw_bytes.decode("utf-8")), fake_episode)
+
+            stdout_timeout = io.StringIO()
+            with patch.object(
+                reproduce,
+                "_evaluate_baseline",
+                side_effect=subprocess.TimeoutExpired(cmd="validator.py", timeout=120),
+            ), redirect_stdout(stdout_timeout):
+                rc_timeout = reproduce.main(["reproduce", "--repo", str(ROOT)])
+            self.assertEqual(rc_timeout, 2)
+            payload = json.loads(stdout_timeout.getvalue())
+            self.assertEqual(payload["status"], "INVALID")
+            self.assertIn("120", payload["error"])
 
 
 @unittest.skipUnless(shutil.which("git"), "Git is required for seeded repository task BF-006")
