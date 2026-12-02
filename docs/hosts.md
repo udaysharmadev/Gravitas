@@ -45,11 +45,13 @@
   specialists via `.opencode/agents/`, enforcement via `permission`
   profiles + the `tool.execute.before` plugin shim (`gravitas guard`).
 - Install: `gravitas init --host opencode --profile fast|balanced|strict`.
-- Compatibility is pinned to the OpenCode V1 plugin API at 1.18.23 in
-  `tests/fixtures/opencode/v1.18.23.json`. The V2 `setup()`/`ctx.tool.hook`
-  API is unsupported. No live model-backed tool run has verified host loading
-  or execution. Shipped permission profiles use the V1 schema; the V2 schema
-  differs (see `adapters/opencode/README.md`).
+- The OpenCode V1 payload contract has an executable 1.18.23 fixture and a
+  source-derived hook-signature fixture at
+  `tests/fixtures/opencode/v1.18.29.json`. The latter links upstream type
+  declarations and is not a live observation.
+  The V2 `setup()`/`ctx.tool.hook` API is unsupported. No live model-backed
+  tool run has verified host loading or execution. Shipped permission profiles
+  use the V1 schema; the V2 schema differs (see `adapters/opencode/README.md`).
 - Failure policy is fail-closed: unreachable/slow/broken guard denies
   mutating calls; see shim header.
 

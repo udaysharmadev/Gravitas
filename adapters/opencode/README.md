@@ -29,11 +29,13 @@ refreshing `.opencode/plugins/gravitas.js` from the adapter.
 - The supported V1 API has `tool.execute.before` (block by throwing) and
   `tool.execute.after`, but no Stop-gate equivalent. Completion gating runs
   manually via `gravitas summarize` + validator evidence, not automatic denial.
-- The shim's payload contract is pinned by
-  `tests/fixtures/opencode/v1.18.23.json`: before-hook args are in
-  `output.args`; after-hook args are in `input.args`, and its output contains
-  `title`, `output`, and `metadata`. It accepts the `sessionID`, `sessionId`,
-  and `session_id` field spellings, rejects conflicting values, and reports
+- The shim's V1 payload contract has an executable fixture for 1.18.23 and a
+  source-derived signature fixture at
+  `tests/fixtures/opencode/v1.18.29.json`. The latter links the upstream V1
+  hook type; it is not a live host observation. Before-hook args are in `output.args`;
+  after-hook args are in `input.args`, and its output contains `title`,
+  `output`, and `metadata`. It accepts the `sessionID`, `sessionId`, and
+  `session_id` field spellings, rejects conflicting values, and reports
   missing or malformed payload fields. V2's `setup()`/`ctx.tool.hook` event
   API is unsupported by this V1 shim.
 - `force_ask` resolves to hard deny in the shim (no ask channel).

@@ -1,4 +1,4 @@
-"""OpenCode V1.18.23 payload fixtures and adapter tests (V2 shim unsupported)."""
+"""OpenCode V1.18.23/V1.18.29 payload fixtures and adapter tests (V2 unsupported)."""
 import hashlib
 import json
 import os
@@ -15,6 +15,7 @@ from datetime import datetime, timedelta, timezone
 ROOT = Path(__file__).parents[1]
 ADAPTER = ROOT / "adapters" / "opencode"
 OPENCODE_V1_FIXTURE = ROOT / "tests" / "fixtures" / "opencode" / "v1.18.23.json"
+OPENCODE_V1_11829_FIXTURE = ROOT / "tests" / "fixtures" / "opencode" / "v1.18.29.json"
 INTERLEAVED_READS_FIXTURE = ROOT / "tests" / "fixtures" / "opencode" / "interleaved-reads.jsonl"
 MALFORMED_ENVELOPES_FIXTURE = ROOT / "tests" / "fixtures" / "opencode" / "malformed-envelopes.json"
 SLOW_GUARD_FIXTURE = ROOT / "tests" / "fixtures" / "opencode" / "slow-guard.py"
@@ -565,34 +566,46 @@ class ShimMappingTests(unittest.TestCase):
             self.assertIn("fail-closed", result.stdout)
             self.assertTrue(started.is_file(), "the timeout fixture must execute")
 
-    def test_v1_11823_fixture_correlated_read_is_credited(self):
+    def test_versioned_v1_fixture_correlated_reads_are_credited(self):
         if shutil.which("node") is None:
             self.skipTest("node not available")
         if os.name == "nt":
             self.skipTest("mock executable PATH fixture is Unix-specific")
-        fixture = json.loads(OPENCODE_V1_FIXTURE.read_text(encoding="utf-8"))
-        self.assertEqual(fixture["version"], "1.18.23")
-        self.assertEqual(fixture["api"], "v1")
-        self.assertEqual(fixture["before"]["output"]["args"]["filePath"], "a.py")
-        self.assertEqual(fixture["after"]["input"]["args"]["filePath"], "a.py")
         shim = ADAPTER / "plugin" / "gravitas.js"
-        with tempfile.TemporaryDirectory() as directory:
-            (Path(directory) / "a.py").write_text("read content")
-            env, _ = self.install_mock_guard(Path(directory))
-            script = (
-                f"import({json.dumps(shim.as_uri())}).then(async m => {{"
-                f" const hooks = await m.GravitasPlugin({{directory:{json.dumps(directory)}}});"
-                f" const fixture = {json.dumps(fixture)};"
-                " await hooks['tool.execute.before'](fixture.before.input, fixture.before.output);"
-                " await hooks['tool.execute.after'](fixture.after.input, fixture.after.output);"
-                "});"
-            )
-            result = self.run_node(script, env=env)
-            self.assertEqual(result.returncode, 0, result.stderr)
-            rows = [json.loads(line) for line in
-                    (Path(directory) / ".gravitas" / "opencode-reads.jsonl").read_text().splitlines()]
-            self.assertEqual([(row["session"], row["call_id"], row["file"]) for row in rows],
-                             [("fixture-session", "fixture-call", "a.py")])
+        for fixture_path, expected_version in (
+            (OPENCODE_V1_FIXTURE, "1.18.23"),
+            (OPENCODE_V1_11829_FIXTURE, "1.18.29"),
+        ):
+            with self.subTest(version=expected_version):
+                fixture = json.loads(fixture_path.read_text(encoding="utf-8"))
+                self.assertEqual(fixture["version"], expected_version)
+                self.assertEqual(fixture["api"], "v1")
+                self.assertEqual(fixture["before"]["output"]["args"]["filePath"], "a.py")
+                self.assertEqual(fixture["after"]["input"]["args"]["filePath"], "a.py")
+                self.assertEqual(set(fixture["after"]["output"]), {"title", "output", "metadata"})
+                if expected_version == "1.18.29":
+                    self.assertEqual(fixture["provenance"]["kind"], "source-derived-contract")
+                    self.assertIn("v1.18.29/packages/plugin/src/index.ts", fixture["provenance"]["source"])
+                    self.assertIn("not a live", fixture["provenance"]["note"])
+                with tempfile.TemporaryDirectory() as directory:
+                    (Path(directory) / "a.py").write_text("read content")
+                    env, _ = self.install_mock_guard(Path(directory))
+                    script = (
+                        f"import({json.dumps(shim.as_uri())}).then(async m => {{"
+                        f" const hooks = await m.GravitasPlugin({{directory:{json.dumps(directory)}}});"
+                        f" const fixture = {json.dumps(fixture)};"
+                        " await hooks['tool.execute.before'](fixture.before.input, fixture.before.output);"
+                        " await hooks['tool.execute.after'](fixture.after.input, fixture.after.output);"
+                        "});"
+                    )
+                    result = self.run_node(script, env=env)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    rows = [json.loads(line) for line in
+                            (Path(directory) / ".gravitas" / "opencode-reads.jsonl").read_text().splitlines()]
+                    self.assertEqual(
+                        [(row["session"], row["call_id"], row["file"]) for row in rows],
+                        [("fixture-session", fixture["before"]["input"]["callID"], "a.py")],
+                    )
 
     def test_apply_patch_checks_every_add_update_delete_and_move_path(self):
         if shutil.which("node") is None:
