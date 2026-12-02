@@ -374,7 +374,6 @@ class EvidenceV5Tests(unittest.TestCase):
 class EvidenceAnchorFailureTests(unittest.TestCase):
     """Blockers A/B/C: anchor-store failures stay fail-closed without crashing."""
 
-    @unittest.skipIf(os.name == "nt", "POSIX ledger locking regression")
     def test_concurrent_appends_anchor_in_ledger_order(self):
         import evidence_chain
         with tempfile.TemporaryDirectory() as directory:
@@ -411,7 +410,6 @@ class EvidenceAnchorFailureTests(unittest.TestCase):
                 second.result(timeout=5)
                 self.assertEqual(verify_with_anchor(session), (True, "chain valid; ledger head anchored"))
 
-    @unittest.skipIf(os.name == "nt", "POSIX ledger locking regression")
     def test_failed_anchor_repairs_hash_before_next_append(self):
         import evidence_chain
         with tempfile.TemporaryDirectory() as directory:
@@ -446,6 +444,64 @@ class EvidenceAnchorFailureTests(unittest.TestCase):
                 self.assertTrue(pending["anchor_pending"])
                 self.assertEqual(later["previous_event_hash"], pending["event_hash"])
                 self.assertEqual(verify_with_anchor(session), (True, "chain valid; ledger head anchored"))
+
+    def test_concurrent_append_evidence_and_anchors_across_threads(self):
+        import evidence_chain
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            session = root / "session"
+            anchor = root / "anchors" / "anchor.jsonl"
+            with patch.object(evidence_chain, "anchor_path", return_value=anchor), \
+                    ThreadPoolExecutor(max_workers=12) as pool:
+                futures = [
+                    pool.submit(append_evidence, session, {"source": "read", "file": f"f{i}.py"})
+                    for i in range(30)
+                ]
+                records = [future.result(timeout=15) for future in futures]
+                self.assertEqual(len(records), 30)
+                self.assertEqual(len({record["event_hash"] for record in records}), 30)
+                self.assertEqual(verify_with_anchor(session), (True, "chain valid; ledger head anchored"))
+            anchor_lines = [line for line in anchor.read_text(encoding="utf-8").splitlines() if line.strip()]
+            self.assertEqual(len(anchor_lines), 30)
+
+    def test_concurrent_append_evidence_across_processes(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            session = root / ".gravitas" / "sessions" / "proc-race"
+            home = root / "private-home"
+            session.mkdir(parents=True)
+            home.mkdir(parents=True)
+            worker = (
+                "import pathlib, sys; "
+                f"sys.path.insert(0, {str(SCRIPTS)!r}); "
+                "from evidence_chain import append_evidence; "
+                f"session = pathlib.Path({str(session)!r}); "
+                "wid = sys.argv[1]; "
+                "[append_evidence(session, {'source': 'read', 'file': f'{wid}-{i}.py'}) for i in range(5)]"
+            )
+            env = os.environ.copy()
+            env["HOME"] = str(home)
+            if os.name == "nt":
+                env["USERPROFILE"] = str(home)
+            procs = [
+                subprocess.Popen(
+                    [sys.executable, "-c", worker, str(proc_id)],
+                    env=env,
+                    text=True,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                )
+                for proc_id in range(4)
+            ]
+            for proc in procs:
+                stdout, stderr = proc.communicate(timeout=30)
+                self.assertEqual(proc.returncode, 0, stderr or stdout)
+            with patch.dict(os.environ, {"HOME": str(home), "USERPROFILE": str(home)}):
+                self.assertEqual(verify_with_anchor(session), (True, "chain valid; ledger head anchored"))
+                ledger_lines = [line for line in (session / "evidence.jsonl").read_text(encoding="utf-8").splitlines() if line.strip()]
+                self.assertEqual(len(ledger_lines), 20)
+                anchor_lines = [line for line in anchor_path(session).read_text(encoding="utf-8").splitlines() if line.strip()]
+                self.assertEqual(len(anchor_lines), 20)
 
     def test_broken_anchor_store_marks_pending_and_blocks_gate(self):
         # Blocker B(1): the anchor directory path is blocked by a file, so

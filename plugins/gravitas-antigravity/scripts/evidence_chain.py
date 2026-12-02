@@ -6,12 +6,90 @@ against a same-user process that can rewrite both locations.
 """
 from __future__ import annotations
 
+import errno
 import hashlib
 import json
 import os
 import stat
+import threading
+import time
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
+
+
+_THREAD_LOCKS_GUARD = threading.Lock()
+_THREAD_LOCKS: dict[Path, threading.Lock] = {}
+
+
+def _thread_lock_for(path: Path) -> threading.Lock:
+    """Return one in-process mutex per resolved lock path."""
+    key = Path(path).resolve(strict=False)
+    with _THREAD_LOCKS_GUARD:
+        lock = _THREAD_LOCKS.get(key)
+        if lock is None:
+            lock = threading.Lock()
+            _THREAD_LOCKS[key] = lock
+        return lock
+
+
+@contextmanager
+def file_lock(lock_path: Path, *, mode: int | None = None, timeout: float = 30.0):
+    """Serialize access across threads and processes via a dedicated lock file.
+
+    On Windows, ``msvcrt.locking`` enforces mandatory byte-range locks, so
+    callers should pass a sidecar ``.lock`` path rather than locking the data
+    file directly (which would block separate read/repair handles).
+    """
+    lock_path = Path(lock_path)
+    with _thread_lock_for(lock_path):
+        lock_path.parent.mkdir(parents=True, exist_ok=True)
+        if os.name == "nt":
+            import msvcrt
+
+            with lock_path.open("a+b") as handle:
+                if handle.seek(0, os.SEEK_END) == 0:
+                    handle.write(b"\0")
+                    handle.flush()
+                deadline = time.monotonic() + timeout
+                while True:
+                    handle.seek(0)
+                    try:
+                        msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+                        break
+                    except OSError as error:
+                        if (
+                            error.errno not in (errno.EACCES, errno.EDEADLK, errno.EAGAIN)
+                            or time.monotonic() >= deadline
+                        ):
+                            raise
+                        time.sleep(0.01)
+                try:
+                    yield
+                finally:
+                    handle.seek(0)
+                    msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+        else:
+            import fcntl
+
+            if mode is not None:
+                descriptor = os.open(lock_path, os.O_APPEND | os.O_CREAT | os.O_RDWR, mode)
+                try:
+                    os.chmod(lock_path, mode)
+                    if stat.S_IMODE(lock_path.stat().st_mode) != mode:
+                        raise OSError(f"could not secure lock file: {lock_path}")
+                except BaseException:
+                    os.close(descriptor)
+                    raise
+                stream = os.fdopen(descriptor, "a+b")
+            else:
+                stream = lock_path.open("a+b")
+            with stream as handle:
+                fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+                try:
+                    yield
+                finally:
+                    fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
 
 
 def canonical_json(value: object) -> str:
@@ -149,26 +227,17 @@ def _append_anchor(session_dir: Path, ledger_head: str) -> None:
         os.chmod(path.parent, 0o700)
         if stat.S_IMODE(path.parent.stat().st_mode) != 0o700:
             raise OSError(f"could not secure anchor directory: {path.parent}")
-    descriptor = os.open(path, os.O_APPEND | os.O_CREAT | os.O_RDWR, 0o600)
-    if os.name != "nt":
-        os.chmod(path, 0o600)
-        if stat.S_IMODE(path.stat().st_mode) != 0o600:
-            os.close(descriptor)
-            raise OSError(f"could not secure anchor file: {path}")
-    with os.fdopen(descriptor, "a+", encoding="utf-8") as handle:
-        handle.seek(0)
-        try:
-            import fcntl
-            fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
-        except (ImportError, OSError):
-            pass
-        try:
-            import msvcrt
-            if os.name == "nt":
-                msvcrt.locking(handle.fileno(), msvcrt.LK_LOCK, 1)
-        except (ImportError, OSError):
-            pass
-        try:
+    with file_lock(path.with_suffix(".lock"), mode=0o600):
+        descriptor = os.open(path, os.O_APPEND | os.O_CREAT | os.O_RDWR, 0o600)
+        if os.name != "nt":
+            try:
+                os.chmod(path, 0o600)
+                if stat.S_IMODE(path.stat().st_mode) != 0o600:
+                    raise OSError(f"could not secure anchor file: {path}")
+            except BaseException:
+                os.close(descriptor)
+                raise
+        with os.fdopen(descriptor, "a+", encoding="utf-8") as handle:
             handle.seek(0)
             records, error = _parse_anchor_records(handle.read(), key)
             if error:
@@ -185,16 +254,6 @@ def _append_anchor(session_dir: Path, ledger_head: str) -> None:
             handle.write(canonical_json(record) + "\n")
             handle.flush()
             os.fsync(handle.fileno())
-        finally:
-            try:
-                fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
-            except (NameError, OSError):
-                pass
-            try:
-                if os.name == "nt":
-                    msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
-            except (NameError, OSError):
-                pass
 
 
 def resolution_links(
@@ -311,7 +370,7 @@ def last_event_hash(path: Path) -> str | None:
 
 
 def append_evidence(session_dir: Path, entry: dict) -> dict:
-    """Atomically append a timestamped, hash-linked record on POSIX hosts.
+    """Atomically append a timestamped, hash-linked record.
 
     The ledger append is durable first; the user-local anchor follows. An
     anchor-store failure (read-only home, unsecurable directory, corrupt
@@ -321,23 +380,19 @@ def append_evidence(session_dir: Path, entry: dict) -> dict:
     """
     session_dir.mkdir(parents=True, exist_ok=True)
     path = session_dir / "evidence.jsonl"
-    path.touch(exist_ok=True)
-    # Advisory locking serializes competing hook processes on macOS/Linux.
-    with path.open("a+", encoding="utf-8") as handle:
-        try:
-            import fcntl
-            fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
-        except (ImportError, OSError):
-            pass
+    # Sidecar lock serializes competing threads and hook processes on both POSIX and Windows.
+    with file_lock(session_dir / ".evidence.lock"):
+        path.touch(exist_ok=True)
         previous = last_event_hash(path)
         record = dict(entry)
         record.setdefault("timestamp", datetime.now(timezone.utc).isoformat())
         record["previous_event_hash"] = previous
         hashed = dict(record)
         record["event_hash"] = sha256(hashed)
-        handle.write(canonical_json(record) + "\n")
-        handle.flush()
-        os.fsync(handle.fileno())
+        with path.open("a+", encoding="utf-8") as handle:
+            handle.write(canonical_json(record) + "\n")
+            handle.flush()
+            os.fsync(handle.fileno())
         # Keep the ledger lock until the corresponding anchor or pending
         # marker is durable. Otherwise concurrent writers can anchor heads
         # out of order or append after a record before its hash is repaired.
@@ -347,11 +402,6 @@ def append_evidence(session_dir: Path, entry: dict) -> dict:
             patched = _mark_anchor_pending(path, record["event_hash"], str(error))
             if patched is not None:
                 record = patched
-        finally:
-            try:
-                fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
-            except (NameError, OSError):
-                pass
     return record
 
 
