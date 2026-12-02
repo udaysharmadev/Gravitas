@@ -1,6 +1,7 @@
 """Offline real-repository fixture integrity and behavior."""
 import importlib.util
 import io
+import json
 import os
 import shutil
 import subprocess
@@ -8,7 +9,7 @@ import tarfile
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 
 ROOT = Path(__file__).parents[1]
@@ -18,6 +19,37 @@ spec.loader.exec_module(fixture)
 
 
 class ArchiveSafetyTests(unittest.TestCase):
+    def test_execution_redacts_local_paths_from_report_output(self):
+        workspace = Path("/private/tmp/gravitas-candidate")
+        completed = Mock(returncode=0, stdout=str(workspace) + "\nRan 3 tests in 0.007s\n",
+                         stderr=str(fixture.CASE))
+        with patch.object(fixture.subprocess, "run", return_value=completed):
+            result = fixture.execute(["python", "check.py"], workspace)
+        self.assertEqual(result["output"], "<workspace>\nRan 3 tests in <elapsed>s\n<evaluator>")
+
+    def test_task_criteria_map_one_to_one_to_evaluator_tests(self):
+        task = fixture.metadata()
+        self.assertEqual(
+            {item["validator_test"] for item in task["acceptance_criteria"]},
+            {"test_unknown_write_times_never_prove_freshness",
+             "test_well_formed_events_keep_their_ordering",
+             "test_unknown_write_prevents_criterion_credit"},
+        )
+        self.assertFalse(task["holdout"])
+        self.assertFalse(task["release_eligible"])
+        self.assertEqual(task["evidence_kind"], "offline_repository_fixture")
+
+    def test_duplicate_criterion_mapping_is_rejected(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            case = Path(tmp) / "case"
+            shutil.copytree(fixture.CASE, case)
+            task_path = case / "task.json"
+            task = json.loads(task_path.read_text(encoding="utf-8"))
+            task["acceptance_criteria"][1]["validator_test"] = task["acceptance_criteria"][0]["validator_test"]
+            task_path.write_text(json.dumps(task), encoding="utf-8")
+            with patch.object(fixture, "CASE", case), self.assertRaisesRegex(ValueError, "unique"):
+                fixture.metadata()
+
     def test_regression_comparison_does_not_attribute_two_failures(self):
         for baseline, candidate, expected in (
             (True, True, "both_passed"), (True, False, "candidate_only_failed"),
@@ -66,10 +98,14 @@ class RealRepositoryFixtureTests(unittest.TestCase):
             root = Path(tmp)
             first, second = root / "candidate", root / "replica"
             provenance = fixture.prepare(ROOT, first)
+            canary = fixture.metadata()["canary"].encode("utf-8")
+            self.assertNotIn("canary", provenance)
             self.assertEqual(provenance, fixture.prepare(ROOT, second))
             self.assertEqual(fixture.files(first), fixture.files(second))
             self.assertFalse((first / ".git").exists())
             self.assertFalse((first / "benchmarks/repository_tasks/evidence_freshness/validator.py").exists())
+            self.assertFalse((first / "benchmarks/repository_tasks/evidence_freshness/task.json").exists())
+            self.assertFalse(any(canary in path.read_bytes() for path in first.rglob("*") if path.is_file()))
             baseline = fixture.evaluate(ROOT, first)
             self.assertFalse(baseline["acceptance"]["passed"])
             self.assertTrue(baseline["regression"]["passed"], baseline["regression"]["output"])
@@ -96,6 +132,47 @@ class RealRepositoryFixtureTests(unittest.TestCase):
             self.assertNotEqual(target.read_bytes(), historical)
             target.write_bytes(historical)
             self.assertTrue(fixture.evaluate(ROOT, first)["passed"])
+
+    @unittest.skipIf(os.name == "nt", "pinned historical suite depends on POSIX shell executables in PATH")
+    def test_mutation_oracle_rejects_narrow_and_overbroad_fixes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            candidate = Path(tmp) / "candidate"
+            fixture.prepare(ROOT, candidate)
+            target = candidate / fixture.metadata()["target"]
+            original = target.read_text()
+            signature = "def is_fresh(entry: dict, evidence: list[dict]) -> bool:\n"
+            self.assertEqual(original.count(signature), 1)
+            mutants = {
+                "narrow": '    if any(e.get("source") == "write" and e.get("timestamp") is None for e in evidence):\n'
+                          '        return False\n',
+                "overbroad": '    if any(e.get("source") == "write" for e in evidence):\n'
+                             '        return False\n',
+            }
+            for name, body in mutants.items():
+                with self.subTest(mutant=name):
+                    target.write_text(original.replace(signature, signature + body))
+                    report = fixture.evaluate(ROOT, candidate)
+                    self.assertFalse(report["acceptance"]["passed"], report["acceptance"])
+
+    @unittest.skipIf(os.name == "nt", "pinned historical regression suite is currently POSIX-only")
+    def test_reproduce_saves_non_model_baseline_report(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            output = Path(tmp) / "reproduction.json"
+            summary = fixture.reproduce(ROOT, output)
+            report = json.loads(output.read_text(encoding="utf-8"))
+            repeated = Path(tmp) / "reproduction-repeat.json"
+            fixture.reproduce(ROOT, repeated)
+            self.assertEqual(summary["status"], "REPRODUCED")
+            self.assertEqual(summary["sha256"], fixture.digest(output.read_bytes()))
+            self.assertEqual(output.read_bytes(), repeated.read_bytes())
+            self.assertEqual(report["artifact_type"], "offline_reproduction_report")
+            self.assertEqual(report["evidence_kind"], "offline_repository_fixture_reproduction")
+            self.assertTrue(report["reproduced_baseline_failure"])
+            self.assertIsNone(report["model_trajectory"])
+            self.assertFalse(report["holdout"])
+            self.assertFalse(report["release_eligible"])
+            self.assertFalse(report["model_comparison"])
+            self.assertEqual(len(report["output_normalization"]), 2)
 
     @unittest.skipIf(os.name == "nt", "pinned historical suite depends on POSIX shell executables in PATH")
     def test_candidate_regression_failure_is_compared_against_baseline(self):

@@ -1,4 +1,5 @@
 """Evaluator-side acceptance tests; not copied into the candidate workspace."""
+# gravitas-bench-canary-e6af104d-8832-4453-a11b-b5d8a42c21fe -- public leakage marker; this is not a holdout.
 import sys
 import unittest
 from pathlib import Path

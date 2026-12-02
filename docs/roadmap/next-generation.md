@@ -85,5 +85,5 @@ is complete.
 - [ ] #65 OpenCode `tool.execute.after` payload audit across versions.
 
 ## Beginner-friendly
-- [ ] #66 Seeded reproducible benchmark task (licensed repo + hidden validator).
+- [ ] #66 Seeded reproducible benchmark task (offline MIT fixture and saved baseline report; hidden-evaluator custody and a raw solver episode remain pending).
 - [ ] #71 Canonicalize paths at record time (replaces the cross-platform matrix item).
