@@ -36,12 +36,21 @@ is complete.
   and episode-level failure fingerprints, with fixture coverage and explicit
   n/a handling. These metrics add measurement support; comparative results
   remain blocked until an eligible paired study is run.
-- [ ] #76 Corpus contamination-hygiene infra (canaries, provenance registry, CI).
+- [x] #76 Corpus contamination controls: the 48-entry task registry records task
+  and validator hashes, canaries, source-status and license fields, and first-add
+  dates. CI audits declared source pins/licenses and scans generated solver
+  fixtures for canary leaks. The exposure-probe procedure is documented but
+  unrun; synthetic tasks remain release-ineligible, and canaries are not proof
+  that a model has not seen a task.
 - [x] #77 Synthetic hidden-test artifact hardening: the validator runs after
   the trajectory in a private evaluation workspace against a copy of the allowed
   candidate file; it never enters the solver worktree, and report exports scrub
   validator output. This is not an OS sandbox or a blind holdout.
-- [ ] #78 OpenCode completion-event gap (write/shell after-events for freshness).
+- [x] #78 OpenCode freshness: fsynced session/call-keyed mutation intents are
+  stored before allowed edits, writes, patches, or shell commands; matching
+  attempts dirty validator freshness even when the host later fails or stops.
+  The shim does not infer successful mutations or validator passes from after
+  hooks; completion remains manual.
 - [x] #80 `resolve-failure` re-arms a retry but leaves completion blocked
   until required files are re-read and linked criteria have fresh validator
   evidence (see F8 in the [failure atlas](../research/failure-atlas.md)).
