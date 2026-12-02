@@ -449,7 +449,7 @@ def append_evidence(session_dir: Path, entry: dict) -> dict:
         hashed = dict(record)
         record["event_hash"] = sha256(hashed)
         _validate_evidence_record(record)
-        with path.open("a", encoding="utf-8") as handle:
+        with path.open("a", encoding="utf-8", newline="\n") as handle:
             handle.write(canonical_json(record) + "\n")
             handle.flush()
             os.fsync(handle.fileno())
