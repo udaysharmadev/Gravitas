@@ -1,0 +1,175 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "Gravitas Completion Receipt",
+  "description": "Redacted, evidence-bound output from Gravitas Proof.",
+  "type": "object",
+  "required": [
+    "receipt_version",
+    "generated_at",
+    "task_id",
+    "session_id",
+    "gravitas_version",
+    "host",
+    "observed_capabilities",
+    "contract_identity",
+    "repository_identity",
+    "diff_identity",
+    "criteria",
+    "required_validators",
+    "required_validator_outcomes",
+    "latest_validator_outcomes",
+    "evidence_freshness",
+    "unresolved_failures",
+    "policy_denials",
+    "limitations",
+    "status",
+    "basis_sha256",
+    "receipt_sha256"
+  ],
+  "properties": {
+    "receipt_version": {"type": "integer", "const": 1},
+    "generated_at": {
+      "type": "string",
+      "format": "date-time",
+      "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d+)?(?:Z|[+-]\\d{2}:\\d{2})$"
+    },
+    "task_id": {"type": "string"},
+    "session_id": {"type": "string"},
+    "gravitas_version": {"type": "string"},
+    "host": {
+      "type": "object",
+      "required": ["name", "basis"],
+      "properties": {
+        "name": {"type": "string"},
+        "basis": {"type": "string", "enum": ["contract_declared", "observed_evidence", "unknown"]}
+      },
+      "additionalProperties": false
+    },
+    "observed_capabilities": {
+      "type": "object",
+      "required": ["anchored_evidence", "owned_validator_records", "repository_snapshot", "observed_evidence_sources"],
+      "properties": {
+        "anchored_evidence": {"type": "boolean"},
+        "owned_validator_records": {"type": "boolean"},
+        "repository_snapshot": {"type": "boolean"},
+        "observed_evidence_sources": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "enum": ["test_run", "lint", "type_check", "build", "diff", "static_analysis", "validator", "self_review", "read", "write", "reproducer", "failure_resolution"]
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "contract_identity": {
+      "type": "object",
+      "required": ["sha256"],
+      "properties": {"sha256": {"$ref": "#/definitions/nullable_sha256"}},
+      "additionalProperties": false
+    },
+    "repository_identity": {
+      "type": "object",
+      "required": ["local_checkout_sha256", "head"],
+      "properties": {
+        "local_checkout_sha256": {"$ref": "#/definitions/nullable_sha256"},
+        "head": {"type": ["string", "null"]}
+      },
+      "additionalProperties": false
+    },
+    "diff_identity": {
+      "type": "object",
+      "required": ["working_tree_sha256", "basis"],
+      "properties": {
+        "working_tree_sha256": {"$ref": "#/definitions/nullable_sha256"},
+        "basis": {"type": "string", "const": "Git index and unignored worktree snapshot; not a patch file"}
+      },
+      "additionalProperties": false
+    },
+    "criteria": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id", "status", "fresh", "stale_owned_count"],
+        "properties": {
+          "id": {"type": "string"},
+          "status": {"type": "string", "enum": ["PENDING", "SUPPORTED", "PASS", "FAIL", "BLOCKED", "UNVERIFIABLE"]},
+          "fresh": {"type": "boolean"},
+          "stale_owned_count": {"type": "integer", "minimum": 0}
+        },
+        "additionalProperties": false
+      }
+    },
+    "required_validators": {"type": "array", "uniqueItems": true, "items": {"type": "string"}},
+    "required_validator_outcomes": {
+      "type": "array",
+      "items": {"$ref": "#/definitions/validator_outcome"}
+    },
+    "latest_validator_outcomes": {
+      "type": "array",
+      "items": {"$ref": "#/definitions/validator_outcome"}
+    },
+    "evidence_freshness": {
+      "type": "object",
+      "required": ["ledger_valid", "repository_snapshot_status", "all_criteria_fresh_pass", "all_required_validators_fresh_pass"],
+      "properties": {
+        "ledger_valid": {"type": "boolean"},
+        "repository_snapshot_status": {"type": "string", "enum": ["captured", "not_git", "unavailable"]},
+        "all_criteria_fresh_pass": {"type": "boolean"},
+        "all_required_validators_fresh_pass": {"type": "boolean"}
+      },
+      "additionalProperties": false
+    },
+    "unresolved_failures": {
+      "type": "object",
+      "required": ["count", "fingerprint_sha256"],
+      "properties": {
+        "count": {"type": "integer", "minimum": 0},
+        "fingerprint_sha256": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {"$ref": "#/definitions/sha256"}
+        }
+      },
+      "additionalProperties": false
+    },
+    "policy_denials": {
+      "type": "object",
+      "required": ["observed_count", "event_sha256", "coverage"],
+      "properties": {
+        "observed_count": {"type": "integer", "minimum": 0},
+        "event_sha256": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {"$ref": "#/definitions/sha256"}
+        },
+        "coverage": {"type": "string", "const": "persisted_session_evidence_only"}
+      },
+      "additionalProperties": false
+    },
+    "limitations": {"type": "array", "items": {"type": "string"}},
+    "status": {"type": "string", "enum": ["VERIFIED", "INCOMPLETE", "BLOCKED", "UNVERIFIED"]},
+    "basis_sha256": {"$ref": "#/definitions/sha256"},
+    "receipt_sha256": {"$ref": "#/definitions/sha256"}
+  },
+  "definitions": {
+    "sha256": {"type": "string", "pattern": "^[a-f0-9]{64}$"},
+    "nullable_sha256": {"type": ["string", "null"], "pattern": "^[a-f0-9]{64}$"},
+    "validator_outcome": {
+      "type": "object",
+      "required": ["validator_id", "verdict", "exit_code", "fresh", "contract_bound", "event_sha256", "command_sha256"],
+      "properties": {
+        "validator_id": {"type": "string"},
+        "verdict": {"type": "string", "enum": ["PASS", "FAIL", "CONDITIONAL_PASS", "PENDING", "UNVERIFIABLE", "BLOCKED", "MISSING", "UNKNOWN"]},
+        "exit_code": {"type": ["integer", "null"]},
+        "fresh": {"type": "boolean"},
+        "contract_bound": {"type": "boolean"},
+        "event_sha256": {"type": ["string", "null"]},
+        "command_sha256": {"type": ["string", "null"]}
+      },
+      "additionalProperties": false
+    }
+  },
+  "additionalProperties": false
+}

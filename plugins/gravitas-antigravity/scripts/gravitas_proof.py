@@ -6,6 +6,7 @@ import json
 import re
 import subprocess
 import sys
+from functools import lru_cache
 from datetime import datetime, timezone
 from importlib import metadata
 from pathlib import Path
@@ -34,6 +35,58 @@ EVIDENCE_SOURCES = frozenset({
     "test_run", "lint", "type_check", "build", "diff", "static_analysis",
     "validator", "self_review", "read", "write", "reproducer", "failure_resolution",
 })
+RECEIPT_DATE_TIME = re.compile(
+    r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$"
+)
+
+
+def _valid_receipt_datetime(value: str) -> bool:
+    if not RECEIPT_DATE_TIME.fullmatch(value):
+        return False
+    try:
+        parsed = datetime.fromisoformat(value[:-1] + "+00:00" if value.endswith("Z") else value)
+    except ValueError:
+        return False
+    return parsed.tzinfo is not None and parsed.utcoffset() is not None
+
+
+@lru_cache(maxsize=1)
+def _receipt_validator():
+    try:
+        import jsonschema
+    except ImportError as error:
+        raise RuntimeError("jsonschema is required to validate completion receipts") from error
+
+    adjacent = Path(__file__).resolve().with_name("completion-receipt.schema.json")
+    installed = Path(__file__).resolve().parents[3] / "schemas" / "completion-receipt.schema.json"
+    schema_path = next((path for path in (adjacent, installed) if path.is_file()), None)
+    if schema_path is None:
+        raise RuntimeError("completion-receipt.schema.json is unavailable")
+    try:
+        schema = json.loads(schema_path.read_text(encoding="utf-8"))
+        return jsonschema.Draft7Validator(
+            schema, format_checker=jsonschema.FormatChecker(),
+        )
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError, jsonschema.SchemaError) as error:
+        raise RuntimeError("completion-receipt.schema.json is invalid or unreadable") from error
+
+
+def validate_receipt(receipt: dict) -> dict:
+    """Validate a receipt against the published schema, failing closed."""
+    validator = _receipt_validator()
+    errors = sorted(
+        validator.iter_errors(receipt),
+        key=lambda error: (tuple(map(str, error.absolute_path)), error.message),
+    )
+    if errors:
+        error = errors[0]
+        location = ".".join(map(str, error.absolute_path)) or "<root>"
+        raise ValueError(f"completion receipt schema violation at {location}: {error.message}")
+    if not _valid_receipt_datetime(receipt["generated_at"]):
+        raise ValueError(
+            "completion receipt schema violation at generated_at: must be a valid RFC 3339 date-time"
+        )
+    return receipt
 
 
 def _redact(value: object, limit: int = 256) -> str:
@@ -328,7 +381,7 @@ def build_receipt(session_dir: Path, cwd: Path | None = None) -> dict:
         "basis_sha256": sha256(basis),
     }
     receipt["receipt_sha256"] = sha256(receipt)
-    return receipt
+    return validate_receipt(receipt)
 
 
 def verify_receipt(receipt_path: Path, session_dir: Path, cwd: Path | None = None) -> tuple[bool, str, str | None]:
@@ -339,6 +392,12 @@ def verify_receipt(receipt_path: Path, session_dir: Path, cwd: Path | None = Non
         return False, "receipt_unreadable_or_invalid_json", None
     if not isinstance(supplied, dict) or supplied.get("receipt_version") != RECEIPT_VERSION:
         return False, "unsupported_receipt_format", None
+    try:
+        validate_receipt(supplied)
+    except ValueError:
+        return False, "receipt_schema_violation", None
+    except RuntimeError:
+        return False, "receipt_schema_unavailable", None
     supplied_digest = supplied.get("receipt_sha256")
     unsigned = dict(supplied)
     unsigned.pop("receipt_sha256", None)
