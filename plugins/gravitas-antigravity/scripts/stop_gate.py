@@ -17,7 +17,13 @@ import sys
 from pathlib import Path
 from datetime import datetime, timezone
 from session_context import conversation_key, enter_workspace, session_dir_for_payload
-from child_session import claim_pending_child, complete_child_handoff, incomplete_children, validate_child_authority
+from child_session import (
+    claim_pending_child,
+    complete_child_handoff,
+    expire_children,
+    incomplete_children,
+    validate_child_authority,
+)
 from evidence_chain import append_evidence, verify_with_anchor
 from evidence_chain import resolution_matches, resolution_records
 from gravitas_evidence import (
@@ -338,6 +344,50 @@ def main():
     # to stop cleanly.
     if not session_dir:
         print(json.dumps({"decision": "allow"}))
+        return
+
+    try:
+        expire_children(session_dir)
+    except (OSError, ValueError):
+        reason = "Completion gate: child session state is invalid; cannot verify completion."
+        record_stop_gate_cycle(session_dir, "continue", reason)
+        print(json.dumps({"decision": "continue", "reason": reason}))
+        return
+
+    # Explicit host work and registered children stay blocking even after the
+    # ordinary verification circuit breaker threshold. Their deadlines or
+    # handoffs release the parent; an unverified stop must not abandon them.
+    if "fullyIdle" in payload and payload["fullyIdle"] is not True:
+        reason = ("Completion gate: Antigravity reports active background work."
+                  if payload["fullyIdle"] is False else
+                  "Completion gate: Antigravity idle status is invalid; cannot verify completion.")
+        record_stop_gate_cycle(session_dir, "continue", reason)
+        print(json.dumps({"decision": "continue", "reason": reason}))
+        return
+
+    try:
+        pending_children = incomplete_children(session_dir)
+    except (OSError, ValueError):
+        reason = "Completion gate: child session state is invalid; cannot verify completion."
+        record_stop_gate_cycle(session_dir, "continue", reason)
+        print(json.dumps({"decision": "continue", "reason": reason}))
+        return
+    if pending_children:
+        reason = ("Completion gate: child session(s) not yet handed off: "
+                  + ", ".join(pending_children[:3])
+                  + (" and more" if len(pending_children) > 3 else "")
+                  + ". Complete the handoff before stopping.")
+        record_stop_gate_cycle(session_dir, "continue", reason)
+        print(json.dumps({"decision": "continue", "reason": reason}))
+        return
+
+    state = load_state(session_dir)
+    running_tasks = [task for task in state.get("background_tasks", [])
+                     if isinstance(task, dict) and task.get("status") == "running"]
+    if running_tasks:
+        reason = f"Completion gate: {len(running_tasks)} background task(s) still running."
+        record_stop_gate_cycle(session_dir, "continue", reason)
+        print(json.dumps({"decision": "continue", "reason": reason}))
         return
 
     # Circuit breaker: after 3+ cycles terminate safely as EXPLICITLY

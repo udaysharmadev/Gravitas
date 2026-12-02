@@ -374,7 +374,122 @@ class EvidenceV5Tests(unittest.TestCase):
 class EvidenceAnchorFailureTests(unittest.TestCase):
     """Blockers A/B/C: anchor-store failures stay fail-closed without crashing."""
 
-    @unittest.skipIf(os.name == "nt", "POSIX ledger locking regression")
+    def test_append_refuses_corrupt_ledger_without_changing_bytes(self):
+        import evidence_chain
+
+        valid = {"source": "read", "file": "a.py", "timestamp": "2026-12-02T00:00:00+00:00",
+                 "previous_event_hash": None}
+        valid["event_hash"] = sha256(valid)
+        cases = (
+            canonical_json(valid).encode("utf-8") + b"\n{\"partial\":",
+            b'{"event_hash":"bad","previous_event_hash":null}\n',
+        )
+        for payload in cases:
+            with self.subTest(payload=payload), tempfile.TemporaryDirectory() as directory:
+                session = Path(directory) / "session"
+                session.mkdir()
+                ledger = session / "evidence.jsonl"
+                ledger.write_bytes(payload)
+
+                with self.assertRaisesRegex(ValueError, "invalid evidence ledger"):
+                    append_evidence(session, {"source": "read", "file": "b.py"})
+
+                self.assertEqual(ledger.read_bytes(), payload)
+
+    def test_lock_failure_never_falls_through_to_ledger_write(self):
+        import evidence_chain
+
+        with tempfile.TemporaryDirectory() as directory:
+            session = Path(directory) / "session"
+            ledger = session / "evidence.jsonl"
+            with patch.object(evidence_chain, "_evidence_lock",
+                              side_effect=OSError("simulated lock failure")):
+                with self.assertRaisesRegex(OSError, "simulated lock failure"):
+                    append_evidence(session, {"source": "read", "file": "a.py"})
+                valid, reason = verify_with_anchor(session)
+                self.assertFalse(valid)
+                self.assertIn("simulated lock failure", reason)
+                self.assertFalse(backfill_anchors(session)[0])
+
+            self.assertFalse(ledger.exists())
+
+    def test_anchor_pending_replace_failure_preserves_appended_record(self):
+        import evidence_chain
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            session = root / "session"
+            session.mkdir()
+            ledger = session / "evidence.jsonl"
+            anchor = root / "anchors" / "anchor.jsonl"
+            blocked_parent = anchor.parent
+            blocked_parent.parent.mkdir(parents=True, exist_ok=True)
+            blocked_parent.write_text("not a directory", encoding="utf-8")
+
+            with patch.object(evidence_chain, "anchor_path", return_value=anchor), \
+                    patch.object(evidence_chain.os, "replace",
+                                 side_effect=OSError("simulated replace failure")):
+                record = append_evidence(session, {"source": "read", "file": "a.py"})
+
+            original = (canonical_json(record) + "\n").encode("utf-8")
+            self.assertNotIn("anchor_pending", record)
+            self.assertEqual(ledger.read_bytes(), original)
+            self.assertEqual(list(session.glob(".evidence.jsonl.*.tmp")), [])
+            self.assertFalse(verify_with_anchor(session)[0])
+
+    def test_session_symlink_uses_same_anchor_and_ledger(self):
+        import evidence_chain
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            session = root / "session"
+            alias = root / "alias"
+            anchor = root / "anchors" / "anchor.jsonl"
+            session.mkdir()
+            try:
+                alias.symlink_to(session, target_is_directory=True)
+            except OSError as error:
+                self.skipTest(f"directory symlinks unavailable: {error}")
+
+            with patch.object(evidence_chain, "anchor_path", return_value=anchor):
+                first = append_evidence(session, {"source": "read", "file": "a.py"})
+                second = append_evidence(alias, {"source": "read", "file": "b.py"})
+                self.assertEqual(second["previous_event_hash"], first["event_hash"])
+                self.assertEqual(verify_with_anchor(session), (True, "chain valid; ledger head anchored"))
+
+            self.assertEqual(len((session / "evidence.jsonl").read_text().splitlines()), 2)
+
+    def test_verification_waits_for_append_anchor(self):
+        import evidence_chain
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            session = root / "session"
+            anchor = root / "anchors" / "anchor.jsonl"
+            first_in_anchor = threading.Event()
+            release_first = threading.Event()
+            original = evidence_chain._append_anchor
+
+            def delayed_anchor(session_dir, head):
+                first_in_anchor.set()
+                if not release_first.wait(5):
+                    raise RuntimeError("append anchor was not released")
+                return original(session_dir, head)
+
+            with patch.object(evidence_chain, "anchor_path", return_value=anchor), \
+                    patch.object(evidence_chain, "_append_anchor", side_effect=delayed_anchor), \
+                    ThreadPoolExecutor(max_workers=2) as pool:
+                appending = pool.submit(append_evidence, session, {"source": "read", "file": "a.py"})
+                try:
+                    self.assertTrue(first_in_anchor.wait(5))
+                    verifying = pool.submit(verify_with_anchor, session)
+                    self.assertFalse(verifying.done(), "verification passed the unfinished anchor write")
+                finally:
+                    release_first.set()
+                appending.result(timeout=5)
+                self.assertEqual(verifying.result(timeout=5),
+                                 (True, "chain valid; ledger head anchored"))
+
     def test_concurrent_appends_anchor_in_ledger_order(self):
         import evidence_chain
         with tempfile.TemporaryDirectory() as directory:
@@ -411,7 +526,35 @@ class EvidenceAnchorFailureTests(unittest.TestCase):
                 second.result(timeout=5)
                 self.assertEqual(verify_with_anchor(session), (True, "chain valid; ledger head anchored"))
 
-    @unittest.skipIf(os.name == "nt", "POSIX ledger locking regression")
+    def test_concurrent_process_appends_share_stable_lock(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            session = root / "session"
+            home = root / "private-home"
+            script = (
+                f"import sys; sys.path.insert(0, {str(SCRIPTS)!r}); "
+                "from pathlib import Path; from evidence_chain import append_evidence; "
+                "append_evidence(Path(sys.argv[1]), {'source':'read','file':sys.argv[2]})"
+            )
+            env = os.environ.copy()
+            env.update({"HOME": str(home), "USERPROFILE": str(home)})
+
+            def append_from_process(index):
+                return subprocess.run(
+                    [sys.executable, "-c", script, str(session), f"{index}.py"],
+                    cwd=ROOT, env=env, text=True, capture_output=True, timeout=20,
+                )
+
+            with ThreadPoolExecutor(max_workers=6) as pool:
+                results = list(pool.map(append_from_process, range(6)))
+            for result in results:
+                self.assertEqual(result.returncode, 0, result.stderr)
+
+            with patch.dict(os.environ, {"HOME": str(home), "USERPROFILE": str(home)}):
+                self.assertEqual(verify_with_anchor(session),
+                                 (True, "chain valid; ledger head anchored"))
+            self.assertEqual(len((session / "evidence.jsonl").read_text().splitlines()), 6)
+
     def test_failed_anchor_repairs_hash_before_next_append(self):
         import evidence_chain
         with tempfile.TemporaryDirectory() as directory:

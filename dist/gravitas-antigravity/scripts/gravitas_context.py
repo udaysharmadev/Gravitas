@@ -36,8 +36,8 @@ def estimate_tokens(value: object) -> int:
 def compile_context(root: Path, session_dir: Path, changed: list[str], depth: str,
                     input_budget: int, output_budget: int, *, instruction_paths: list[str] | None = None) -> dict:
     """Compile mandatory recovery context and ranked source within an estimated budget."""
-    from impact_graph import _normalize_changed, verification_context
-    from gravitas_repo import get_index
+    from impact_graph import _normalize_changed
+    from gravitas_repo import context_for, get_index
 
     if type(input_budget) is not int or input_budget <= 0 or type(output_budget) is not int or output_budget <= 0:
         raise ValueError("input and output budgets must be positive integers")
@@ -56,27 +56,73 @@ def compile_context(root: Path, session_dir: Path, changed: list[str], depth: st
     for name in ("contract.json", "state.json", "failures.jsonl", "evidence.jsonl"):
         if not (session / name).resolve().is_relative_to(session):
             raise ValueError(f"session file {name} escapes the session directory")
-    def bounded_text(path: Path, limit: int) -> str:
+    def bounded_bytes(path: Path, limit: int) -> bytes:
         with path.open("rb") as handle:
             data = handle.read(limit + 1)
         if len(data) > limit:
             raise ValueError(f"{path.name} exceeds {limit} bytes")
-        return data.decode("utf-8")
+        return data
 
-    contract = json.loads(bounded_text(session / "contract.json", 4_000_000))
+    provenance_sources = []
+
+    def add_provenance(kind: str, path: str, data: bytes | None = None, *,
+                       status: str = "included", reason: str | None = None,
+                       **details) -> dict:
+        entry = {"kind": kind, "path": path, "status": status,
+                 "sha256": hashlib.sha256(data).hexdigest() if data is not None else None,
+                 "byte_length": len(data) if data is not None else None}
+        if reason:
+            entry["reason"] = reason
+        entry.update({key: value for key, value in details.items() if value is not None})
+        provenance_sources.append(entry)
+        return entry
+
+    contract_path = session / "contract.json"
+    contract_bytes = bounded_bytes(contract_path, 4_000_000)
+    contract = json.loads(contract_bytes.decode("utf-8"))
     if not isinstance(contract, dict):
         raise ValueError("session contract must be an object")
+    add_provenance("contract", contract_path.relative_to(root).as_posix(), contract_bytes)
     recovery, unavailable_recovery = {}, []
+    recovery_bytes = {}
     for name in ("state.json", "failures.jsonl", "evidence.jsonl"):
+        path = session / name
         try:
-            recovery[name] = bounded_text(session / name, 4_000_000)
+            recovery_bytes[name] = bounded_bytes(path, 4_000_000)
+            recovery[name] = recovery_bytes[name].decode("utf-8")
+            add_provenance("recovery", path.relative_to(root).as_posix(), recovery_bytes[name])
         except (OSError, ValueError, UnicodeError) as error:
             recovery[name] = None
             unavailable_recovery.append(f"{name} unavailable: {error}")
+            add_provenance("recovery", path.relative_to(root).as_posix(),
+                           status="unavailable", reason=str(error))
     if recovery["state.json"] is not None and not isinstance(json.loads(recovery["state.json"]), dict):
         raise ValueError("session state must be an object")
-    summary = (summarize_session(session) if not unavailable_recovery else
-               {"evidence_integrity": {"valid": False, "reason": "recovery files unavailable"}})
+    if not unavailable_recovery:
+        def jsonl_snapshot(name: str) -> list:
+            entries = []
+            for line in recovery[name].splitlines():
+                try:
+                    entries.append(json.loads(line))
+                except json.JSONDecodeError:
+                    continue
+            return entries
+
+        summary = summarize_session(session, snapshot={
+            "contract": contract,
+            "state": json.loads(recovery["state.json"]),
+            "failures": jsonl_snapshot("failures.jsonl"),
+            "evidence": jsonl_snapshot("evidence.jsonl"),
+            "evidence_bytes": recovery_bytes["evidence.jsonl"],
+        })
+    else:
+        summary = {"evidence_integrity": {"valid": False, "reason": "recovery files unavailable"}}
+    summary_bytes = json.dumps(summary, sort_keys=True, separators=(",", ":"),
+                               ensure_ascii=False).encode("utf-8")
+    add_provenance("derived", "session summary", summary_bytes,
+                   status="included" if not unavailable_recovery else "incomplete",
+                   derived_from=[(session / name).relative_to(root).as_posix()
+                                 for name in ("contract.json", "state.json", "failures.jsonl", "evidence.jsonl")])
     mandatory = {"contract": contract, "summary": summary, **recovery}
     try:
         with tempfile.TemporaryFile() as output:
@@ -85,10 +131,18 @@ def compile_context(root: Path, session_dir: Path, changed: list[str], depth: st
             output.seek(0)
             data = output.read(4_000_001)
         available = diff.returncode == 0 and len(data) <= 4_000_000
+        diff_text = data.decode("utf-8") if available else None
+        if available:
+            add_provenance("git_diff", "git diff HEAD", data)
+        else:
+            reason = "git diff command failed" if diff.returncode != 0 else "git diff exceeds 4000000 bytes"
+            add_provenance("git_diff", "git diff HEAD", status="unavailable", reason=reason)
         mandatory["git_diff"] = {"available": available,
-                                 "text": data.decode("utf-8") if available else None,
+                                 "text": diff_text,
                                  "scope": "tracked changes against HEAD; untracked files excluded"}
     except (OSError, UnicodeError, subprocess.TimeoutExpired):
+        add_provenance("git_diff", "git diff HEAD", status="unavailable",
+                       reason="git diff could not be captured")
         mandatory["git_diff"] = {"available": False, "text": None,
                                  "scope": "tracked changes against HEAD; untracked files excluded"}
     targets, missing_targets = [], []
@@ -99,6 +153,8 @@ def compile_context(root: Path, session_dir: Path, changed: list[str], depth: st
             relative = None
         if relative is None:
             missing_targets.append(raw)
+            add_provenance("changed_target", raw, status="unavailable",
+                           reason="target is missing or outside the workspace")
         elif relative not in targets:
             targets.append(relative)
     # Include applicable repository instructions even when they are untracked
@@ -125,6 +181,8 @@ def compile_context(root: Path, session_dir: Path, changed: list[str], depth: st
             relative = Path(os.path.abspath(candidate)).relative_to(root).as_posix()
         except ValueError:
             missing_instructions.append(f"{raw}: instruction is outside workspace")
+            add_provenance("instruction", raw, status="unavailable",
+                           reason="instruction is outside workspace")
             continue
         instruction_names[relative] = True
     instructions, instruction_files = [], {}
@@ -153,16 +211,25 @@ def compile_context(root: Path, session_dir: Path, changed: list[str], depth: st
                      "content": data.decode("utf-8")}
             instructions.append(entry)
             instruction_files[resolved] = entry
+            add_provenance("instruction", relative, data, aliases=entry["aliases"])
         except (OSError, ValueError, UnicodeError, RuntimeError) as error:
             missing_instructions.append(f"{relative}: {error}")
+            add_provenance("instruction", relative, status="unavailable", reason=str(error))
     mandatory["instructions"] = instructions
-    ranked = verification_context(root, targets, depth)
-    index = get_index(root, refresh=False)
+    index = get_index(root)
+    ranked = context_for(index, targets, depth)
+    ranked["index_limitations"] = index.get("limitations", [])
+    index_bytes = json.dumps(index, sort_keys=True, separators=(",", ":"),
+                             ensure_ascii=False).encode("utf-8")
+    index_source = add_provenance("retrieval_index", ".gravitas/repo-index.json",
+                                  index_bytes, representation="canonical JSON of the in-memory index")
     configs = (sorted({path for target in targets
                        for path in index.get("files", {}).get(target, {}).get("configured_by", [])})
                if depth in ("dependency", "subsystem") else [])
     for path in configs:
         ranked["reasons"][path] = sorted(set(ranked["reasons"].get(path, [])) | {"configures-target"})
+    truncated_paths = ranked.get("omitted_files", [])
+    truncated_but_selected = sorted(set(truncated_paths).intersection(configs))
     missing_mandatory = list(unavailable_recovery)
     if not mandatory["summary"]["evidence_integrity"]["valid"]:
         missing_mandatory.append("evidence integrity: " + mandatory["summary"]["evidence_integrity"]["reason"])
@@ -170,15 +237,27 @@ def compile_context(root: Path, session_dir: Path, changed: list[str], depth: st
         missing_mandatory.append("git diff against HEAD unavailable")
     missing_mandatory.extend(missing_instructions)
     result = {"mandatory": mandatory, "files": [], "omitted": [], "missing_targets": missing_targets,
-              "retrieval": {"depth": depth, "truncated_paths": ranked.get("omitted_files", []),
+              "retrieval": {"depth": depth, "index_sha256": index_source["sha256"],
+                            "truncated_paths": ranked.get("omitted_files", []),
                             "index_limitations": index.get("limitations", []),
                             "limitations": ["Host-level instructions and active skill selection are not discoverable; provide relevant workspace files explicitly."]},
+              "provenance": {"schema_version": 1, "hash": "sha256",
+                             "snapshot": "Sources are captured individually; this is not an atomic filesystem snapshot.",
+                             "sources": provenance_sources,
+                             "truncations": {"retrieval_paths": truncated_paths,
+                                             "selected_via_config": truncated_but_selected,
+                                             "index_limitations": index.get("limitations", [])}},
               "missing_mandatory": missing_mandatory,
               "budget": {"input_tokens": input_budget, "output_tokens": output_budget,
                          "estimator": "JSON UTF-8 bytes divided by four; model tokenization varies",
                          "estimated_input_tokens": 0}, "status": "ok", "next_action": None}
+    for relative in truncated_paths:
+        if relative in configs:
+            continue
+        result["omitted"].append({"path": relative, "reason": "retrieval file limit"})
+        add_provenance("retrieved_file", relative, status="omitted", reason="retrieval file limit")
 
-    def source(relative: str, required: bool) -> dict:
+    def source(relative: str, required: bool) -> tuple[dict, bytes]:
         path = (root / relative).resolve()
         if not path.is_relative_to(root) or not path.is_file():
             raise ValueError("source is unavailable or outside workspace")
@@ -196,27 +275,44 @@ def compile_context(root: Path, session_dir: Path, changed: list[str], depth: st
             item["content_ref"] = instruction_files[path]["path"]
         else:
             item["content"] = data.decode("utf-8")
-        return item
+        return item, data
+
+    retrieved_provenance = {}
 
     for relative in targets:
         try:
-            result["files"].append(source(relative, True))
+            item, data = source(relative, True)
+            result["files"].append(item)
+            retrieved_provenance[relative] = add_provenance(
+                "retrieved_file", relative, data,
+                status="referenced" if "content_ref" in item else "included",
+                content_ref=item.get("content_ref"))
         except (OSError, ValueError, UnicodeError, RuntimeError) as error:
             result["missing_targets"].append(f"{relative}: {error}")
+            retrieved_provenance[relative] = add_provenance(
+                "retrieved_file", relative, status="unavailable", reason=str(error))
     for relative in dict.fromkeys([*configs, *ranked["files"]]):
         if relative in targets:
             continue
         try:
-            item = source(relative, False)
+            item, data = source(relative, False)
         except (OSError, ValueError, UnicodeError, RuntimeError) as error:
             result["omitted"].append({"path": relative, "reason": str(error)})
+            retrieved_provenance[relative] = add_provenance(
+                "retrieved_file", relative, status="unavailable", reason=str(error))
             continue
         if "content_ref" in item:
+            retrieved_provenance[relative] = add_provenance(
+                "retrieved_file", relative, data, status="referenced",
+                reason="content is supplied through a mandatory instruction",
+                content_ref=item["content_ref"])
             continue
         result["files"].append(item)
+        retrieved_provenance[relative] = add_provenance("retrieved_file", relative, data)
         if estimate_tokens(result) > input_budget:
             result["files"].pop()
             result["omitted"].append({"path": relative, "reason": "input budget", "sha256": item["sha256"]})
+            retrieved_provenance[relative].update({"status": "omitted", "reason": "input budget"})
     if result["missing_targets"] or result["missing_mandatory"]:
         result["status"] = "incomplete"
         result["next_action"] = "Resolve missing mandatory context before relying on this compilation."
@@ -227,6 +323,7 @@ def compile_context(root: Path, session_dir: Path, changed: list[str], depth: st
         item = next(item for item in reversed(result["files"]) if not item["required"])
         result["files"].remove(item)
         result["omitted"].append({"path": item["path"], "reason": "input budget", "sha256": item["sha256"]})
+        retrieved_provenance[item["path"]].update({"status": "omitted", "reason": "input budget"})
         for _ in range(3):
             result["budget"]["estimated_input_tokens"] = estimate_tokens(result)
     if result["budget"]["estimated_input_tokens"] > input_budget:
@@ -234,6 +331,10 @@ def compile_context(root: Path, session_dir: Path, changed: list[str], depth: st
         result["next_action"] = "Split the task or increase the input budget; mandatory context is retained."
         for _ in range(3):
             result["budget"]["estimated_input_tokens"] = estimate_tokens(result)
+    result["provenance"]["sources"] = sorted(
+        provenance_sources, key=lambda item: (item["kind"], item["path"]))
+    for _ in range(3):
+        result["budget"]["estimated_input_tokens"] = estimate_tokens(result)
     return result
 
 
@@ -291,7 +392,7 @@ def _truncate(value: object, limit: int = 500) -> object:
     return value
 
 
-def summarize_session(session_dir: Path) -> dict:
+def summarize_session(session_dir: Path, *, snapshot: dict | None = None) -> dict:
     """Build the durable compact state for handoff or resume.
 
     Fields: objective, mode, acceptance criteria + statuses, allowed
@@ -300,10 +401,16 @@ def summarize_session(session_dir: Path) -> dict:
     unresolved risks, next action. Verbatim values only.
     """
     session_dir = Path(session_dir)
-    contract = _read_json(session_dir / "contract.json", {})
-    state = _read_json(session_dir / "state.json", {})
-    evidence = _read_jsonl(session_dir / "evidence.jsonl")
-    failures = _read_jsonl(session_dir / "failures.jsonl")
+    if snapshot is None:
+        contract = _read_json(session_dir / "contract.json", {})
+        state = _read_json(session_dir / "state.json", {})
+        evidence = _read_jsonl(session_dir / "evidence.jsonl")
+        failures = _read_jsonl(session_dir / "failures.jsonl")
+    else:
+        contract = snapshot["contract"]
+        state = snapshot["state"]
+        evidence = snapshot["evidence"]
+        failures = snapshot["failures"]
 
     from evidence_chain import verify_with_anchor
     from gravitas_evidence import criterion_states
@@ -317,6 +424,14 @@ def summarize_session(session_dir: Path) -> dict:
         evidence_valid, evidence_reason = False, "OpenCode completion identity unavailable during recovery"
     else:
         evidence_valid, evidence_reason = verify_with_anchor(session_dir)
+        if evidence_valid and snapshot is not None:
+            try:
+                current_evidence = (session_dir / "evidence.jsonl").read_bytes()
+            except OSError as error:
+                evidence_valid, evidence_reason = False, f"evidence ledger read failed ({error})"
+            else:
+                if current_evidence != snapshot["evidence_bytes"]:
+                    evidence_valid, evidence_reason = False, "evidence ledger changed during context compilation"
     states = criterion_states(contract, evidence if evidence_valid else [])
 
     criteria = contract.get("acceptance_criteria", [])

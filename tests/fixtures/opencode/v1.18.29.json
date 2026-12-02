@@ -1,0 +1,36 @@
+{
+  "version": "1.18.29",
+  "api": "v1",
+  "provenance": {
+    "kind": "source-derived-contract",
+    "source": "https://github.com/anomalyco/opencode/blob/v1.18.29/packages/plugin/src/index.ts#L257-L272",
+    "note": "Static hook type inspection; not a live OpenCode observation."
+  },
+  "before": {
+    "input": {
+      "tool": "read",
+      "sessionID": "fixture-session",
+      "callID": "fixture-call-v11829"
+    },
+    "output": {
+      "args": {
+        "filePath": "a.py"
+      }
+    }
+  },
+  "after": {
+    "input": {
+      "tool": "read",
+      "sessionID": "fixture-session",
+      "callID": "fixture-call-v11829",
+      "args": {
+        "filePath": "a.py"
+      }
+    },
+    "output": {
+      "title": "read",
+      "output": "read content",
+      "metadata": {}
+    }
+  }
+}

@@ -20,10 +20,22 @@ itself needs no network or model API.
 
 ```sh
 python -m pip install -r benchmarks/repository_tasks/evidence_freshness/requirements.txt
+python benchmarks/runner/repository_fixture.py reproduce \
+  --repo . \
+  --output benchmarks/repository_tasks/evidence_freshness/reproduction.json
 case_dir="$(mktemp -d)"
 python benchmarks/runner/repository_fixture.py prepare --repo . --workspace "$case_dir/candidate"
 python benchmarks/runner/repository_fixture.py evaluate --repo . --workspace "$case_dir/candidate"
 ```
+
+The `reproduce` command saves the offline baseline report at
+[`reproduction.json`](reproduction.json). It returns success only when the
+pinned buggy baseline fails acceptance while the historical regression suite
+passes. The artifact is an offline fixture reproduction, not a solver episode;
+it records `model_trajectory: null`, `holdout: false`, and
+`release_eligible: false`. Captured output replaces local paths with stable
+placeholders and test-run elapsed times with `<elapsed>`; it reports no
+performance timings.
 
 The unmodified baseline exits 1: acceptance fails and the historical
 `test_verification.py` regression suite passes. Edit the allowed file in the
@@ -58,10 +70,11 @@ checkouts skip that integration test. The GRAVITAS Verify CI workflow fetches
 full history and checks these commits before running the suite, so a missing
 fixture revision fails the job instead of silently skipping the integration.
 
-The evaluator file and task are public in this repository. They are excluded
-from the archived candidate workspace and run after candidate preparation,
-but this is **not a secret holdout or an OS sandbox**: a solver with access to
-the source checkout, internet, or unrestricted local files can inspect them.
-No model, agent trajectory, paired comparison, or publication-eligible result
-is produced. Use independently controlled evaluator custody and a restricted
+The evaluator file and task are public in this repository. The canary is a
+leakage marker, not a secret. Both are excluded from the archived candidate
+workspace and the evaluator runs after candidate preparation, but this is
+**not a secret holdout or an OS sandbox**: a solver with access to the source
+checkout, internet, or unrestricted local files can inspect them. No model,
+agent trajectory, paired comparison, or publication-eligible result is
+produced. Use independently controlled evaluator custody and a restricted
 solver environment before attempting a blind study.

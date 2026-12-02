@@ -333,6 +333,28 @@ def cmd_gc(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_cancel_children(args: argparse.Namespace) -> int:
+    """Revoke active child authority for a parent session in this workspace."""
+    session_dir = Path(args.session_dir).resolve()
+    sessions_root = (Path.cwd() / ".gravitas" / "sessions").resolve()
+    if session_dir.parent != sessions_root or not (session_dir / "state.json").is_file():
+        print(json.dumps({"error": "session_dir must name a session under this workspace's .gravitas/sessions"}))
+        return 1
+    if str(SCRIPTS) not in sys.path:
+        sys.path.insert(0, str(SCRIPTS))
+    try:
+        from child_session import cancel_children
+        cancelled = cancel_children(
+            session_dir, child_key=args.child_key, reason=args.reason
+        )
+    except (OSError, ValueError) as error:
+        print(json.dumps({"error": str(error)}))
+        return 1
+    print(json.dumps({"session_dir": str(session_dir), "cancelled": cancelled,
+                      "processes_stopped": False}, indent=2))
+    return 0
+
+
 def cmd_validator(args: argparse.Namespace) -> int:
     if args.native:
         print("The --native validator form must be intercepted by the Antigravity PreToolUse hook.", file=sys.stderr)
@@ -1047,6 +1069,11 @@ def main() -> int:
     sub.add_parser("status").set_defaults(func=cmd_status)
     verify = sub.add_parser("verify"); verify.add_argument("--session-dir", required=True); verify.add_argument("--backfill-anchors", action="store_true", help="anchor the current head of a pre-existing ledger, then verify"); verify.set_defaults(func=cmd_verify)
     gc = sub.add_parser("gc"); gc.add_argument("--older-than-days", type=int, default=30); gc.add_argument("--apply", action="store_true", help="delete instead of reporting"); gc.set_defaults(func=cmd_gc)
+    cancel_children = sub.add_parser("cancel-children", help="Revoke child-session authority for a parent session")
+    cancel_children.add_argument("--session-dir", required=True, help="Parent session directory under this workspace's .gravitas/sessions")
+    cancel_children.add_argument("--child-key", help="Cancel only this child registration (key or pending key)")
+    cancel_children.add_argument("--reason", default="parent cancelled delegated work")
+    cancel_children.set_defaults(func=cmd_cancel_children)
     validator = sub.add_parser("validator"); validator.add_argument("--native", action="store_true", help=argparse.SUPPRESS); validator.add_argument("--session-dir", required=True); validator.add_argument("--validator-id", required=True); validator.add_argument("--criterion-id", action="append", default=[]); validator.add_argument("command", nargs=argparse.REMAINDER); validator.set_defaults(func=cmd_validator)
     decide = sub.add_parser("decide", help="Emit a planning-policy record (planning, context/verification depth, delegation, reason codes) from --signals JSON")
     decide.add_argument("--signals", default="", help="JSON object of policy signals, e.g. '{\"dependent_files\": true, \"files\": 3}'")

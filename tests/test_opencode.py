@@ -1,4 +1,4 @@
-"""OpenCode V1.18.23 payload fixtures and adapter tests (V2 shim unsupported)."""
+"""OpenCode V1.18.23/V1.18.29 payload fixtures and adapter tests (V2 unsupported)."""
 import hashlib
 import json
 import os
@@ -15,6 +15,7 @@ from datetime import datetime, timedelta, timezone
 ROOT = Path(__file__).parents[1]
 ADAPTER = ROOT / "adapters" / "opencode"
 OPENCODE_V1_FIXTURE = ROOT / "tests" / "fixtures" / "opencode" / "v1.18.23.json"
+OPENCODE_V1_11829_FIXTURE = ROOT / "tests" / "fixtures" / "opencode" / "v1.18.29.json"
 INTERLEAVED_READS_FIXTURE = ROOT / "tests" / "fixtures" / "opencode" / "interleaved-reads.jsonl"
 MALFORMED_ENVELOPES_FIXTURE = ROOT / "tests" / "fixtures" / "opencode" / "malformed-envelopes.json"
 SLOW_GUARD_FIXTURE = ROOT / "tests" / "fixtures" / "opencode" / "slow-guard.py"
@@ -389,6 +390,28 @@ class ShimMappingTests(unittest.TestCase):
         return subprocess.run(["node", "--input-type=module", "-e", script],
                               text=True, capture_output=True, check=False, env=env)
 
+    def install_mock_guard(self, root, *, deny_after=0):
+        binary = root / "bin"
+        binary.mkdir()
+        guard_log = root / "guard.jsonl"
+        guard = binary / "gravitas"
+        guard.write_text(
+            "#!/usr/bin/env python3\n"
+            "import json, os, sys\n"
+            "path = os.environ['GRAVITAS_GUARD_LOG']\n"
+            "with open(path, 'a', encoding='utf-8') as stream: stream.write(sys.argv[3] + '\\n')\n"
+            "count = sum(1 for _ in open(path, encoding='utf-8'))\n"
+            "deny = int(os.environ.get('GRAVITAS_GUARD_DENY_AFTER', '0'))\n"
+            "print(json.dumps({'decision': 'deny' if deny and count >= deny else 'allow', 'reason': 'test deny'}))\n",
+            encoding="utf-8",
+        )
+        guard.chmod(0o755)
+        env = dict(os.environ)
+        env["PATH"] = str(binary) + os.pathsep + env.get("PATH", "")
+        env["GRAVITAS_GUARD_LOG"] = str(guard_log)
+        env["GRAVITAS_GUARD_DENY_AFTER"] = str(deny_after)
+        return env, guard_log
+
     def test_mutation_without_session_identity_is_denied_before_guard(self):
         if shutil.which("node") is None:
             self.skipTest("node not available")
@@ -396,8 +419,8 @@ class ShimMappingTests(unittest.TestCase):
         script = (
             f"import({json.dumps(shim.as_uri())}).then(async m => {{"
             " const hooks = await m.GravitasPlugin({directory:process.cwd()});"
-            " for (const tool of ['bash','edit','write','patch']) {"
-            "  try { await hooks['tool.execute.before']({tool},{args:{command:'echo ok',filePath:'a'}});"
+            " for (const tool of ['bash','edit','write','apply_patch']) {"
+            "  try { await hooks['tool.execute.before']({tool,callID:'c'},{args:{command:'echo ok',filePath:'a'}});"
             "    throw new Error('missing denial'); }"
             "  catch (e) { if (!e.message.includes('requires a session id')) throw e; }"
             " }"
@@ -436,27 +459,27 @@ class ShimMappingTests(unittest.TestCase):
         self.assertEqual(by_tool["task"]["tool"], "task")
         self.assertEqual(envelopes[0]["conversation_id"], "session-a")
 
-    def test_after_hook_records_session_scoped_mutations_only(self):
+    def test_mutation_intent_is_recorded_before_tool_and_after_does_not_add_success(self):
         if shutil.which("node") is None:
             self.skipTest("node not available")
+        if os.name == "nt":
+            self.skipTest("mock executable PATH fixture is Unix-specific")
         shim = ADAPTER / "plugin" / "gravitas.js"
         with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            env, guard_log = self.install_mock_guard(root)
             script = (
                 f"import({json.dumps(shim.as_uri())}).then(async m => {{"
                 f" const hooks = await m.GravitasPlugin({{directory:{json.dumps(directory)}}});"
-                " await hooks['tool.execute.after']({tool:'bash',sessionID:'session-a',"
-                " args:{command:'echo token=secret > a.py'}},{});"
-                " await hooks['tool.execute.after']({tool:'read',sessionID:'session-a',"
-                " args:{filePath:'a.py'}},{error:'read failed'});"
-                " await hooks['tool.execute.after']({tool:'write',session_id:'session-b'},"
-                " {args:{filePath:'b.py'}});"
-                " await hooks['tool.execute.after']({tool:'write',args:{filePath:'unknown.py'}},"
-                " {success:true});"
+                " const input={tool:'bash',sessionID:'session-a',callID:'call-1'};"
+                " const args={command:'echo token=secret > a.py'};"
+                " await hooks['tool.execute.before'](input,{args});"
+                " await hooks['tool.execute.after']({...input,args},{success:true});"
                 "});"
             )
             result = subprocess.run(
                 ["node", "--input-type=module", "-e", script],
-                text=True, capture_output=True, check=False,
+                text=True, capture_output=True, check=False, env=env,
             )
             self.assertEqual(result.returncode, 0, result.stderr)
             events = [
@@ -464,44 +487,40 @@ class ShimMappingTests(unittest.TestCase):
                 (Path(directory) / ".gravitas" / "opencode-completions.jsonl")
                 .read_text(encoding="utf-8").splitlines()
             ]
-            self.assertEqual([event["session_id"] for event in events],
-                             ["session-a", "session-b", ""])
+            self.assertEqual(len(events), 1)
+            self.assertEqual((events[0]["phase"], events[0]["session_id"], events[0]["call_id"]),
+                             ("intent", "session-a", "call-1"))
             self.assertIsNone(events[0]["success"])
             self.assertNotIn("secret", events[0]["args"]["command"])
-            self.assertIsNone(events[2]["success"])
+            self.assertEqual(len(guard_log.read_text().splitlines()), 1)
 
-    def test_after_hook_records_only_successful_session_reads(self):
+    def test_read_evidence_requires_matching_before_after_and_v1_result_shape(self):
         if shutil.which("node") is None:
             self.skipTest("node not available")
+        if os.name == "nt":
+            self.skipTest("mock executable PATH fixture is Unix-specific")
         shim = ADAPTER / "plugin" / "gravitas.js"
         with tempfile.TemporaryDirectory() as directory:
             (Path(directory) / "a.py").write_text("read content")
+            (Path(directory) / "b.py").write_text("other content")
+            env, _ = self.install_mock_guard(Path(directory))
             script = (
                 f"import({json.dumps(shim.as_uri())}).then(async m => {{"
                 f" const hooks = await m.GravitasPlugin({{directory:{json.dumps(directory)}}});"
-                # successful read records session-scoped evidence
-                " await hooks['tool.execute.after']({tool:'read',sessionID:'session-a',"
-                " callID:'1',args:{filePath:'a.py'}},{success:true});"
-                # Alternating sessions append independent read rows.
-                " await hooks['tool.execute.after']({tool:'read',sessionID:'session-b',"
-                " callID:'1b',args:{filePath:'a.py'}},{success:true});"
-                " await hooks['tool.execute.after']({tool:'read',sessionID:'session-a',"
-                " callID:'1c',args:{filePath:'a.py'}},{success:true});"
-                # failed read records nothing
-                " await hooks['tool.execute.after']({tool:'read',sessionID:'session-a',"
-                " args:{filePath:'b.py'}},{error:'read failed'});"
-                # SDK 1.18.23 output shape does not establish success
-                " await hooks['tool.execute.after']({tool:'read',sessionID:'session-a',"
-                " callID:'2',args:{filePath:'unknown.py'}},"
-                " {title:'read',output:'content',metadata:{}});"
-                # session-less read records nothing (fail-closed)
-                " await hooks['tool.execute.after']({tool:'read'},"
-                " {args:{filePath:'c.py'},success:true});"
+                " const before=(sessionID,callID,filePath)=>hooks['tool.execute.before']("
+                " {tool:'read',sessionID,callID},{args:{filePath}});"
+                " const after=(sessionID,callID,filePath,result={title:'read',output:'content',metadata:{}})=>"
+                " hooks['tool.execute.after']({tool:'read',sessionID,callID,args:{filePath}},result);"
+                " await before('session-a','good','a.py'); await after('session-a','good','a.py');"
+                " await before('session-a','mismatch','a.py'); await after('session-b','mismatch','a.py');"
+                " await before('session-a','args-mismatch','a.py'); await after('session-a','args-mismatch','b.py');"
+                " await before('session-a','bad-result','a.py'); await after('session-a','bad-result','a.py',{success:true});"
+                " await before('session-a','read-error','b.py'); await after('session-a','read-error','b.py',{error:'read failed'});"
                 "});"
             )
             result = subprocess.run(
                 ["node", "--input-type=module", "-e", script],
-                text=True, capture_output=True, check=False,
+                text=True, capture_output=True, check=False, env=env,
             )
             self.assertEqual(result.returncode, 0, result.stderr)
             reads_path = Path(directory) / ".gravitas" / "opencode-reads.jsonl"
@@ -509,10 +528,8 @@ class ShimMappingTests(unittest.TestCase):
                 json.loads(line) for line in
                 reads_path.read_text(encoding="utf-8").splitlines()
             ]
-            self.assertEqual(
-                [(row["session"], row["file"]) for row in rows],
-                [("session-a", "a.py"), ("session-b", "a.py"), ("session-a", "a.py")],
-            )
+            self.assertEqual([(row["session"], row["call_id"], row["file"]) for row in rows],
+                             [("session-a", "good", "a.py")])
 
     def test_slow_guard_timeout_denies_before_hook(self):
         if shutil.which("node") is None:
@@ -538,7 +555,7 @@ class ShimMappingTests(unittest.TestCase):
             script = (
                 f"import({json.dumps(shim.as_uri())}).then(async m => {{"
                 f" const hooks = await m.GravitasPlugin({{directory:{json.dumps(directory)}}});"
-                " try { await hooks['tool.execute.before']({tool:'read',sessionID:'slow-session',"
+                " try { await hooks['tool.execute.before']({tool:'read',sessionID:'slow-session',callID:'slow-call',"
                 " args:{filePath:'a.py'}},{}); throw new Error('slow guard was not denied'); }"
                 " catch (error) { console.log(error.message); }"
                 "}).catch(error => { console.error(error.stack); process.exitCode = 1; });"
@@ -549,27 +566,113 @@ class ShimMappingTests(unittest.TestCase):
             self.assertIn("fail-closed", result.stdout)
             self.assertTrue(started.is_file(), "the timeout fixture must execute")
 
-    def test_v1_11823_fixture_does_not_infer_read_success(self):
+    def test_versioned_v1_fixture_correlated_reads_are_credited(self):
         if shutil.which("node") is None:
             self.skipTest("node not available")
-        fixture = json.loads(OPENCODE_V1_FIXTURE.read_text(encoding="utf-8"))
-        self.assertEqual(fixture["version"], "1.18.23")
-        self.assertEqual(fixture["api"], "v1")
-        self.assertEqual(fixture["before"]["output"]["args"]["filePath"], "a.py")
-        self.assertEqual(fixture["after"]["input"]["args"]["filePath"], "a.py")
+        if os.name == "nt":
+            self.skipTest("mock executable PATH fixture is Unix-specific")
+        shim = ADAPTER / "plugin" / "gravitas.js"
+        for fixture_path, expected_version in (
+            (OPENCODE_V1_FIXTURE, "1.18.23"),
+            (OPENCODE_V1_11829_FIXTURE, "1.18.29"),
+        ):
+            with self.subTest(version=expected_version):
+                fixture = json.loads(fixture_path.read_text(encoding="utf-8"))
+                self.assertEqual(fixture["version"], expected_version)
+                self.assertEqual(fixture["api"], "v1")
+                self.assertEqual(fixture["before"]["output"]["args"]["filePath"], "a.py")
+                self.assertEqual(fixture["after"]["input"]["args"]["filePath"], "a.py")
+                self.assertEqual(set(fixture["after"]["output"]), {"title", "output", "metadata"})
+                if expected_version == "1.18.29":
+                    self.assertEqual(fixture["provenance"]["kind"], "source-derived-contract")
+                    self.assertIn("v1.18.29/packages/plugin/src/index.ts", fixture["provenance"]["source"])
+                    self.assertIn("not a live", fixture["provenance"]["note"])
+                with tempfile.TemporaryDirectory() as directory:
+                    (Path(directory) / "a.py").write_text("read content")
+                    env, _ = self.install_mock_guard(Path(directory))
+                    script = (
+                        f"import({json.dumps(shim.as_uri())}).then(async m => {{"
+                        f" const hooks = await m.GravitasPlugin({{directory:{json.dumps(directory)}}});"
+                        f" const fixture = {json.dumps(fixture)};"
+                        " await hooks['tool.execute.before'](fixture.before.input, fixture.before.output);"
+                        " await hooks['tool.execute.after'](fixture.after.input, fixture.after.output);"
+                        "});"
+                    )
+                    result = self.run_node(script, env=env)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    rows = [json.loads(line) for line in
+                            (Path(directory) / ".gravitas" / "opencode-reads.jsonl").read_text().splitlines()]
+                    self.assertEqual(
+                        [(row["session"], row["call_id"], row["file"]) for row in rows],
+                        [("fixture-session", fixture["before"]["input"]["callID"], "a.py")],
+                    )
+
+    def test_apply_patch_checks_every_add_update_delete_and_move_path(self):
+        if shutil.which("node") is None:
+            self.skipTest("node not available")
+        if os.name == "nt":
+            self.skipTest("mock executable PATH fixture is Unix-specific")
+        fixture = json.loads(OPENCODE_V1_FIXTURE.read_text(encoding="utf-8"))["apply_patch"]
         shim = ADAPTER / "plugin" / "gravitas.js"
         with tempfile.TemporaryDirectory() as directory:
-            (Path(directory) / "a.py").write_text("read content")
+            env, guard_log = self.install_mock_guard(Path(directory), deny_after=4)
             script = (
                 f"import({json.dumps(shim.as_uri())}).then(async m => {{"
                 f" const hooks = await m.GravitasPlugin({{directory:{json.dumps(directory)}}});"
-                f" const fixture = {json.dumps(fixture)};"
-                " await hooks['tool.execute.after'](fixture.after.input, fixture.after.output);"
+                f" const patch = {json.dumps(fixture['before'])};"
+                " try { await hooks['tool.execute.before'](patch.input,patch.output);"
+                "   throw new Error('fourth target was not denied'); }"
+                " catch (error) { if (!error.message.includes('test deny')) throw error; }"
                 "});"
             )
-            result = self.run_node(script)
+            result = self.run_node(script, env=env)
             self.assertEqual(result.returncode, 0, result.stderr)
-            self.assertFalse((Path(directory) / ".gravitas" / "opencode-reads.jsonl").exists())
+            targets = [json.loads(line)["args"]["TargetFile"] for line in guard_log.read_text().splitlines()]
+            self.assertEqual(targets, ["src/new.py", "src/current.py", "src/moved.py", "src/old.py"])
+            self.assertFalse((Path(directory) / ".gravitas" / "opencode-completions.jsonl").exists())
+
+    def test_apply_patch_malformed_header_is_denied_before_guard(self):
+        if shutil.which("node") is None:
+            self.skipTest("node not available")
+        if os.name == "nt":
+            self.skipTest("mock executable PATH fixture is Unix-specific")
+        shim = ADAPTER / "plugin" / "gravitas.js"
+        with tempfile.TemporaryDirectory() as directory:
+            env, guard_log = self.install_mock_guard(Path(directory))
+            script = (
+                f"import({json.dumps(shim.as_uri())}).then(async m => {{"
+                f" const hooks = await m.GravitasPlugin({{directory:{json.dumps(directory)}}});"
+                " try { await hooks['tool.execute.before']({tool:'apply_patch',sessionID:'s',callID:'c'},"
+                " {args:{patchText:'*** Begin Patch\\n*** Rename File: a.py\\n*** End Patch'}});"
+                "   throw new Error('malformed patch was not denied'); }"
+                " catch (error) { if (!error.message.includes('unsupported file header')) throw error; }"
+                "});"
+            )
+            result = self.run_node(script, env=env)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertFalse(guard_log.exists())
+
+    def test_mutation_intent_persistence_failure_denies_before_execution(self):
+        if shutil.which("node") is None:
+            self.skipTest("node not available")
+        if os.name == "nt":
+            self.skipTest("directory symlink behavior differs on Windows")
+        shim = ADAPTER / "plugin" / "gravitas.js"
+        with tempfile.TemporaryDirectory() as directory, tempfile.TemporaryDirectory() as external:
+            root = Path(directory)
+            (root / ".gravitas").symlink_to(external, target_is_directory=True)
+            env, _ = self.install_mock_guard(root)
+            script = (
+                f"import({json.dumps(shim.as_uri())}).then(async m => {{"
+                f" const hooks = await m.GravitasPlugin({{directory:{json.dumps(directory)}}});"
+                " try { await hooks['tool.execute.before']({tool:'write',sessionID:'s',callID:'c'},"
+                " {args:{filePath:'a.py'}}); throw new Error('intent failure was not denied'); }"
+                " catch (error) { if (!error.message.includes('intent could not be persisted')) throw error; }"
+                "});"
+            )
+            result = self.run_node(script, env=env)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertFalse((Path(external) / "opencode-completions.jsonl").exists())
 
     def test_payload_matrix_accepts_both_args_locations_and_session_id_casings(self):
         if shutil.which("node") is None:
@@ -579,26 +682,13 @@ class ShimMappingTests(unittest.TestCase):
         shim = ADAPTER / "plugin" / "gravitas.js"
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            binary = root / "bin"
-            binary.mkdir()
-            guard_log = root / "guard.jsonl"
-            guard = binary / "gravitas"
-            guard.write_text(
-                "#!/bin/sh\n"
-                "printf '%s\\n' \"$3\" >> \"$GRAVITAS_GUARD_LOG\"\n"
-                "printf '%s\\n' '{\"decision\":\"allow\",\"warning\":\"unknown tool; allowed as visible-only\"}'\n",
-                encoding="utf-8",
-            )
-            guard.chmod(0o755)
-            env = dict(os.environ)
-            env["PATH"] = str(binary) + os.pathsep + env.get("PATH", "")
-            env["GRAVITAS_GUARD_LOG"] = str(guard_log)
+            env, guard_log = self.install_mock_guard(root)
             script = (
                 f"import({json.dumps(shim.as_uri())}).then(async m => {{"
                 f" const hooks = await m.GravitasPlugin({{directory:{json.dumps(directory)}}});"
                 " const warnings = []; console.warn = value => warnings.push(value);"
                 " const keys = ['sessionID', 'sessionId', 'session_id'];"
-                " const tools = ['task', 'skill', 'host_custom_tool'];"
+                " const tools = ['grep'];"
                 " for (const tool of tools) for (const location of ['input', 'output'])"
                 " for (const key of keys) {"
                 "   const input = {tool, callID:'call-1'}; const output = {};"
@@ -613,10 +703,9 @@ class ShimMappingTests(unittest.TestCase):
             result = self.run_node(script, env=env)
             self.assertEqual(result.returncode, 0, result.stderr)
             warnings = json.loads(result.stdout)
-            self.assertEqual(len(warnings), 18)
-            self.assertTrue(all("unknown tool" in warning for warning in warnings))
+            self.assertEqual(warnings, [])
             envelopes = [json.loads(line) for line in guard_log.read_text().splitlines()]
-            self.assertEqual(len(envelopes), 18)
+            self.assertEqual(len(envelopes), 6)
             self.assertEqual(
                 {entry["conversation_id"] for entry in envelopes},
                 {f"{location}-{key}" for location in ("input", "output")
@@ -626,8 +715,32 @@ class ShimMappingTests(unittest.TestCase):
                 {entry["args"]["payload"] for entry in envelopes},
                 {"input", "output"},
             )
-            self.assertEqual({entry["tool"] for entry in envelopes},
-                             {"task", "skill", "host_custom_tool"})
+            self.assertEqual({entry["tool"] for entry in envelopes}, {"grep_search"})
+
+    def test_unknown_tools_are_denied_before_guard(self):
+        if shutil.which("node") is None:
+            self.skipTest("node not available")
+        if os.name == "nt":
+            self.skipTest("mock executable PATH fixture is Unix-specific")
+        shim = ADAPTER / "plugin" / "gravitas.js"
+        with tempfile.TemporaryDirectory() as directory:
+            env, guard_log = self.install_mock_guard(Path(directory))
+            script = (
+                f"import({json.dumps(shim.as_uri())}).then(async m => {{"
+                f" const hooks = await m.GravitasPlugin({{directory:{json.dumps(directory)}}});"
+                " const denied=[];"
+                " for (const tool of ['task','skill','host_custom_tool','mcp_tool']) {"
+                " try { await hooks['tool.execute.before']({tool,sessionID:'s',callID:tool},"
+                " {args:{payload:'x'}}); throw new Error('unsupported tool was allowed'); }"
+                " catch (error) { if (!error.message.includes('unsupported OpenCode tool')) throw error; denied.push(tool); }"
+                " }"
+                " console.log(JSON.stringify(denied));"
+                "});"
+            )
+            result = self.run_node(script, env=env)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(json.loads(result.stdout), ["task", "skill", "host_custom_tool", "mcp_tool"])
+            self.assertFalse(guard_log.exists())
 
     def test_unknown_payload_shape_and_conflicting_session_aliases_fail_loudly(self):
         if shutil.which("node") is None:
@@ -638,7 +751,7 @@ class ShimMappingTests(unittest.TestCase):
             " const hooks = await m.GravitasPlugin({directory:process.cwd()});"
             " const errors = [];"
             " for (const input of ["
-            "   {tool:'read', sessionID:'s', callID:'c'},"
+                "   {tool:'read', sessionID:'s'},"
             "   {tool:'read', sessionID:'s', session_id:'other', callID:'c', args:{filePath:'a'}}"
             " ]) { try { await hooks['tool.execute.before'](input, {}); }"
             "   catch (error) { errors.push(error.message); } }"
@@ -649,7 +762,7 @@ class ShimMappingTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         errors = json.loads(result.stdout)
         self.assertEqual(len(errors), 2)
-        self.assertIn("args", errors[0])
+        self.assertIn("callID", errors[0])
         self.assertIn("session", errors[1])
 
 if __name__ == "__main__":
