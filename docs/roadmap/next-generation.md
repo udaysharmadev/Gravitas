@@ -29,9 +29,12 @@ is complete.
 - [x] #59 Unenumerable classified shell mutations append unknown-path writes
   and invalidate stale evidence; path-level scope containment remains outside
   the host hook threat model (see F5 in the [failure atlas](../research/failure-atlas.md)).
-- [ ] #74 Rule-precedence audit: [register](../rule-precedence.md) published;
-  checkable gaps still need three tested migrations and remove-the-text spot
-  checks.
+- [x] #74 Rule-precedence audit: the [register](../rule-precedence.md) maps
+  rules to enforcement and limitations. Three machine-checkable rules now
+  have schema-enforced boundaries for evidence entries, policy decisions, and
+  completion receipts; each has a regression test that removes its skill text.
+  Natural-language completion claims and confidence judgments remain
+  explicitly unenforced in final prose.
 - [x] #75 Scaffold metrics: solved-token cost, time to first validator PASS,
   and episode-level failure fingerprints, with fixture coverage and explicit
   n/a handling. These metrics add measurement support; comparative results
