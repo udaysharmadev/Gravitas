@@ -19,9 +19,12 @@ if str(SCRIPTS) not in sys.path:
 import child_session
 import evidence_chain
 from gravitas_evidence import criterion_states
+from validator_runner import validate_invocation
 from child_session import (
+    cancel_children,
     complete_child_handoff,
     derive_child_contract,
+    expire_children,
     incomplete_children,
     register_child,
 )
@@ -52,6 +55,12 @@ PARENT = {
         {"id": "AC2", "statement": "second"},
     ],
     "allowed_write_scope": ["."],
+    "validators": [
+        {"id": "unit", "command": [sys.executable, "-c", "pass"], "criterion_ids": ["AC1"]},
+        {"id": "docs", "command": [sys.executable, "-c", "pass"], "criterion_ids": ["AC2"]},
+    ],
+    "required_validators": ["unit"],
+    "optional_validators": ["docs"],
     "budget": "balanced",
 }
 
@@ -105,6 +114,7 @@ class DeriveTests(unittest.TestCase):
             specs = [{"Role": "coder", "Prompt": "First"}, {"Role": "coder", "Prompt": "Second"}]
             with patch.object(child_session, "PENDING_ROOT", Path(tmp) / "pending"):
                 pending, updated = child_session.register_pending_spawns(parent, PARENT, specs)
+            self.assertRegex(pending[0]["child_key"], r"^child-[0-9a-f]{32}$")
             self.assertEqual(pending[0]["contract"]["mode"], "implement")
             self.assertEqual(pending[1]["contract"]["mode"], "research")
             self.assertEqual(pending[1]["contract"]["allowed_write_scope"], [])
@@ -144,6 +154,61 @@ class DeriveTests(unittest.TestCase):
         self.assertEqual(child["mode"], "implement")
         self.assertEqual(child["allowed_write_scope"], ["."])
         self.assertEqual(child["parent_session"], "psess")
+
+    def test_mutating_child_inherits_only_applicable_parent_validators(self):
+        command = PARENT["validators"][0]["command"]
+        child = derive_child_contract(PARENT, scope=["."], criteria=["AC1"], mode="implement")
+        self.assertEqual(child["acceptance_criteria"], [
+            {"id": "AC1", "statement": "first", "validators": ["unit"]}
+        ])
+        self.assertEqual(child["validators"], [
+            {"id": "unit", "command": command, "criterion_ids": ["AC1"]}
+        ])
+        self.assertEqual(child["required_validators"], ["unit"])
+        self.assertEqual(child["optional_validators"], [])
+        validate_invocation(child, "unit", ["AC1"], command)
+        with self.assertRaisesRegex(ValueError, "not declared"):
+            validate_invocation(child, "docs", ["AC1"], PARENT["validators"][1]["command"])
+
+    def test_read_only_child_has_no_inherited_mutation_validators(self):
+        child = derive_child_contract(
+            PARENT, scope=[], criteria=["AC1"], mode="research", advisory=True
+        )
+        self.assertEqual(child["acceptance_criteria"], [])
+        self.assertEqual(child.get("validators", []), [])
+        self.assertEqual(child.get("required_validators", []), [])
+        self.assertEqual(child.get("optional_validators", []), [])
+
+    def test_authority_digest_binds_validator_commands_and_requirements(self):
+        child = derive_child_contract(PARENT, scope=["."], criteria=["AC1"], mode="implement")
+        changed = dict(child)
+        changed["validators"] = [dict(child["validators"][0], command=[sys.executable, "-c", "print(1)"])]
+        self.assertNotEqual(child_session.authority_digest(child), child_session.authority_digest(changed))
+        changed = dict(child, required_validators=[])
+        self.assertNotEqual(child_session.authority_digest(child), child_session.authority_digest(changed))
+
+    def test_child_scope_is_intersected_with_parent_scope(self):
+        parent = dict(PARENT, allowed_write_scope=["src"])
+        child = child_session.plan_child_contract(
+            parent,
+            {"Role": "coder", "Prompt": "Edit the API", "Criteria": ["AC1"],
+             "AllowedWriteScope": ["src/api", "outside"]},
+            parent_session="parent",
+        )
+        self.assertEqual(child["allowed_write_scope"], ["src/api"])
+        self.assertEqual(child["mode"], "implement")
+
+    def test_disjoint_requested_scope_becomes_advisory(self):
+        parent = dict(PARENT, allowed_write_scope=["src"])
+        child = child_session.plan_child_contract(
+            parent,
+            {"Role": "coder", "Prompt": "Edit docs", "Criteria": ["AC1"],
+             "AllowedWriteScope": ["docs"]},
+            parent_session="parent",
+        )
+        self.assertEqual(child["delegation"], "advisory")
+        self.assertEqual(child["mode"], "research")
+        self.assertEqual(child["allowed_write_scope"], [])
 
     def test_scope_escape_denied(self):
         parent = dict(PARENT, allowed_write_scope=["src"])
@@ -199,9 +264,19 @@ class HandoffTests(unittest.TestCase):
         self.temp.cleanup()
 
     def prepare_handoff_child(self, contract):
-        contract = {"allowed_write_scope": ["."], **contract,
-                    "parent_session": "parent", "child_key": "pending-child"}
-        criteria = [item["id"] for item in contract["acceptance_criteria"]]
+        requested = {"allowed_write_scope": ["."], **contract}
+        criteria = [item["id"] for item in requested["acceptance_criteria"]]
+        parent_contract = json.loads((self.parent / "contract.json").read_text())
+        contract = derive_child_contract(
+            parent_contract,
+            scope=requested["allowed_write_scope"],
+            criteria=criteria,
+            mode=requested["mode"],
+            objective=requested.get("objective", ""),
+            parent_session="parent",
+            advisory=requested.get("advisory", False),
+        )
+        contract["child_key"] = "pending-child"
         digest = child_session.authority_digest(contract)
         register_child(self.parent, "pending-child", criteria, authority=digest)
         child_session.claim_child(self.parent, "pending-child", "child", criteria, authority=digest)
@@ -265,9 +340,13 @@ class HandoffTests(unittest.TestCase):
             child_session.validate_child_authority(self.child, contract)
 
     def test_failed_claim_does_not_initialize_child_session(self):
+        contract = derive_child_contract(
+            PARENT, scope=["."], criteria=["AC2"], mode="implement", parent_session="parent"
+        )
+        contract["child_key"] = "pending-a"
         pending = {"child_key": "pending-a", "parent_session": "parent",
-                   "contract": {"mode": "implement", "allowed_write_scope": ["."], "acceptance_criteria": [{"id": "AC2"}]}}
-        register_child(self.parent, "pending-a", ["AC1"], authority=child_session.authority_digest(pending["contract"]))
+                   "contract": contract}
+        register_child(self.parent, "pending-a", ["AC1"], authority=child_session.authority_digest(contract))
         pending_path = self.root / "pending.json"
         pending_path.write_text(json.dumps(pending))
         with patch.object(child_session, "SESSION_ROOT", self.root), \
@@ -280,9 +359,13 @@ class HandoffTests(unittest.TestCase):
         self.assertTrue(pending_path.exists())
 
     def test_claim_can_resume_after_session_initialization_failure(self):
+        contract = derive_child_contract(
+            PARENT, scope=["."], criteria=["AC1"], mode="implement", parent_session="parent"
+        )
+        contract["child_key"] = "pending-a"
         pending = {"child_key": "pending-a", "parent_session": "parent",
-                   "contract": {"mode": "implement", "allowed_write_scope": ["."], "acceptance_criteria": [{"id": "AC1"}]}}
-        register_child(self.parent, "pending-a", ["AC1"], authority=child_session.authority_digest(pending["contract"]))
+                   "contract": contract}
+        register_child(self.parent, "pending-a", ["AC1"], authority=child_session.authority_digest(contract))
         pending_path = self.root / "pending.json"
         pending_path.write_text(json.dumps(pending))
         with patch.object(child_session, "SESSION_ROOT", self.root), \
@@ -314,10 +397,31 @@ class HandoffTests(unittest.TestCase):
                 child_session.claim_pending_child({})
             (self.parent / "contract.json").write_text(json.dumps(PARENT))
             pending["contract"] = {**contract, "mode": "debug"}
-            with self.assertRaisesRegex(ValueError, "authority differs"):
+            with self.assertRaisesRegex(ValueError, "authority"):
                 child_session.claim_pending_child({})
         self.assertEqual(incomplete_children(self.parent), ["pending-a"])
         self.assertFalse((self.root / "new-child" / "contract.json").exists())
+
+    def test_parent_validator_change_revokes_existing_child_authority(self):
+        contract = derive_child_contract(
+            PARENT, scope=["."], criteria=["AC1"], mode="implement",
+            parent_session="parent",
+        )
+        contract["child_key"] = "pending-child"
+        register_child(self.parent, "pending-child", ["AC1"],
+                       authority=child_session.authority_digest(contract), scope=["."],
+                       expires_at="2099-01-01T00:00:00+00:00")
+        child_session.claim_child(self.parent, "pending-child", "child", ["AC1"],
+                                  authority=child_session.authority_digest(contract))
+        child_session._write_child_session(self.child, contract,
+                                           {"parent_session": "parent", "child_key": "pending-child"})
+        changed_parent = json.loads(json.dumps(PARENT))
+        changed_parent["validators"][0]["command"] = [sys.executable, "-c", "print('changed')"]
+        (self.parent / "contract.json").write_text(json.dumps(changed_parent))
+        with self.assertRaisesRegex(ValueError, "authority no longer matches"):
+            child_session.validate_child_authority(
+                self.child, json.loads((self.child / "contract.json").read_text())
+            )
 
     def test_parent_session_path_cannot_escape_session_root(self):
         for value in ("../other", "/tmp/other", "..", "dir\\child"):
@@ -413,6 +517,61 @@ class HandoffTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "mode escalation"):
             complete_child_handoff(self.parent, self.child)
         self.assertEqual(incomplete_children(self.parent), ["child"])
+
+    def test_parent_cancellation_revokes_child_authority_without_credit(self):
+        command = [sys.executable, "-c", "pass"]
+        contract = self.prepare_handoff_child({
+            "mode": "implement", "objective": "x",
+            "acceptance_criteria": [{"id": "AC1", "statement": "first", "validators": ["unit"]}],
+            "validators": [{"id": "unit", "command": command, "criterion_ids": ["AC1"]}],
+        })
+        result = run_script("validator_runner.py", None, "--session-dir", str(self.child),
+                            "--validator-id", "unit", "--criterion-id", "AC1", "--", *command,
+                            cwd=self.root)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(cancel_children(self.parent, reason="parent cancelled"), ["child"])
+        self.assertEqual(incomplete_children(self.parent), [])
+        with self.assertRaisesRegex(ValueError, "not registered"):
+            child_session.validate_child_authority(self.child, contract)
+        with self.assertRaisesRegex(ValueError, "not registered"):
+            complete_child_handoff(self.parent, self.child)
+        self.assertFalse((self.parent / "evidence.jsonl").exists())
+
+    def test_timeout_revokes_registration_and_removes_orphaned_pending_spawn(self):
+        pending_root = self.root / "pending-children"
+        pending_root.mkdir()
+        pending = pending_root / "pending-child.json"
+        pending.write_text("{}")
+        past = datetime(2026, 12, 1, tzinfo=timezone.utc)
+        register_child(self.parent, "pending-child", ["AC1"], status="pending",
+                       scope=["."], expires_at=past.isoformat())
+        with patch.object(child_session, "PENDING_ROOT", pending_root):
+            timed_out = expire_children(self.parent, now=datetime(2026, 12, 2, tzinfo=timezone.utc))
+        self.assertEqual(timed_out, ["pending-child"])
+        self.assertFalse(pending.exists())
+        state = json.loads((self.parent / "state.json").read_text())
+        self.assertEqual(state["child_sessions"][0]["status"], "timed_out")
+        self.assertEqual(incomplete_children(self.parent), [])
+
+    def test_timed_out_child_cannot_handoff_existing_pass(self):
+        command = [sys.executable, "-c", "pass"]
+        self.prepare_handoff_child({
+            "mode": "implement", "objective": "x",
+            "acceptance_criteria": [{"id": "AC1", "statement": "first", "validators": ["unit"]}],
+            "validators": [{"id": "unit", "command": command, "criterion_ids": ["AC1"]}],
+        })
+        result = run_script("validator_runner.py", None, "--session-dir", str(self.child),
+                            "--validator-id", "unit", "--criterion-id", "AC1", "--", *command,
+                            cwd=self.root)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        state_path = self.parent / "state.json"
+        state = json.loads(state_path.read_text())
+        state["child_sessions"][0]["expires_at"] = "2026-12-01T00:00:00+00:00"
+        state_path.write_text(json.dumps(state))
+        expire_children(self.parent, now=datetime(2026, 12, 2, tzinfo=timezone.utc))
+        with self.assertRaisesRegex(ValueError, "not registered"):
+            complete_child_handoff(self.parent, self.child)
+        self.assertFalse((self.parent / "evidence.jsonl").exists())
 
     def test_handoff_rejects_forged_child_evidence(self):
         self.prepare_handoff_child({

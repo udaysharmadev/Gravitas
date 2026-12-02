@@ -57,6 +57,35 @@ class InitAutoTests(unittest.TestCase):
             self.assertFalse((Path(tmp) / ".opencode").exists())
 
 
+class CancelChildrenTests(unittest.TestCase):
+    def test_cancel_children_revokes_parent_registrations(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            session = Path(tmp) / ".gravitas" / "sessions" / "parent"
+            session.mkdir(parents=True)
+            (session / "state.json").write_text(json.dumps({"child_sessions": [
+                {"key": "child", "pending_key": "pending-child", "status": "incomplete", "criteria": ["AC1"]}
+            ]}))
+            result = cli("cancel-children", "--session-dir", str(session),
+                         "--reason", "parent cancellation", cwd=tmp)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            output = json.loads(result.stdout)
+            self.assertEqual(output["cancelled"], ["child"])
+            self.assertFalse(output["processes_stopped"])
+            state = json.loads((session / "state.json").read_text())
+            registration = state["child_sessions"][0]
+            self.assertEqual(registration["status"], "cancelled")
+            self.assertEqual(registration["terminal_reason"], "parent cancellation")
+
+    def test_cancel_children_rejects_a_session_outside_current_workspace(self):
+        with tempfile.TemporaryDirectory() as outside, tempfile.TemporaryDirectory() as workspace:
+            session = Path(outside) / "parent"
+            session.mkdir()
+            (session / "state.json").write_text(json.dumps({"child_sessions": []}))
+            result = cli("cancel-children", "--session-dir", str(session), cwd=workspace)
+            self.assertEqual(result.returncode, 1)
+            self.assertIn("under this workspace", json.loads(result.stdout)["error"])
+
+
 class ExplainTests(unittest.TestCase):
     def make_session(self, root):
         base = Path(root) / ".gravitas" / "sessions" / "s1"
