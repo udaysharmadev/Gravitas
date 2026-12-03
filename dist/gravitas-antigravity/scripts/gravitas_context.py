@@ -14,6 +14,7 @@
 """
 from __future__ import annotations
 
+import ast
 import hashlib
 import json
 import os
@@ -34,7 +35,10 @@ def estimate_tokens(value: object) -> int:
 
 
 def compile_context(root: Path, session_dir: Path, changed: list[str], depth: str,
-                    input_budget: int, output_budget: int, *, instruction_paths: list[str] | None = None) -> dict:
+                    input_budget: int, output_budget: int, *,
+                    instruction_paths: list[str] | None = None,
+                    disclosure: bool = False,
+                    disclosure_lines: int = 40) -> dict:
     """Compile mandatory recovery context and ranked source within an estimated budget."""
     from impact_graph import _normalize_changed
     from gravitas_repo import context_for, get_index
@@ -49,6 +53,8 @@ def compile_context(root: Path, session_dir: Path, changed: list[str], depth: st
         instruction_paths = []
     if not isinstance(instruction_paths, list) or any(not isinstance(item, str) or not item for item in instruction_paths):
         raise ValueError("instruction paths must be non-empty strings")
+    if type(disclosure_lines) is not int or disclosure_lines <= 0:
+        raise ValueError("disclosure_lines must be a positive integer")
     root = Path(root).resolve()
     session = Path(session_dir).resolve()
     if not session.is_relative_to(root) or not (session / "contract.json").is_file():
@@ -274,7 +280,20 @@ def compile_context(root: Path, session_dir: Path, changed: list[str], depth: st
                 raise ValueError("instruction changed during compilation")
             item["content_ref"] = instruction_files[path]["path"]
         else:
-            item["content"] = data.decode("utf-8")
+            content_text = data.decode("utf-8")
+            if disclosure and not required:
+                disclosed = disclose_output(content_text, chunk=1, chunk_lines=disclosure_lines)
+                item["content"] = disclosed["text"]
+                if disclosed["has_more"]:
+                    item["disclosure"] = {
+                        "chunk": disclosed["chunk"],
+                        "total_chunks": disclosed["total_chunks"],
+                        "has_more": disclosed["has_more"],
+                        "next_chunk": disclosed["next_chunk"],
+                        "continuation_token": disclosed["continuation_token"],
+                    }
+            else:
+                item["content"] = content_text
         return item, data
 
     retrieved_provenance = {}
@@ -331,6 +350,15 @@ def compile_context(root: Path, session_dir: Path, changed: list[str], depth: st
         result["next_action"] = "Split the task or increase the input budget; mandatory context is retained."
         for _ in range(3):
             result["budget"]["estimated_input_tokens"] = estimate_tokens(result)
+    if disclosure:
+        result["task_reminder"] = {
+            "objective": summary.get("objective"),
+            "mode": summary.get("mode"),
+            "phase": summary.get("phase"),
+            "criteria": summary.get("acceptance_criteria", []),
+            "constraints": summary.get("allowed_scope", []),
+            "next_action": summary.get("next_action"),
+        }
     result["provenance"]["sources"] = sorted(
         provenance_sources, key=lambda item: (item["kind"], item["path"]))
     for _ in range(3):
@@ -363,6 +391,115 @@ def elide_output(text: str, *, budget_lines: int = 60,
     return {"text": shrunk, "elided": True, "dropped_lines": dropped,
             "kept_lines": len(kept),
             "sha256": hashlib.sha256(text.encode()).hexdigest()}
+
+
+def disclose_output(text: str, *, chunk: int = 1, chunk_lines: int = 60) -> dict:
+    """Return a bounded chunk of text with a deterministic continuation marker."""
+    if type(chunk) is not int or chunk < 1:
+        raise ValueError("chunk must be a positive integer")
+    if type(chunk_lines) is not int or chunk_lines < 1:
+        raise ValueError("chunk_lines must be a positive integer")
+
+    digest = hashlib.sha256(text.encode("utf-8")).hexdigest()
+    lines = text.splitlines()
+    total_chunks = max(1, (len(lines) + chunk_lines - 1) // chunk_lines)
+    if chunk > total_chunks:
+        raise ValueError(f"chunk {chunk} out of range (1..{total_chunks})")
+
+    start = (chunk - 1) * chunk_lines
+    end = chunk * chunk_lines
+    slice_lines = lines[start:end]
+    remaining = max(0, len(lines) - end)
+    output_lines = list(slice_lines)
+    if remaining > 0:
+        output_lines.append(f"... ({remaining} more lines, ask for chunk {chunk + 1})")
+
+    return {
+        "text": "\n".join(output_lines),
+        "chunk": chunk,
+        "total_chunks": total_chunks,
+        "kept_lines": len(slice_lines),
+        "remaining_lines": remaining,
+        "has_more": remaining > 0,
+        "next_chunk": chunk + 1 if remaining > 0 else None,
+        "continuation_token": f"chunk:{chunk + 1}:{digest[:12]}" if remaining > 0 else None,
+        "sha256": digest,
+    }
+
+
+def disclose_file(
+    root: Path,
+    relative: str,
+    *,
+    symbol: str | None = None,
+    start_line: int | None = None,
+    end_line: int | None = None,
+    chunk: int = 1,
+    chunk_lines: int = 60,
+) -> dict:
+    """Disclose a symbol or line range from a workspace file with continuation support."""
+    root_resolved = Path(root).resolve()
+    target = (root_resolved / relative).resolve()
+    if not target.is_relative_to(root_resolved) or not target.is_file():
+        raise ValueError("file is unavailable or outside workspace")
+    with target.open("rb") as handle:
+        data = handle.read(1_000_001)
+    if len(data) > 1_000_000:
+        raise ValueError("file exceeds one megabyte")
+    text = data.decode("utf-8")
+    lines = text.splitlines()
+
+    if symbol is not None:
+        if target.suffix != ".py":
+            raise ValueError("symbol disclosure is only supported for Python files")
+        tree = ast.parse(text)
+        match = next(
+            (
+                node
+                for node in ast.walk(tree)
+                if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))
+                and node.name == symbol
+            ),
+            None,
+        )
+        if match is None:
+            raise ValueError(f"symbol not found: {symbol}")
+        start_line = match.lineno
+        end_line = match.end_lineno or match.lineno
+
+    if start_line is not None or end_line is not None:
+        s_line = 1 if start_line is None else start_line
+        e_line = len(lines) if end_line is None else end_line
+        if s_line < 1 or e_line < s_line:
+            raise ValueError("invalid line range")
+        selected = "\n".join(lines[s_line - 1 : e_line])
+    else:
+        s_line, e_line = 1, len(lines)
+        selected = text
+
+    disclosed = disclose_output(selected, chunk=chunk, chunk_lines=chunk_lines)
+    disclosed.update(
+        {
+            "path": target.relative_to(root_resolved).as_posix(),
+            "symbol": symbol,
+            "start_line": s_line,
+            "end_line": min(e_line, len(lines)),
+        }
+    )
+    return disclosed
+
+
+def task_state_reminder(session_dir: Path, *, snapshot: dict | None = None) -> dict:
+    """Return a compact durable task-state reminder from summarize_session()."""
+    summary = summarize_session(session_dir, snapshot=snapshot)
+    return {
+        "objective": summary.get("objective"),
+        "mode": summary.get("mode"),
+        "phase": summary.get("phase"),
+        "criteria": summary.get("acceptance_criteria", []),
+        "constraints": summary.get("allowed_scope", []),
+        "next_action": summary.get("next_action"),
+    }
 
 
 def _read_json(path: Path, default):
