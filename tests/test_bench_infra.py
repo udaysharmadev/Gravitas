@@ -239,15 +239,15 @@ class ProvenanceHygieneTests(unittest.TestCase):
         self.assertEqual(requests, [f"https://github.com/example/project/commit/{wrong_commit}.patch"])
 
     def test_normalized_repository_url_handles_https_ssh_and_rejects_local_paths(self):
-        expected = ("github.com", "/udaysharmadev/gravitas")
+        expected = ("github.com", None, "/udaysharmadev/gravitas")
         for url in (
             "https://github.com/udaysharmadev/Gravitas",
-            "https://github.com/udaysharmadev/Gravitas.git",
-            "http://github.com/udaysharmadev/Gravitas/",
-            "ssh://git@github.com/udaysharmadev/Gravitas.git",
+            "https://github.com/udaysharmadev/Gravitas.git", "https://github.com:443/udaysharmadev/Gravitas.git", "https://github.com:8443/udaysharmadev/Gravitas.git",
+            "http://github.com/udaysharmadev/Gravitas/", "http://github.com:80/udaysharmadev/Gravitas/",
+            "ssh://git@github.com/udaysharmadev/Gravitas.git", "ssh://git@github.com:22/udaysharmadev/Gravitas.git",
             "git@github.com:udaysharmadev/Gravitas.git",
         ):
-            self.assertEqual(self.audit._normalized_repository_url(url), expected, url)
+            self.assertEqual(self.audit._normalized_repository_url(url), ("github.com", 8443, "/udaysharmadev/gravitas") if ":8443/" in url else expected, url)
         for non_url in (
             r"C:\Users\dev\Temp\source.git",
             "C:/Users/dev/Temp/source.git",
