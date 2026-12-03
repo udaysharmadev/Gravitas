@@ -36,6 +36,10 @@ def _normalized_repository_url(value):
             raw = f"ssh://{host_part}/{path_part.lstrip('/')}"
     try:
         parsed = urlsplit(raw)
+        port = parsed.port
+        default_ports = {"https": 443, "http": 80, "ssh": 22}
+        if port == default_ports.get(parsed.scheme.lower()):
+            port = None
     except (TypeError, ValueError):
         return None
     if parsed.scheme not in ("https", "http", "ssh") or not parsed.hostname or parsed.query or parsed.fragment:
@@ -47,7 +51,7 @@ def _normalized_repository_url(value):
         return None
     if not path.startswith("/"):
         path = f"/{path}"
-    return (parsed.hostname.lower(), path.lower())
+    return (parsed.hostname.lower(), port, path.lower())
 
 
 def _is_current_repository(repository_url):
