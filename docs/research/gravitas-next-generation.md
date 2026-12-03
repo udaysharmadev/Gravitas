@@ -1,13 +1,14 @@
 # Gravitas Next-Generation Research Notes
 
-Status: updated 2026-12-01. This file records historical local findings and
-paper summaries plus a focused, source-level audit of the 11 system targets in
-the Gravitas 5.0 brief. Ten public repositories are pinned below; Claude Code
-is covered through its public documentation snapshot accessed on this date.
-Only selected interfaces and documentation were inspected. No competitor was
-installed or run, so this is not a complete feature-by-feature comparison or a
-performance study. The paper notes remain abstract-level; the developer-report
-corpus remains uncollected. Research coverage is still partial.
+Status: updated 2026-12-02. This file records historical local findings,
+literature reviews, and a focused source-level audit of the 11 system targets
+in the Gravitas 5.0 brief. Ten public repositories are pinned below; Claude
+Code is covered through its public documentation snapshot accessed on
+2026-12-01. Only selected interfaces and documentation were inspected. No
+competitor was installed or run, so this is not a complete feature-by-feature
+comparison or a performance study. Full-text reviews now cover 3/8 listed
+papers; five papers remain abstract-level. The developer-report corpus remains
+uncollected. Research coverage is still partial.
 
 ## 1. Historical local findings (code + tests, snapshot `9fe0839`)
 
@@ -22,60 +23,198 @@ the [production-readiness board](../production-readiness.md).
 | 3 | Aggregate-skip in compare/metrics **[verified local]** | Raw glob + `KeyError` on stored aggregates. Fixed + tested | Bench robustness |
 | 4 | Empty-report guard **[verified local]** | Empty input exited 0 with empty table. Now exit 1 | Anti-gaming |
 
-## 2. Previously reviewed external findings (abstract-level; full text NOT reviewed)
+## 2. Paper inventory (3/8 full-text reviewed)
 
-- **Meta-Harness** (arXiv:2603.28052, Lee et al., 30 Mar 2026): outer loop over
-  harness code; agentic proposer with filesystem access to prior candidates'
-  source/scores/traces; +7.7pts text-classification at 4x fewer tokens; +4.7pts
-  avg on 200 IMO problems across 5 held-out models; beats hand baselines on
-  TerminalBench-2. Feeds the offline-optimizer design (#69): raw prior
-  experience, not compressed feedback.
-- **AHE** (arXiv:2604.25850, Lin et al., v4 18 May 2026): component/experience/
-  decision observability; 10 iterations 69.7%->77.0% pass@1 Terminal-Bench 2,
-  beats Codex-CLI 71.9%; transfers to SWE-bench-verified at 12% fewer tokens;
-  **gains localize to tools/middleware/memory, NOT the system prompt**.
-  Supports the deterministic-mechanism bias (#60, #61).
+The full-text rows below were checked against the linked arXiv HTML versions on
+2026-12-02. The remaining five papers have abstract-level notes only; their
+methods and experiment sections have not been reviewed.
+
+**Status: full-text reviewed (3/8); five papers remain abstract-level.**
+
+- **Meta-Harness** (arXiv:2603.28052, Lee et al., v1, 30 Mar 2026):
+  **full text reviewed**. Its online text-classification result is +7.7 points
+  over ACE with 4x fewer context tokens. The coding result and its
+  same-benchmark search/evaluation limitation are detailed below.
+- **AHE** (arXiv:2604.25850, Lin et al., v5, 22 Nov 2026):
+  **full text reviewed**. One ten-iteration Terminal-Bench 2 campaign moved
+  pass@1 from 69.7% to 77.0%; component ablations and weak regression
+  prediction are detailed below.
 - **Adaptive Auto-Harness** (arXiv:2606.01770, Liu et al., v2 3 Jun 2026):
-  evolution vs adaptation loss; harness tree + solve-time routing + human
-  steering; a single densely-updated harness degrades on shifting streams.
-  Supports routing over mutation + the human promotion gate (#69).
+  **abstract-level only**: evolution vs adaptation loss, harness tree,
+  solve-time routing, and human steering; a single densely updated harness
+  degrades on shifting streams.
 - **Source-code study** (arXiv:2609.00006, Barbaste et al., 15 Jul 2026):
-  11 harnesses/~4M LOC incl. OpenCode — **no general agentic frameworks, no
-  vector embeddings**; policy migrating prose->config; skills 9/11 vs MCP
-  8/11. Validates the no-embedding default; host fixtures should pin
-  config/skill surfaces (#65, #70).
+  **abstract-level only**: 11 harnesses/~4M LOC including OpenCode; reports no
+  general agentic frameworks or vector embeddings, and policies migrating
+  from prose to config.
 - **Scaffold Effect** (arXiv:2607.22585, Vats & Golev, 8 Jun 2026,
-  preliminary): harness choice -> up to **40x tokens/solved-task**; paired
-  pass-rate diffs 0-8pp; failure fingerprints replicate across models.
-  Supports paired under-budget reporting + the trace linter (#63).
-- **Harness-Bench** (arXiv:2605.27922, Yao et al., v2 15 Oct 2026):
-  106 sandboxed tasks, 5,194 trajectories; execution-alignment failures
-  (reasoning decoupled from tool feedback/state/evidence/contracts); report at
-  model-harness config level. Supports #61, #63 and bench methodology.
+  preliminary): **abstract-level only**; reports up to 40x tokens/solved-task
+  and paired pass-rate differences of 0–8pp.
+- **Harness-Bench** (arXiv:2605.27922, Yao et al., v2, 15 Oct 2026):
+  **full text reviewed**. The current v2 describes 300 tasks and one run per
+  task/model/harness combination; its evaluation and sampling limits are
+  detailed below.
 - **Harness-IF** (arXiv:2608.11727, Huang et al., 12 Aug 2026):
-  Against-Prior Accuracy; all 12 models worse on against-prior rules
-  (mean -5.81pp); precedence: system prompts, project files, user
-  instructions **above** tool/skill descriptions. **Skill files are a
-  low-precedence surface** — enforcement over prose; rules belong in project
-  files where possible.
-- **SWE-agent** (arXiv:2405.15793, Yang et al., v3 Nov 2024): ACI design drives
-  behavior. Supports narrow file-edit ops + tool-feedback summaries.
-- **OpenAI** ("Why SWE-bench Verified no longer measures frontier coding
-  capabilities", Feb 2026, verified): 59.4% of audited tasks flawed (35.5%
-  narrow, 18.8% wide) + verbatim gold-patch recall (contamination); recommends
-  SWE-bench Pro. Direct input to the oracle audit in #66.
-- **Agentless** (github.com/OpenAutoCoder/Agentless, 2.1k stars, MIT,
-  verified): 3-phase localize->repair->validate, hierarchical fault
-  localization, $0.34/issue on SWE-bench-lite. Shape mirrored in #60/#61/#67.
+  **abstract-level only**; reports lower accuracy on against-prior rules and
+  documents a precedence gap between instruction surfaces.
+- **SWE-agent** (arXiv:2405.15793, Yang et al., v3 Nov 2024):
+  **abstract-level only**; its agent-computer-interface results motivate
+  testing narrow, observable tool interactions.
 
-Rule (for the full-text pass in #64): for each paper record research question,
-setup, finding, limitations, candidate Gravitas mechanism, existing equivalent,
-cost, falsifiable experiment, and build/drop verdict. No paper counts until its
-experiment section is read. Still unread: scaling agentic verifier (PMLR
-v306), tool-augmented reasoning, search-based repair, test-time compute
-allocation, differential/metamorphic testing, hierarchical retrieval, memory
-compression, planning under uncertainty, model-router economics, prompt
-injection vs agents, multi-agent vs single-agent empirical work.
+The five abstract-only rows above are not used here to make claims about their
+full methodologies or limitations.
+
+### Full-text reviews
+
+#### Harness-Bench v2 — Yao et al., 15 Oct 2026
+
+Source: [arXiv:2605.27922 v2, full text](https://arxiv.org/html/2605.27922v2).
+
+**Research question.** How much do harnesses change the work a fixed model can
+deliver, and how do quality, completion standards, and execution cost trade
+off?
+
+**Setup.** The paper builds 300 sandboxed tasks across six work categories and
+17 subcategories, with 1,408 scored modules and final-artifact/workspace
+oracles. It compares seven harnesses using ten language-model backends on
+general tasks and seven on multimodal tasks. Runs use a 200K input-context
+threshold and 150-turn cap. Each task/model/harness combination is evaluated
+once; 6,864 sampled runs are used for trajectory-error analysis.
+
+**Findings.** Harness rankings vary by model and by whether the target is mean
+quality, threshold completion, or full credit. General-task score gaps range
+from 5.0–9.5 points for nine models and reach 39.2 points for Qwen. Verification
+and state/artifact errors are common. Most sampled tool errors are followed by
+recovery, but the next action must actually change; coherent outputs can still
+omit required evidence.
+
+**Limitations and confounders.** A single run per configuration cannot
+estimate run-to-run variance. Results cover selected everyday workflows and
+specific model/harness versions. They do not establish a universal harness
+ranking or a coding-agent effect for Gravitas.
+
+**Gravitas equivalent and cost.** Gravitas has contract-bound criteria,
+validators, and a licensed repository fixture, but not this cross-harness,
+paired delivery study. The paper's evaluation spans thousands of model runs
+and requires task-oracle construction and human trajectory review; its
+single-run design reflects that cost. No comparable Gravitas API budget or
+outcome has been collected.
+
+**Falsifiable experiment.** On a licensed repository task set, compare a fixed
+baseline and candidate harness under the same independent artifact validator
+and per-run budget. Pre-register repeated paired runs, score each required
+artifact module plus full completion, and report cost beside quality. If the
+candidate does not improve held-out delivery after accounting for run
+variance, reject it. This remains blocked on a declared model budget and
+independent evaluator custody (#66).
+
+**Build/drop verdict.** Adopt artifact-level scoring and quality/cost reporting
+as evaluation design. Do not copy the 300-task suite or transfer its results to
+Gravitas; keep comparative claims blocked until the paired experiment exists.
+
+#### AHE v5 — Lin et al., 22 Nov 2026
+
+Source: [arXiv:2604.25850 v5, full text](https://arxiv.org/html/2604.25850v5).
+
+**Research question.** Can a coding harness be improved through an observable
+loop that exposes editable components, rollout evidence, and predictions about
+the effects of each edit?
+
+**Setup.** AHE separates the harness into prompt, tools, middleware, and
+long-term memory. A code agent, debugger, and evolve agent share GPT-5.4 at
+high reasoning. One ten-iteration campaign on 89 Terminal-Bench 2 tasks took
+about 32 hours; the frozen result was also tested on SWE-bench Verified and
+five alternate model/reasoning settings.
+
+**Findings.** Pass@1 increased from 69.7% to 77.0% in the reported campaign.
+Component ablations locate gains in tools, middleware, and memory rather than
+the system prompt. The model's regression predictions were weak: 11.8%
+precision and 11.1% recall, only about twice the random baselines. The authors
+report that justified edits still caused mostly unforeseen regressions.
+
+**Limitations and confounders.** The result comes from one high-variance
+evolution campaign. The step budget and timeouts were fitted to GPT-5.4 high;
+cross-model results therefore mix portability with operating-point effects.
+Repository-scale deployments and human-in-the-loop workflows remain untested.
+The authors characterize the system as a research prototype without a complete
+guardrail stack.
+
+**Gravitas equivalent and cost.** Gravitas has deterministic policy, versioned
+contracts, validator evidence, and scaffold metrics, but no autonomous
+self-modification loop. AHE's single campaign took about 32 hours with three
+model-driven roles plus transfer runs; its cost is high and is not a budget
+that can be assumed for Gravitas.
+
+**Falsifiable experiment.** For any future offline optimizer, record predicted
+affected tasks and regression risks before each edit; evaluate every candidate
+on a fixed task panel with independent validators. Measure prediction
+precision/recall and paired outcomes across multiple runs. Reject the loop if
+regression detection stays near chance or improvements disappear on held-out
+tasks.
+
+**Build/drop verdict.** Keep the human promotion gate and falsifiable edit
+records proposed for #69. Do not add autonomous harness mutation to the
+runtime before an independent holdout, regression checks, and a declared
+budget exist.
+
+#### Meta-Harness v1 — Lee et al., 30 Mar 2026
+
+Source: [arXiv:2603.28052 v1, full text](https://arxiv.org/html/2603.28052v1).
+
+**Research question.** Does searching over executable harness code benefit
+from letting an agent inspect prior candidates' source, scores, and raw
+execution traces rather than only aggregate feedback or summaries?
+
+**Setup.** The proposer is Claude Code with Opus 4.6. The paper evaluates
+online text classification, mathematical reasoning, and Terminal-Bench 2.
+For coding, it searches and performs final evaluation on the same 89-task
+benchmark, with manual inspection and regex audits for task-specific leakage.
+Text-classification comparisons use held-out test sets.
+
+**Findings.** On text classification, the selected harness beats ACE by 7.7
+points while using 11.4K context tokens versus ACE's 50.8K. In the trace
+ablation, full trace access reaches 50.0 median and 56.7 best accuracy,
+compared with 34.6/41.3 for scores only and 34.9/38.7 for scores plus
+summaries. On Terminal-Bench 2, the reported pass rates are 76.4% for Opus 4.6
+and 37.6% for Haiku 4.5.
+
+**Limitations and confounders.** The coding search and final score use the
+same benchmark; manual and regex leakage checks do not replace an independent
+holdout. The proposer study uses one coding-agent family, and the paper notes
+that broader proposer comparisons remain future work. The measured text and
+coding results are not evidence of a Gravitas gain.
+
+**Gravitas equivalent and cost.** Gravitas already preserves hash-linked
+session and validator evidence, but it has no queryable harness-search loop.
+Meta-Harness requires a capable Opus 4.6 proposer and repeated candidate
+evaluations; the paper describes searches taking hours. Exact transferable
+API spend is not established here.
+
+**Falsifiable experiment.** If #69 is revisited, compare trace access with
+scores-only and summary-only feedback on disjoint licensed search and holdout
+tasks. Keep the proposer, candidate count, and cost budget fixed; score the
+holdout with independent validators and repeat paired runs. Drop trace-driven
+search if it fails to improve held-out delivery per token/API cost.
+
+**Build/drop verdict.** Retain full local traces as evidence and as a possible
+future retrieval source. Defer the optimizer until holdout separation,
+candidate limits, human promotion, and budget controls are enforceable.
+
+Full-text review coverage is 3/8. The remaining five papers above remain
+abstract-level. Further unread research topics include the scaling agentic
+verifier (PMLR v306), tool-augmented reasoning, search-based repair,
+test-time compute allocation, differential/metamorphic testing, hierarchical
+retrieval, memory compression, planning under uncertainty, model-router
+economics, prompt injection versus agents, and multi-agent versus single-agent
+empirical work.
+
+### Additional sources outside the eight-paper count
+
+- **OpenAI**, [official SWE-bench Verified review](https://openai.com/index/why-we-no-longer-evaluate-swe-bench-verified/) (Feb 2026): the prior audit records that 59.4% of audited tasks were flawed and notes verbatim gold-patch recall as a contamination risk. This informs the oracle audit in #66.
+- **Agentless** ([official repository](https://github.com/OpenAutoCoder/Agentless)):
+  The earlier source review records a localize/repair/validate pipeline and
+  hierarchical fault localization. Its historical SWE-bench-Lite cost claim
+  is not treated as a current price or a Gravitas result.
 
 ## 3. System implementation audit (focused source sample, 2026-12-01)
 
