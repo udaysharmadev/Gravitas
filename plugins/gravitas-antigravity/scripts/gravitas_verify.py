@@ -3,10 +3,11 @@
 
 Inspects actual project configuration -- package.json scripts, pyproject /
 pytest config, tox/nox, Makefile targets, Cargo.toml, go.mod, Gradle/Maven
-files, CI workflows, and present test directories -- and builds a validator
-catalog with provenance. Nothing is assumed from language alone: a validator
-enters the catalog only with (a) a config file that declares it and (b) a
-resolvable executable or a project-local script that names it.
+files, SwiftPM/Xcode projects, Dart/Flutter pubspecs, CI workflows, and
+present test directories -- and builds a validator catalog with provenance.
+Nothing is assumed from language alone: a validator enters the catalog only
+with (a) a config file that declares it and (b) a resolvable executable or a
+project-local script that names it.
 
 Escalation (targeted -> impacted neighborhood -> broader regression ->
 release/full CI) is chosen from the policy verification depth, blast
@@ -22,7 +23,8 @@ from pathlib import Path
 CONFIG_FILES = (
     "package.json", "pyproject.toml", "pytest.ini", "tox.ini", "noxfile.py",
     "Makefile", "Cargo.toml", "go.mod", "pom.xml", "build.gradle",
-    "build.gradle.kts", "composer.json", "Gemfile", ".github",
+    "build.gradle.kts", "settings.gradle.kts", "Package.swift",
+    "pubspec.yaml", ".swiftlint.yml", "composer.json", "Gemfile", ".github",
 )
 
 #: tool -> (config evidence, executable names). Both must hold.
@@ -40,6 +42,12 @@ TOOL_EVIDENCE = {
     "tsc": (("package.json", "tsconfig.json"), ("npx", "npm", "tsc")),
     "clippy": (("Cargo.toml",), ("cargo",)),
     "go-vet": (("go.mod",), ("go",)),
+    # Gradle wrapper is preferred over a system Gradle (executable order).
+    "gradle-test": (("build.gradle", "build.gradle.kts", "settings.gradle.kts"), ("./gradlew", "gradle")),
+    "maven-test": (("pom.xml",), ("./mvnw", "mvn")),
+    "swift-test": (("Package.swift",), ("swift",)),
+    # swiftlint only when the project configures it (.swiftlint.yml).
+    "swiftlint": ((".swiftlint.yml",), ("swiftlint",)),
 }
 
 
@@ -106,6 +114,148 @@ def _ci_workflows(root: Path) -> list[str]:
     return sorted(p.name for p in workflows.iterdir() if p.suffix in (".yml", ".yaml"))
 
 
+def _uses_flutter(root: Path) -> bool:
+    """True when pubspec.yaml declares the Flutter SDK."""
+    text = _read_text(root / "pubspec.yaml")
+    if re.search(r"sdk:\s*flutter\b", text):
+        return True
+    return bool(re.search(r"(?m)^\s*flutter:\s*$", text))
+
+
+def _build_file_text(root: Path) -> str:
+    text = ""
+    for name in ("build.gradle", "build.gradle.kts"):
+        text += _read_text(root / name)
+    return text
+
+
+def _is_android_project(root: Path) -> bool:
+    if (root / "AndroidManifest.xml").exists():
+        return True
+    if (root / "src" / "main" / "AndroidManifest.xml").exists():
+        return True
+    return "com.android" in _build_file_text(root)
+
+
+def _discover_xcode_scheme(root: Path) -> str | None:
+    """Discover an Xcode scheme via `xcodebuild -list -json`.
+
+    Prefers a test-sounding scheme; never guesses a scheme name. None when
+    xcodebuild is unavailable, the listing fails, or no scheme exists.
+    """
+    import subprocess
+
+    if not shutil.which("xcodebuild"):
+        return None
+    try:
+        result = subprocess.run(
+            ["xcodebuild", "-list", "-json"],
+            cwd=root, capture_output=True, text=True, timeout=60,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if result.returncode != 0:
+        return None
+    try:
+        data = json.loads(result.stdout)
+    except json.JSONDecodeError:
+        return None
+    schemes: list[str] = []
+    for section in ("project", "workspace"):
+        schemes.extend(data.get(section, {}).get("schemes", []) or [])
+    if not schemes:
+        return None
+    for scheme in schemes:
+        if "test" in scheme.lower():
+            return scheme
+    return schemes[0]
+
+
+def _discover_dart_flutter(root: Path) -> list[dict]:
+    """Dart/Flutter validators from pubspec.yaml content.
+
+    A `flutter:` / `sdk: flutter` dependency means Flutter, otherwise pure
+    Dart. The test validator is only added when *_test.dart files exist
+    under test/; the analyze validator is always added when the binary
+    is present.
+    """
+    if not (root / "pubspec.yaml").exists():
+        return []
+    tool = "flutter" if _uses_flutter(root) else "dart"
+    binary = _has_executable(root, (tool,))
+    if not binary:
+        return []
+    provenance = ["config:pubspec.yaml", f"binary:{binary}"]
+    validators = [{
+        "id": f"{tool}-analyze", "kind": "static",
+        "command": [tool, "analyze"],
+        "provenance": provenance, "scope": "project",
+    }]
+    test_dir = root / "test"
+    if test_dir.is_dir() and any(test_dir.rglob("*_test.dart")):
+        validators.append({
+            "id": f"{tool}-test", "kind": "test",
+            "command": [tool, "test"],
+            "provenance": provenance, "scope": "project",
+        })
+    return validators
+
+
+def _discover_xcode_test(root: Path) -> list[dict]:
+    """Xcode test validator from a discovered scheme (SwiftPM owns its own).
+
+    Nothing is discovered when xcodebuild is unavailable or no scheme can
+    be listed -- callers must report that honestly, not fake a pass.
+    """
+    if (root / "Package.swift").exists():
+        return []
+    marker = None
+    if any(root.glob("*.xcodeproj")):
+        marker = "*.xcodeproj"
+    elif any(root.glob("*.xcworkspace")):
+        marker = "*.xcworkspace"
+    if marker is None:
+        return []
+    if not _has_executable(root, ("xcodebuild",)):
+        return []
+    scheme = _discover_xcode_scheme(root)
+    if scheme is None:
+        return []
+    return [{
+        "id": "xcode-test", "kind": "test",
+        "command": ["xcodebuild", "test", "-scheme", scheme],
+        "provenance": [f"config:{marker}", "binary:xcodebuild", f"scheme:{scheme}"],
+        "scope": "project",
+    }]
+
+
+def _discover_gradle_lints(root: Path) -> list[dict]:
+    """detekt / ktlintCheck validators, only when declared in the build file."""
+    build_text = _build_file_text(root)
+    if not build_text:
+        return []
+    binary = _has_executable(root, ("./gradlew", "gradle"))
+    if not binary:
+        return []
+    config = ("config:build.gradle" if (root / "build.gradle").exists()
+              else "config:build.gradle.kts")
+    provenance = [config, f"binary:{binary}"]
+    validators = []
+    if "detekt" in build_text:
+        validators.append({
+            "id": "gradle-detekt", "kind": "lint",
+            "command": [binary, "detekt"],
+            "provenance": provenance, "scope": "project",
+        })
+    if "ktlint" in build_text:
+        validators.append({
+            "id": "gradle-ktlint", "kind": "lint",
+            "command": [binary, "ktlintCheck"],
+            "provenance": provenance, "scope": "project",
+        })
+    return validators
+
+
 def discover_validators(root: Path) -> dict:
     """Build the validator catalog for a repository root.
 
@@ -127,6 +277,13 @@ def discover_validators(root: Path) -> dict:
             continue
         provenance = [f"config:{m}" for m in evidence] + [f"binary:{binary}"]
         validators.append(_validator_for(tool, binary, root, scripts, make_targets, provenance))
+
+    # Content-sensitive discovery that TOOL_EVIDENCE cannot express:
+    # Dart vs Flutter (pubspec content), Xcode schemes (xcodebuild -list),
+    # and Gradle lints (only when declared in the build file).
+    validators.extend(_discover_dart_flutter(root))
+    validators.extend(_discover_xcode_test(root))
+    validators.extend(_discover_gradle_lints(root))
 
     for name in ("test", "check", "lint", "typecheck", "verify"):
         if name in scripts:
@@ -161,6 +318,20 @@ def _validator_for(tool: str, binary: str, root: Path, scripts: dict,
     if tool == "jest":
         return {"id": "jest", "kind": "test",
                 "command": [binary, "jest"] if binary == "npx" else [binary, "run", "jest"],
+                "provenance": provenance, "scope": "project"}
+    if tool == "gradle-test":
+        task = "testDebugUnitTest" if _is_android_project(root) else "test"
+        return {"id": "gradle-test", "kind": "test", "command": [binary, task],
+                "provenance": provenance, "scope": "project"}
+    if tool == "maven-test":
+        return {"id": "maven-test", "kind": "test", "command": [binary, "test"],
+                "provenance": provenance, "scope": "project"}
+    if tool == "swift-test":
+        return {"id": "swift-test", "kind": "test", "command": ["swift", "test"],
+                "provenance": provenance, "scope": "project"}
+    if tool == "swiftlint":
+        return {"id": "swiftlint", "kind": "lint",
+                "command": [binary, "lint", "--strict"],
                 "provenance": provenance, "scope": "project"}
     if tool == "go-test":
         return {"id": "go-test", "kind": "test", "command": ["go", "test", "./..."],
