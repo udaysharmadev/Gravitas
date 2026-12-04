@@ -433,14 +433,16 @@ def cmd_context(args: argparse.Namespace) -> int:
             result = compile_context(Path(args.root), Path(args.session_dir), args.changed,
                                      args.depth, args.input_budget,
                                      1024 if args.output_budget is None else args.output_budget,
-                                     instruction_paths=args.instruction)
+                                     instruction_paths=args.instruction,
+                                     disclosure=args.disclosure,
+                                     disclosure_lines=args.disclosure_lines)
         except (OSError, ValueError, RuntimeError) as error:
             print(json.dumps({"error": str(error)}))
             return 1
         print(json.dumps(result, indent=2))
         return 0 if result["status"] == "ok" else 1
-    if args.session_dir or args.output_budget is not None or args.instruction:
-        print(json.dumps({"error": "--input-budget is required with session or output budget options"}))
+    if args.session_dir or args.output_budget is not None or args.instruction or args.disclosure:
+        print(json.dumps({"error": "--input-budget is required with session, output budget, or disclosure options"}))
         return 1
     print(json.dumps(verification_context(Path(args.root), args.changed, args.depth), indent=2))
     return 0
@@ -1040,6 +1042,8 @@ def main() -> int:
     context.add_argument("--input-budget", type=int, help="Estimated input token budget; enables context compilation")
     context.add_argument("--output-budget", type=int, help="Requested output token budget (reported, not enforced by the host; default 1024)")
     context.add_argument("--instruction", action="append", default=[], help="Workspace instruction or skill file to retain (repeatable)")
+    context.add_argument("--disclosure", action="store_true", help="Enable progressive disclosure for non-required context files and include compact task reminder")
+    context.add_argument("--disclosure-lines", type=int, default=40, help="Lines per disclosed chunk when --disclosure is enabled (default: 40)")
     context.set_defaults(func=cmd_context)
     validators = sub.add_parser("validators", help="Discover repo-aware validators and print an escalation plan")
     validators.add_argument("--root", default=".")
