@@ -87,6 +87,7 @@ TASK_TOOLS = frozenset({
 #: Aliases observed on real hosts (fixture-pinned in tests/fixtures/).
 #: Unknown tool names normalize to kind "other": visible, never gated.
 TOOL_ALIASES = {
+    "read_file": "view_file",
     "edit_file": "write_to_file",
     "write_file": "write_to_file",
     "create_file": "write_to_file",
@@ -105,14 +106,26 @@ def canonical_tool(tool: str) -> str:
 def target_file(tool: str, args: dict) -> str:
     tool = canonical_tool(tool)
     if tool == "view_file":
-        return str(args.get("AbsolutePath", args.get("absolute_path", "")))
+        return str(
+            args.get("AbsolutePath")
+            or args.get("absolute_path")
+            or args.get("Path")
+            or args.get("path")
+            or ""
+        )
     if tool == "list_dir":
         return str(args.get("DirectoryPath", args.get("directory_path", "")))
     if tool == "grep_search":
         return str(args.get("SearchPath", args.get("search_path", "")))
     if tool == "find_by_name":
         return str(args.get("SearchDirectory", args.get("search_directory", "")))
-    return str(args.get("TargetFile", args.get("target_file", "")))
+    return str(
+        args.get("TargetFile")
+        or args.get("target_file")
+        or args.get("Path")
+        or args.get("path")
+        or ""
+    )
 
 
 def command_text(args: dict) -> str:

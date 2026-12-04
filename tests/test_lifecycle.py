@@ -111,6 +111,42 @@ class AttributionTests(unittest.TestCase):
             self.assertEqual(action.kind, "read")
 
 
+class AgPathAliasLifecycleTests(unittest.TestCase):
+    def test_read_file_path_alias_preserves_read_before_write_tracking(self):
+        with tempfile.TemporaryDirectory() as directory:
+            workspace = Path(directory)
+            target = workspace / "src" / "app.py"
+            target.parent.mkdir()
+            target.write_text("value = 1\n")
+            session = init_conversation(workspace, "agy-paths", "task", {
+                "mode": "implement",
+                "objective": "Track AGY file paths through the lifecycle",
+                "allowed_write_scope": ["src/"],
+            })
+            base = {"conversationId": "agy-paths", "workspacePaths": [str(workspace)]}
+            edit = {**base, "stepIdx": 1,
+                    "toolCall": {"name": "edit_file", "args": {"Path": str(target)}}}
+
+            before_read = run_script("pre_tool.py", json.dumps(edit), workspace)
+            self.assertEqual(json.loads(before_read.stdout)["decision"], "deny", before_read.stdout)
+
+            read = {**base, "success": True,
+                    "toolCall": {"name": "read_file", "args": {"Path": str(target)}}}
+            after_read = run_script("post_tool.py", json.dumps(read), workspace)
+            self.assertEqual(json.loads(after_read.stdout), {})
+
+            after_read_pre = run_script("pre_tool.py", json.dumps(edit), workspace)
+            self.assertEqual(json.loads(after_read_pre.stdout)["decision"], "allow", after_read_pre.stdout)
+            after_write = run_script("post_tool.py", json.dumps({**edit, "success": True}), workspace)
+            self.assertEqual(json.loads(after_write.stdout), {})
+
+            entries = [json.loads(line) for line in (session / "evidence.jsonl").read_text().splitlines()]
+            self.assertTrue(any(entry.get("source") == "read" and entry.get("file") == str(target.resolve())
+                                for entry in entries))
+            self.assertTrue(any(entry.get("source") == "write" and entry.get("file") == str(target.resolve())
+                                for entry in entries))
+
+
 class MalformedPayloadTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()

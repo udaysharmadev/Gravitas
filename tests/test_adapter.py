@@ -10,7 +10,7 @@ SCRIPTS = ROOT / "plugins" / "gravitas-antigravity" / "scripts"
 import sys
 sys.path.insert(0, str(SCRIPTS))
 
-from gravitas_action import antigravity_envelope, canonical_tool, normalize
+from gravitas_action import antigravity_envelope, canonical_tool, normalize, target_file
 
 FIXTURES = ROOT / "tests" / "fixtures" / "antigravity"
 SKILL_NAME = re.compile(r"^[a-z0-9]+(-[a-z0-9]+)*$")
@@ -83,6 +83,17 @@ class AliasTests(unittest.TestCase):
     def test_list_dir_target(self):
         action = normalize("list_dir", {"DirectoryPath": "/repo/x"})
         self.assertEqual(action.paths, ["/repo/x"])
+
+    def test_agy_read_file_and_path_arguments(self):
+        envelope, action = antigravity_envelope({
+            "toolCall": {"name": "read_file", "args": {"Path": "src/app.py"}},
+            "workspacePaths": ["/repo"],
+        })
+        self.assertEqual(envelope.tool, "view_file")
+        self.assertEqual(action.kind, "read")
+        self.assertEqual(action.paths, ["src/app.py"])
+        self.assertEqual(target_file("edit_file", {"Path": "src/edit.py"}), "src/edit.py")
+        self.assertEqual(target_file("write_file", {"path": "src/new.py"}), "src/new.py")
 
 
 class BundleSurfaceTests(unittest.TestCase):

@@ -222,7 +222,7 @@ def main():
 
     # Record file writes
     if tool_name in WRITE_TOOLS:
-        target = tool_input.get("TargetFile", tool_input.get("target_file", ""))
+        target = target_file(tool_name, tool_input)
         operation = native_operation_id(conversation_key(payload), payload.get("stepIdx"), tool_name, tool_input)
         record_evidence(session_dir, {
             "source": "write",
