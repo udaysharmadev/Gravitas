@@ -13,16 +13,25 @@ from collections import defaultdict
 from pathlib import Path
 
 from evidence_chain import anchor_path, resolution_matches, resolution_records, verify_with_anchor
+from gravitas_evidence import owned_validator_pass
 
 DEFAULT_MAX_EVENTS = 5_000
 DEFAULT_MAX_BYTES = 4_000_000
 MAX_EVENTS = 50_000
 MAX_BYTES = 16_000_000
 MAX_LINE_BYTES = 64_000
+MAX_STATE_BYTES = 64_000
+DEFAULT_MAX_TOOL_CALLS = 50
 REPEATED_FAILURE_LIMIT = 3
 REPEATED_READ_MINIMUM = 4
 REPEATED_READ_RATIO = 0.5
 _SHA256 = re.compile(r"^[0-9a-f]{64}$")
+_FAILURE_TEXT = re.compile(
+    r"(?i)\b(?:traceback|assertionerror|verdict:\s*fail|syntaxerror|fatal error|non[- ]zero exit)\b"
+    r"|(^|\s)(?:FAILED|ERROR:|FAIL:)"
+)
+_COMPLETE_PHASES = frozenset({"complete", "completed", "done", "verified"})
+_HIGH_IMPACT_SEGMENTS = frozenset({"auth", "security", "schema", "migration", "permission"})
 
 REMEDIATIONS = {
     "repeated_failed_action": (
@@ -115,7 +124,7 @@ def _evidence_integrity(session_dir: Path, evidence: list[dict], stats: dict, ma
     return (True, "verified") if valid else (False, "unverified_or_invalid")
 
 
-def _failure_repetitions(failures: list[dict], resolutions: dict[str, dict]) -> tuple[int, int, int]:
+def _failure_repetitions(failures: list[dict], resolutions: dict[str, dict]) -> tuple[int, int, int, int]:
     active_counts: dict[str, int] = defaultdict(int)
     invalid_resolutions = 0
     for row in failures:
@@ -131,7 +140,7 @@ def _failure_repetitions(failures: list[dict], resolutions: dict[str, dict]) -> 
             continue
         active_counts[fingerprint] += 1
     repeated = [count for count in active_counts.values() if count >= REPEATED_FAILURE_LIMIT]
-    return len(repeated), max(repeated, default=0), invalid_resolutions
+    return len(repeated), max(repeated, default=0), invalid_resolutions, sum(active_counts.values())
 
 
 def _read_repetitions(evidence: list[dict]) -> tuple[int, int]:
@@ -180,22 +189,191 @@ def _stale_validator_passes(evidence: list[dict]) -> int:
     )
 
 
+def _state_metadata(session_dir: Path) -> tuple[dict, dict]:
+    """Read only the small state fields needed by deterministic diagnostics."""
+    path = session_dir / "state.json"
+    stats = {"exists": path.is_file(), "unreadable": False, "malformed": False,
+             "oversized": False, "bytes_read": 0}
+    if not stats["exists"]:
+        return {}, stats
+    try:
+        size = path.stat().st_size
+        if size > MAX_STATE_BYTES:
+            stats["oversized"] = True
+            return {}, stats
+        raw = path.read_bytes()
+        stats["bytes_read"] = len(raw)
+        value = json.loads(raw.decode("utf-8"))
+    except (OSError, UnicodeError, json.JSONDecodeError):
+        stats["unreadable"] = True
+        return {}, stats
+    if not isinstance(value, dict):
+        stats["malformed"] = True
+        return {}, stats
+    return value, stats
+
+
+def _fresh_owned_pass(evidence: list[dict]) -> bool:
+    """Return whether an owned PASS follows every recorded workspace write."""
+    last_write = max((i for i, row in enumerate(evidence)
+                      if row.get("source") == "write"
+                      and not (row.get("mutation_kind") == "native_validator"
+                               and row.get("mutation_phase") == "completion")), default=-1)
+    return any(i > last_write and owned_validator_pass(row)
+               for i, row in enumerate(evidence))
+
+
+def _completion_claim(state: dict) -> bool:
+    phase = state.get("phase")
+    return ((isinstance(phase, str) and phase.strip().lower() in _COMPLETE_PHASES)
+            or state.get("claimed_success") is True)
+
+
+def _additional_findings(evidence: list[dict], failures: list[dict], state: dict,
+                         max_tool_calls: int, truncated: bool,
+                         evidence_anchored: bool,
+                         unresolved_failure_count: int) -> list[dict]:
+    """Detect bounded ledger-visible loop, completion, and verification gaps."""
+    findings: list[dict] = []
+    active_failures = [row for row in failures if row.get("resolved") is not True]
+    action_count = len(evidence) + len(active_failures)
+    if action_count > max_tool_calls:
+        findings.append({
+            "pattern": "excessive_tool_calls", "severity": "medium",
+            "count": action_count,
+            "evidence": {"observed_actions": action_count, "threshold": max_tool_calls,
+                         "observed_prefix_truncated": truncated},
+            "confidence": "diagnostic_only",
+            "remediation": (
+                f"Session logged {action_count} actions (budget {max_tool_calls}) without converging — "
+                "narrow scope, compact progress with `gravitas summarize`, or split remaining work into a focused child contract."
+            ),
+        })
+
+    writes = [row for row in evidence if row.get("source") == "write"]
+    fresh_pass = evidence_anchored and _fresh_owned_pass(evidence)
+    has_owned_pass = evidence_anchored and any(owned_validator_pass(row) for row in evidence)
+    active_failure_count = unresolved_failure_count
+    raw_replans = state.get("replan_count", 0)
+    replan_count = raw_replans if type(raw_replans) is int and raw_replans >= 0 else 0
+    phase = state.get("phase") if isinstance(state.get("phase"), str) else ""
+    phase_replanning = phase.strip().lower() == "replan"
+    if (not fresh_pass and ((replan_count >= 2) or
+                            (phase_replanning and active_failure_count >= 2) or
+                            (active_failure_count >= 3 and len(writes) >= 2))):
+        findings.append({
+            "pattern": "unproductive_replanning", "severity": "high",
+            "count": max(replan_count, active_failure_count),
+            "evidence": {"replan_count": replan_count,
+                         "phase_replanning": phase_replanning,
+                         "failures": active_failure_count, "writes": len(writes),
+                         "fresh_owned_validator_pass": fresh_pass},
+            "confidence": "diagnostic_only",
+            "remediation": (
+                f"Unproductive replanning loop ({active_failure_count} failures, {len(writes)} writes, "
+                f"{1 if has_owned_pass else 0} owned validator PASSes) — isolate a minimal failing reproducer via "
+                "`gravitas repro` before editing again."
+            ),
+        })
+
+    completion_claim = _completion_claim(state)
+    if completion_claim and not fresh_pass:
+        findings.append({
+            "pattern": "premature_completion", "severity": "critical", "count": 1,
+            "evidence": {"completion_claim": True, "fresh_owned_validator_pass": False},
+            "confidence": "diagnostic_only",
+            "remediation": (
+                "Premature completion claim: self-review or stale runs never clear the gate. "
+                "Run declared validators with `gravitas validator` and verify with `gravitas verify`."
+            ),
+        })
+
+    written_paths = set()
+    high_impact = False
+    for row in writes:
+        raw = row.get("file")
+        if not isinstance(raw, str) or not raw:
+            continue
+        normalized = raw.replace("\\", "/").lower()
+        written_paths.add(normalized)
+        parts = [part for part in normalized.split("/") if part]
+        if (".github" in parts or any(part in _HIGH_IMPACT_SEGMENTS for part in parts)
+                or any(part.endswith(".schema.json") for part in parts)
+                or "contract.json" in parts):
+            high_impact = True
+    if (writes and not fresh_pass
+            and (high_impact or len(written_paths) >= 3)):
+        findings.append({
+            "pattern": "high_impact_unverified_edits", "severity": "high",
+            "count": len(written_paths),
+            "evidence": {"unverified_file_count": len(written_paths),
+                         "high_impact_edits": high_impact},
+            "confidence": "diagnostic_only",
+            "remediation": (
+                f"High-impact unverified edits across {len(written_paths)} file(s) with no post-edit check — "
+                "run targeted validation (`gravitas validators --changed ...`) before continuing."
+            ),
+        })
+
+    contradictions = []
+    for row in evidence:
+        if row.get("verdict") != "PASS":
+            continue
+        reasons = []
+        if row.get("success") is False:
+            reasons.append("success=false")
+        exit_code = row.get("exit_code")
+        if type(exit_code) is int and exit_code != 0:
+            reasons.append("nonzero_exit_code")
+        if row.get("timed_out") is True:
+            reasons.append("timed_out")
+        if row.get("leftover_processes") is True:
+            reasons.append("leftover_processes")
+        snippet = "\n".join(str(row.get(key, "")) for key in ("output_snippet", "evidence"))
+        if _FAILURE_TEXT.search(snippet):
+            reasons.append("failure_text_in_output")
+        if reasons:
+            contradictions.append(reasons)
+    latest_validator = next((row for row in reversed(evidence)
+                             if row.get("source") == "validator"), None)
+    if completion_claim and latest_validator and latest_validator.get("verdict") == "FAIL":
+        contradictions.append(["completion_claim_with_failing_validator"])
+    if contradictions:
+        reasons = ", ".join(contradictions[0])
+        findings.append({
+            "pattern": "completion_vs_tool_output_contradiction", "severity": "critical",
+            "count": len(contradictions),
+            "evidence": {"contradiction_count": len(contradictions), "first_reasons": contradictions[0]},
+            "confidence": "diagnostic_only",
+            "remediation": (
+                f"Completion-vs-tool-output contradiction ({reasons}) — treat the verdict as FAIL, inspect the failing run, "
+                "and do not report completion until the validator exits 0 cleanly."
+            ),
+        })
+    return findings
+
+
 def lint_trace(session_dir: Path, *, max_events: int = DEFAULT_MAX_EVENTS,
-               max_bytes: int = DEFAULT_MAX_BYTES) -> dict:
+               max_bytes: int = DEFAULT_MAX_BYTES,
+               max_tool_calls: int = DEFAULT_MAX_TOOL_CALLS) -> dict:
     """Return bounded JSON-safe findings from one session's existing ledgers."""
     if type(max_events) is not int or not 1 <= max_events <= MAX_EVENTS:
         raise ValueError("max_events is outside the supported range")
     if type(max_bytes) is not int or not 1 <= max_bytes <= MAX_BYTES:
         raise ValueError("max_bytes is outside the supported range")
+    if type(max_tool_calls) is not int or not 1 <= max_tool_calls <= MAX_EVENTS:
+        raise ValueError("max_tool_calls is outside the supported range")
     session_dir = Path(session_dir)
     if not session_dir.is_dir():
         return {"status": "unavailable", "reason": "session_directory_unavailable", "diagnostic_only": True}
 
     evidence, failures, evidence_stats, failure_stats = _bounded_inputs(session_dir, max_events, max_bytes)
+    state, state_stats = _state_metadata(session_dir)
     evidence_anchored, integrity_code = _evidence_integrity(
         session_dir, evidence, evidence_stats, max_bytes)
     resolutions = resolution_records(evidence) if evidence_anchored else {}
-    repeated_failures, max_attempts, invalid_resolutions = _failure_repetitions(failures, resolutions)
+    repeated_failures, max_attempts, invalid_resolutions, unresolved_failures = _failure_repetitions(
+        failures, resolutions)
     total_reads, duplicate_reads = _read_repetitions(evidence)
     stale_passes = _stale_validator_passes(evidence)
 
@@ -227,10 +405,18 @@ def lint_trace(session_dir: Path, *, max_events: int = DEFAULT_MAX_EVENTS,
             "remediation": REMEDIATIONS["stale_validator_pass"],
         })
 
+    findings.extend(_additional_findings(
+        evidence, failures, state, max_tool_calls,
+        evidence_stats["truncated"] or failure_stats["truncated"],
+        evidence_anchored, unresolved_failures,
+    ))
+
     input_complete = all(
         stats["exists"] and not stats["unreadable"] and not stats["truncated"]
         and not stats["malformed_lines"]
         for stats in (evidence_stats, failure_stats)
+    ) and state_stats["exists"] and not (
+        state_stats["unreadable"] or state_stats["malformed"] or state_stats["oversized"]
     )
     limitations = [
         "Failure records are not hash-linked; repeat-failure findings are diagnostic only.",
@@ -243,6 +429,9 @@ def lint_trace(session_dir: Path, *, max_events: int = DEFAULT_MAX_EVENTS,
         limitations.append("Unanchored failure-resolution markers were ignored.")
     if not input_complete:
         limitations.append("One or both ledgers were missing, malformed, unreadable, or truncated by the configured limits.")
+    if (not state_stats["exists"] or state_stats["unreadable"]
+            or state_stats["malformed"] or state_stats["oversized"]):
+        limitations.append("State metadata was unavailable or invalid; replanning and completion-claim findings may be incomplete.")
 
     return {
         "status": "complete" if input_complete else "partial",
@@ -251,6 +440,7 @@ def lint_trace(session_dir: Path, *, max_events: int = DEFAULT_MAX_EVENTS,
         "inputs": {
             "evidence": evidence_stats,
             "failures": failure_stats,
+            "state": state_stats,
             "limits_per_file": {"max_events": max_events, "max_bytes": max_bytes},
         },
         "findings": findings,
