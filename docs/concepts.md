@@ -45,6 +45,18 @@ unavailable. Source files above one megabyte or outside the workspace are not
 included. Recovery files above four megabytes are reported as unavailable; an
 oversized contract is rejected.
 
+For a bounded read list without session compilation, use
+`gravitas scout --root . --changed path.py --symptom "failure in parse_record" --budget-lines 400`.
+The JSON result ranks changed and related files, assigns 1-based line ranges
+within the hard line budget, records a SHA-256 for each selected source, and
+lists omissions with reasons. Candidate hashes are checked against the cached
+index; changed candidates are re-indexed and ranked again. Verify each returned
+hash before reading its range because the workspace can change after scouting.
+Passing the same `--root`, `--changed`, `--symptom`, and `--budget-lines`
+options to `gravitas decide --signals '{...}'` lets the selected dependency
+count inform `context_depth`; without `--changed`, policy behavior is unchanged.
+Scouting is deterministic retrieval, not a model evaluation.
+
 ## Evidence
 
 Every criterion is PENDING, SUPPORTED, PASS, FAIL, BLOCKED, or

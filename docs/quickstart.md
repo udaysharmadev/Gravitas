@@ -42,6 +42,7 @@ Verify with `gravitas doctor`. Profiles: `fast`, `balanced`, `strict`.
 gravitas doctor                                   # checkout/installed/project scopes
 gravitas decide --signals '{"trivial": true}'     # policy record
 gravitas validators --root . --depth targeted    # discovered validators
+gravitas scout --root . --changed src/app.py --symptom "failed in parse_user" --budget-lines 400
 ```
 
 Next: `docs/concepts.md` for the model, `docs/hosts.md` for host differences.
