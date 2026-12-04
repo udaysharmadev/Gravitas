@@ -185,7 +185,10 @@ This diagnostic makes no model calls. Its catch rate measures this verifier
 against this small, authored corpus; it is not a coding-agent solve rate, a
 real-repository benchmark, or evidence that the Python-level policy guard is an
 operating-system sandbox. The verifier's documented sandbox limitations still
-apply.
+apply. In particular, stdout, stderr, and the private result channel use
+temporary disk-backed files: reads returned to the caller are capped, but no
+disk quota is enforced while a child process is writing, so those files may
+grow until it exits or times out.
 
 ## Current status
 

@@ -9,8 +9,10 @@ outputs from a model are explicitly rejected as completion evidence.
 Sandbox limitations (honest accounting):
     This runner executes candidate code in a disposable ``mkdtemp`` worktree
     with an ``ALLOWED_COMMAND``-style argv pin, wall-clock timeout, bounded
-    stdout/stderr capture, Python-level FS write confinement, and Python-level
-    network egress blocking. It is NOT an OS/kernel sandbox: there is no mount
+    readback of disk-backed stdout/stderr/result files, Python-level FS write
+    confinement, and Python-level network egress blocking. No disk quota is
+    enforced, so candidate output can grow temporary files until the process
+    exits or times out. It is NOT an OS/kernel sandbox: there is no mount
     namespace, seccomp filter, or cgroup CPU/RAM limit, and native C extensions
     or external binaries at the same UID are not kernel-isolated.
 """
