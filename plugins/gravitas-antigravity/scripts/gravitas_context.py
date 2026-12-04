@@ -332,6 +332,15 @@ def compile_context(root: Path, session_dir: Path, changed: list[str], depth: st
             result["files"].pop()
             result["omitted"].append({"path": relative, "reason": "input budget", "sha256": item["sha256"]})
             retrieved_provenance[relative].update({"status": "omitted", "reason": "input budget"})
+    if disclosure:
+        result["task_reminder"] = {
+            "objective": summary.get("objective"),
+            "mode": summary.get("mode"),
+            "phase": summary.get("phase"),
+            "criteria": summary.get("acceptance_criteria", []),
+            "constraints": summary.get("allowed_scope", []),
+            "next_action": summary.get("next_action"),
+        }
     if result["missing_targets"] or result["missing_mandatory"]:
         result["status"] = "incomplete"
         result["next_action"] = "Resolve missing mandatory context before relying on this compilation."
@@ -350,15 +359,6 @@ def compile_context(root: Path, session_dir: Path, changed: list[str], depth: st
         result["next_action"] = "Split the task or increase the input budget; mandatory context is retained."
         for _ in range(3):
             result["budget"]["estimated_input_tokens"] = estimate_tokens(result)
-    if disclosure:
-        result["task_reminder"] = {
-            "objective": summary.get("objective"),
-            "mode": summary.get("mode"),
-            "phase": summary.get("phase"),
-            "criteria": summary.get("acceptance_criteria", []),
-            "constraints": summary.get("allowed_scope", []),
-            "next_action": summary.get("next_action"),
-        }
     result["provenance"]["sources"] = sorted(
         provenance_sources, key=lambda item: (item["kind"], item["path"]))
     for _ in range(3):

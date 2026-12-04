@@ -755,6 +755,17 @@ class ProgressiveDisclosureTests(unittest.TestCase):
         self.assertEqual(reminder["phase"], "implement")
         self.assertEqual(reminder["next_action"], "run tests")
 
+        contract = json.loads((session / "contract.json").read_text())
+        contract["objective"] = "long objective " * 2000
+        write_lf(session / "contract.json", json.dumps(contract))
+        baseline = compile_context(root, session, ["src/module.py"], "target", 100000, 500)
+        tight_budget = baseline["budget"]["estimated_input_tokens"] + 100
+        constrained = compile_context(root, session, ["src/module.py"], "target",
+                                      tight_budget, 500, disclosure=True)
+        self.assertEqual(constrained["status"], "budget_conflict")
+        self.assertGreater(constrained["budget"]["estimated_input_tokens"], tight_budget)
+        self.assertEqual(constrained["task_reminder"]["objective"], contract["objective"])
+
 
 if __name__ == "__main__":
     unittest.main()
