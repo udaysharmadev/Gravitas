@@ -38,7 +38,7 @@ research includes [the project review](project-review-2026-11-03.md), the
 | Runtime overhead measurements | BLOCKED | No p50/p95 baseline for hook latency, CLI startup, guard calls, context compilation, ledger processing, or large repositories has been collected. |
 | Community link registry | TESTED / PARTIAL | All 19 original Instagram reel URLs are preserved and checked against the canonical set. The registry identifies them as original posts; creator and content metadata remain pending where not publicly verified. |
 | Public README claims | TESTED | PR #132 restores the project explanation, setup paths, policy/evidence details, research and benchmark findings, original community post links, contributor wall, and Star History. The public-claims check and link check pass. |
-| Research coverage | PARTIAL | PR #131 adds a dated system audit that pins and reviews selected source surfaces for all 11 requested targets; it is not a full teardown and no products were executed. Paper reviews are partly full-text (3/8), with five still abstract-level. The 30-report developer corpus is uncollected. |
+| Research coverage | PARTIAL | PR #131 adds a dated system audit that pins and reviews selected source surfaces for all 11 requested targets; it is not a full teardown and no products were executed. Paper reviews are partly full-text (5/8), with three still abstract-level. The 30-report developer corpus is uncollected. |
 
 ## Verification boundaries
 
