@@ -60,7 +60,11 @@ def _has_kotlin_sources(cwd: Path) -> bool:
     exclude = {".git", ".gradle", "build", "node_modules"}
     for ext in (".kt", ".kts"):
         for path in cwd.rglob(f"*{ext}"):
-            if not any(ex in path.parts for ex in exclude):
+            try:
+                relative_parts = path.relative_to(cwd).parts
+            except ValueError:
+                continue
+            if not any(ex in relative_parts for ex in exclude):
                 return True
     return False
 
