@@ -22,6 +22,10 @@ MAX_LINE_BYTES = 64_000
 REPEATED_FAILURE_LIMIT = 3
 REPEATED_READ_MINIMUM = 4
 REPEATED_READ_RATIO = 0.5
+UNPRODUCTIVE_FAILURE_LIMIT = 3
+UNPRODUCTIVE_WRITE_LIMIT = 2
+HIGH_IMPACT_EDIT_FILES = 3
+EXCESSIVE_ACTIONS_LIMIT = 200
 _SHA256 = re.compile(r"^[0-9a-f]{64}$")
 
 REMEDIATIONS = {
@@ -36,6 +40,22 @@ REMEDIATIONS = {
     "stale_validator_pass": (
         "A write followed the latest validator PASS for a criterion. Re-run every assigned "
         "validator after the final edit before claiming completion."
+    ),
+    "unproductive_replanning": (
+        "Repeated unresolved failures and edits occurred with zero passing validators. "
+        "Isolate a minimal failing reproducer before making further edits."
+    ),
+    "high_impact_unverified_edits": (
+        "Multiple distinct files were modified without a subsequent validator PASS. "
+        "Run targeted validators before continuing or claiming completion."
+    ),
+    "completion_contradiction": (
+        "One or more PASS verdicts co-occurred with failing exit codes, timeouts, or leftover processes. "
+        "Inspect and re-run the affected checks cleanly."
+    ),
+    "excessive_ledger_actions": (
+        "Session logged a high volume of ledger actions without converging. "
+        "Narrow scope, summarize state, or split remaining work into a focused contract."
     ),
 }
 
@@ -115,7 +135,7 @@ def _evidence_integrity(session_dir: Path, evidence: list[dict], stats: dict, ma
     return (True, "verified") if valid else (False, "unverified_or_invalid")
 
 
-def _failure_repetitions(failures: list[dict], resolutions: dict[str, dict]) -> tuple[int, int, int]:
+def _failure_repetitions(failures: list[dict], resolutions: dict[str, dict]) -> tuple[int, int, int, int]:
     active_counts: dict[str, int] = defaultdict(int)
     invalid_resolutions = 0
     for row in failures:
@@ -131,7 +151,8 @@ def _failure_repetitions(failures: list[dict], resolutions: dict[str, dict]) -> 
             continue
         active_counts[fingerprint] += 1
     repeated = [count for count in active_counts.values() if count >= REPEATED_FAILURE_LIMIT]
-    return len(repeated), max(repeated, default=0), invalid_resolutions
+    unresolved_total = sum(active_counts.values())
+    return len(repeated), max(repeated, default=0), invalid_resolutions, unresolved_total
 
 
 def _read_repetitions(evidence: list[dict]) -> tuple[int, int]:
@@ -157,14 +178,19 @@ def _read_repetitions(evidence: list[dict]) -> tuple[int, int]:
     return total_reads, duplicates
 
 
+def _is_non_completion_write(row: dict) -> bool:
+    return row.get("source") == "write" and not (
+        row.get("mutation_kind") == "native_validator"
+        and row.get("mutation_phase") == "completion"
+    )
+
+
 def _stale_validator_passes(evidence: list[dict]) -> int:
     latest_by_validator_criterion: dict[tuple[str, str], tuple[int, str]] = {}
     last_mutation = -1
     for index, row in enumerate(evidence):
-        if row.get("source") == "write":
-            if not (row.get("mutation_kind") == "native_validator"
-                    and row.get("mutation_phase") == "completion"):
-                last_mutation = index
+        if _is_non_completion_write(row):
+            last_mutation = index
         if row.get("source") != "validator":
             continue
         validator_id, criteria = row.get("validator_id"), row.get("criterion_ids")
@@ -178,6 +204,38 @@ def _stale_validator_passes(evidence: list[dict]) -> int:
         1 for index, verdict in latest_by_validator_criterion.values()
         if verdict == "PASS" and index < last_mutation
     )
+
+
+def _unverified_edits(evidence: list[dict]) -> tuple[int, int]:
+    """Count distinct files and writes occurring after the latest validator PASS."""
+    last_pass = -1
+    for index, row in enumerate(evidence):
+        if row.get("source") == "validator" and row.get("verdict") == "PASS":
+            last_pass = index
+    distinct_files: set[str] = set()
+    unverified_writes = 0
+    for row in evidence[last_pass + 1:]:
+        if not _is_non_completion_write(row):
+            continue
+        unverified_writes += 1
+        target = row.get("file")
+        if isinstance(target, str) and target:
+            distinct_files.add(target)
+    return len(distinct_files), unverified_writes
+
+
+def _completion_contradictions(evidence: list[dict]) -> int:
+    """Count PASS verdicts paired with failing exit codes, timeouts, or leftover processes."""
+    contradictions = 0
+    for row in evidence:
+        if row.get("verdict") != "PASS":
+            continue
+        exit_code = row.get("exit_code")
+        bad_exit = isinstance(exit_code, int) and not isinstance(exit_code, bool) and exit_code != 0
+        if (row.get("success") is False or bad_exit
+                or row.get("timed_out") is True or row.get("leftover_processes") is True):
+            contradictions += 1
+    return contradictions
 
 
 def lint_trace(session_dir: Path, *, max_events: int = DEFAULT_MAX_EVENTS,
@@ -195,9 +253,17 @@ def lint_trace(session_dir: Path, *, max_events: int = DEFAULT_MAX_EVENTS,
     evidence_anchored, integrity_code = _evidence_integrity(
         session_dir, evidence, evidence_stats, max_bytes)
     resolutions = resolution_records(evidence) if evidence_anchored else {}
-    repeated_failures, max_attempts, invalid_resolutions = _failure_repetitions(failures, resolutions)
+    repeated_failures, max_attempts, invalid_resolutions, unresolved_failures = _failure_repetitions(
+        failures, resolutions)
     total_reads, duplicate_reads = _read_repetitions(evidence)
     stale_passes = _stale_validator_passes(evidence)
+    write_events = sum(1 for row in evidence if _is_non_completion_write(row))
+    passing_validators = sum(
+        1 for row in evidence if row.get("source") == "validator" and row.get("verdict") == "PASS"
+    )
+    unverified_files, unverified_writes = _unverified_edits(evidence)
+    contradictions = _completion_contradictions(evidence)
+    total_actions = len(evidence) + len(failures)
 
     findings = []
     if repeated_failures:
@@ -225,6 +291,42 @@ def lint_trace(session_dir: Path, *, max_events: int = DEFAULT_MAX_EVENTS,
             "stale_validator_results": stale_passes,
             "confidence": "diagnostic_only",
             "remediation": REMEDIATIONS["stale_validator_pass"],
+        })
+    if (unresolved_failures >= UNPRODUCTIVE_FAILURE_LIMIT
+            and write_events >= UNPRODUCTIVE_WRITE_LIMIT and passing_validators == 0):
+        findings.append({
+            "pattern": "unproductive_replanning",
+            "unresolved_failures": unresolved_failures,
+            "writes": write_events,
+            "passing_validators": passing_validators,
+            "confidence": "diagnostic_only",
+            "remediation": REMEDIATIONS["unproductive_replanning"],
+        })
+    if unverified_files >= HIGH_IMPACT_EDIT_FILES:
+        findings.append({
+            "pattern": "high_impact_unverified_edits",
+            "distinct_files": unverified_files,
+            "unverified_writes": unverified_writes,
+            "threshold": HIGH_IMPACT_EDIT_FILES,
+            "confidence": "diagnostic_only",
+            "remediation": REMEDIATIONS["high_impact_unverified_edits"],
+        })
+    if contradictions:
+        findings.append({
+            "pattern": "completion_contradiction",
+            "contradictory_passes": contradictions,
+            "confidence": "diagnostic_only",
+            "remediation": REMEDIATIONS["completion_contradiction"],
+        })
+    if total_actions > EXCESSIVE_ACTIONS_LIMIT:
+        findings.append({
+            "pattern": "excessive_ledger_actions",
+            "total_actions": total_actions,
+            "evidence_events": len(evidence),
+            "failure_events": len(failures),
+            "threshold": EXCESSIVE_ACTIONS_LIMIT,
+            "confidence": "diagnostic_only",
+            "remediation": REMEDIATIONS["excessive_ledger_actions"],
         })
 
     input_complete = all(

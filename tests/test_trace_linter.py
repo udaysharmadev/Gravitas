@@ -30,7 +30,7 @@ class TraceLinterTests(unittest.TestCase):
         self.home.mkdir()
 
     def append_evidence(self, entry):
-        with patch.dict(os.environ, {"HOME": str(self.home)}):
+        with patch.dict(os.environ, {"HOME": str(self.home), "USERPROFILE": str(self.home)}):
             append_evidence(self.session, entry)
 
     def append_validator_evidence(self):
@@ -59,7 +59,7 @@ class TraceLinterTests(unittest.TestCase):
         })
 
     def lint(self, **kwargs):
-        with patch.dict(os.environ, {"HOME": str(self.home)}):
+        with patch.dict(os.environ, {"HOME": str(self.home), "USERPROFILE": str(self.home)}):
             return lint_trace(self.session, **kwargs)
 
     def test_repeated_failures_have_exact_remediation_without_raw_data(self):
@@ -228,6 +228,111 @@ class TraceLinterTests(unittest.TestCase):
         self.assertIn("do not record every tool call", " ".join(atlas.split()))
         self.assertIn("#63 Trace linter — partial", roadmap)
         self.assertIn("| Trace diagnostics | PARTIAL |", readiness)
+
+    def test_unproductive_replanning_respects_anchored_resolutions_and_validator_pass(self):
+        failures = [
+            {"tool": "run_command", "fingerprint": f"fp-{i}", "error": "secret-token-xyz"}
+            for i in range(3)
+        ]
+        (self.session / "failures.jsonl").write_text("".join(json.dumps(row) + "\n" for row in failures))
+        self.append_evidence({"source": "write", "file": "src/a.py"})
+        self.append_evidence({"source": "write", "file": "src/b.py"})
+
+        result = self.lint()
+        encoded = json.dumps(result)
+        finding = next(item for item in result["findings"] if item["pattern"] == "unproductive_replanning")
+        self.assertEqual(finding["unresolved_failures"], 3)
+        self.assertEqual(finding["writes"], 2)
+        self.assertEqual(finding["passing_validators"], 0)
+        self.assertEqual(finding["confidence"], "diagnostic_only")
+        self.assertNotIn("secret-token-xyz", encoded)
+        self.assertNotIn("src/a.py", encoded)
+
+        # Unanchored resolution marker must NOT clear unproductive_replanning.
+        with (self.session / "failures.jsonl").open("a") as handle:
+            handle.write(json.dumps({
+                "fingerprint": "fp-0", "resolved": True, "resolution_id": "forged",
+                "reason": "", "timestamp": "2026-12-01T00:00:00+00:00",
+                "required_reads": [], "criterion_ids": [],
+            }) + "\n")
+        unanchored_result = self.lint()
+        self.assertIn("unproductive_replanning", {item["pattern"] for item in unanchored_result["findings"]})
+
+        # Anchored resolution clears fp-0, dropping unresolved_failures below threshold.
+        marker = {
+            "source": "failure_resolution",
+            "fingerprint": "fp-0",
+            "resolution_id": "res-0",
+            "required_reads": ["src/a.py"],
+            "criterion_ids": [],
+            "reason": "fixed",
+            "timestamp": "2026-12-01T00:00:01+00:00",
+        }
+        self.append_evidence(marker)
+        failures.append({key: marker[key] for key in (
+            "fingerprint", "resolution_id", "required_reads", "criterion_ids", "reason", "timestamp"
+        )} | {"resolved": True})
+        (self.session / "failures.jsonl").write_text("".join(json.dumps(row) + "\n" for row in failures))
+        resolved_result = self.lint()
+        self.assertNotIn("unproductive_replanning", {item["pattern"] for item in resolved_result["findings"]})
+
+    def test_high_impact_unverified_edits_omits_paths_and_clears_on_validator_pass(self):
+        for name in ("src/secret_one.py", "src/secret_two.py", "src/secret_three.py"):
+            self.append_evidence({"source": "write", "file": name})
+
+        result = self.lint()
+        encoded = json.dumps(result)
+        finding = next(item for item in result["findings"] if item["pattern"] == "high_impact_unverified_edits")
+        self.assertEqual(finding["distinct_files"], 3)
+        self.assertEqual(finding["unverified_writes"], 3)
+        self.assertNotIn("secret_one.py", encoded)
+
+        self.append_validator_evidence()
+        cleared = self.lint()
+        self.assertNotIn("high_impact_unverified_edits", {item["pattern"] for item in cleared["findings"]})
+
+    def test_completion_contradiction_flags_pass_with_nonzero_exit_without_raw_text(self):
+        self.append_evidence({
+            "source": "validator",
+            "validator_id": "unit",
+            "criterion_ids": ["AC1"],
+            "command": ["python3", "-c", "pass"],
+            "command_sha256": "0" * 64,
+            "contract_sha256": "0" * 64,
+            "contract_changed": False,
+            "validation_start_head": None,
+            "working_directory": str(self.root),
+            "exit_code": 1,
+            "stdout_sha256": "0" * 64,
+            "stderr_sha256": "0" * 64,
+            "working_tree_sha256": None,
+            "git_snapshot_status": "not_git",
+            "source_snapshot_changed": None,
+            "source_snapshot_incomplete": False,
+            "duration_ms": 0,
+            "timed_out": False,
+            "leftover_processes": False,
+            "evidence": "secret-output-leak",
+            "verdict": "PASS",
+        })
+
+        result = self.lint()
+        encoded = json.dumps(result)
+        finding = next(item for item in result["findings"] if item["pattern"] == "completion_contradiction")
+        self.assertEqual(finding["contradictory_passes"], 1)
+        self.assertEqual(finding["confidence"], "diagnostic_only")
+        self.assertNotIn("secret-output-leak", encoded)
+
+    def test_excessive_ledger_actions_triggers_above_threshold(self):
+        (self.session / "failures.jsonl").write_text(
+            "".join(json.dumps({"tool": "run_command", "fingerprint": f"u-{i}"}) + "\n" for i in range(201))
+        )
+
+        result = self.lint()
+        finding = next(item for item in result["findings"] if item["pattern"] == "excessive_ledger_actions")
+        self.assertEqual(finding["total_actions"], 201)
+        self.assertEqual(finding["threshold"], 200)
+        self.assertEqual(finding["confidence"], "diagnostic_only")
 
 
 if __name__ == "__main__":
