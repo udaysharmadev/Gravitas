@@ -180,10 +180,17 @@ class ScopeMatrixTests(unittest.TestCase):
         (self.base / "outside" / "nested").mkdir(parents=True)
         symlink_or_skip(self, self.base / "outside" / "nested", self.base / "src" / "link")
         target = "src/link/../escaped.py"
-        self.assertEqual(canonical_path(target, [self.base]), self.base.resolve() / "outside" / "escaped.py")
+        # Windows normalizes parent segments before following the symlink;
+        # POSIX follows the link first. Check against an actual host write.
+        expected_dir = "src" if os.name == "nt" else "outside"
+        expected = self.base.resolve() / expected_dir / "escaped.py"
+        (self.base / target).write_text("host destination", encoding="utf-8")
+        self.assertEqual(expected.read_text(encoding="utf-8"), "host destination")
+        self.assertEqual(canonical_path(target, [self.base]), expected)
         for fold in (True, False):
             with self.subTest(case_insensitive=fold):
-                self.assertFalse(target_in_scope(target, ["src"], [self.base], case_insensitive=fold))
+                self.assertEqual(target_in_scope(target, ["src"], [self.base], case_insensitive=fold),
+                                 os.name == "nt")
 
     @unittest.skipUnless(sys.platform == "darwin", "macOS folds Unicode normalization")
     def test_nfd_target_in_nfc_scope_on_macos(self):
