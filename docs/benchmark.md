@@ -123,11 +123,11 @@ this metadata gate.
 [`benchmarks/tasks-registry.json`](../benchmarks/tasks-registry.json) has one
 entry for each manifest task. It binds the task YAML bytes and the generated
 synthetic hidden validator to SHA-256 digests, records the task's first-added
-date, and stores its canary. The eight harvested specs have pinned source
-repository and MIT license-file metadata; the other 40 have null repository,
-commit, and license fields because their source is synthetic or unverified.
-The runner still executes a generated fixture for all 48 tasks, so every entry
-is `synthetic` and ineligible for release scoring.
+date, and stores its canary. Nine specs (`HARV-001`–`HARV-008` and `BF-006`)
+have pinned source repository and MIT license-file metadata; the other 40 have
+null repository, commit, and license fields because their source is synthetic or
+unverified. The runner still executes a generated fixture for all 49 tasks, so
+every entry is `synthetic` and ineligible for release scoring.
 
 The task YAML and post-trajectory hidden validator contain matching
 `gravitas-bench-canary-<uuid>` markers. The benchmark audit scans each
@@ -167,8 +167,8 @@ the pre-registration steps and a worked example. No model call is made by CI.
 
 ## Current status
 
-The registry contains **48 task specifications across 10 lanes**:
-30 core + 5 negative + 5 trap + 8 harvested. The executable fixture factory
+The registry contains **49 task specifications across 10 lanes**:
+31 core + 5 negative + 5 trap + 8 harvested. The executable fixture factory
 still rotates only five synthetic exercises. HARV metadata does not make
 the implementation runner execute the pinned source repository. The eight
 HARV drafts do not have executable validator artifacts: their historical

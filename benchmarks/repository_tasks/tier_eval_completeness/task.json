@@ -1,0 +1,23 @@
+{
+  "task_id": "BF-006",
+  "dataset_version": "1.0.0-seeded",
+  "lane": "isolated-bug-fix",
+  "holdout": false,
+  "repository_url": "https://github.com/udaysharmadev/Gravitas.git",
+  "license": "MIT",
+  "license_file": "LICENSE",
+  "base_commit": "00812db74957102ee66c9ad25a37156a94914646",
+  "license_sha256": "83669cc544d8b59d2887bf41df9b57fd118381a154a4c4b6969d7bf9c7e0e589",
+  "target": "benchmarks/runner/tier_eval.py",
+  "target_base_sha256": "030796894bc9930ebd56325183a0bbec178f64aff03dfaed130ee8e58840cefa",
+  "regression_suite": "tests/test_bench_infra.py",
+  "environment": "Python >=3.9 with PyYAML and jsonschema (tested on Python 3.14.6); Git with pinned commit 00812db74957102ee66c9ad25a37156a94914646 available locally",
+  "task": "Fix benchmarks/runner/tier_eval.py so evaluate() raises ValueError on missing, unexpected, or invalid-level predictions, the CLI rejects duplicate case IDs and invalid prediction rows with a non-zero exit code, and the CLI exits non-zero when threshold checks fail (passed is false), while keeping tests/test_bench_infra.py passing.",
+  "criteria_validators": {
+    "AC-001": "VAL-AC-001",
+    "AC-002": "VAL-AC-002",
+    "AC-003": "VAL-AC-003",
+    "AC-004": "VAL-REGRESSION-001"
+  },
+  "validator_sha256": "6e3f57e02f5fcf4aeeb6c3dc3a00f361a486b42eb2c665580acc6c5c8781476c"
+}
