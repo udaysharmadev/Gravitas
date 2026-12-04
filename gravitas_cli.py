@@ -384,8 +384,44 @@ def cmd_decide(args: argparse.Namespace) -> int:
     if not isinstance(signals, dict):
         print(json.dumps({"error": "signals must be a JSON object"}))
         return 1
+    if getattr(args, "changed", None):
+        try:
+            from gravitas_repo import scout_context
+            scout = scout_context(Path(args.root), args.changed,
+                                  symptom=args.symptom,
+                                  budget_lines=args.budget_lines)
+        except (OSError, RuntimeError, ValueError) as error:
+            print(json.dumps({"error": str(error)}))
+            return 1
+        if scout.get("status") != "ok":
+            print(json.dumps({"error": "scout could not resolve current context", "scout": scout}))
+            return 1
+        paths = {item["path"] for item in scout["files"]}
+        targets = set(scout["targets"])
+        try:
+            existing_files = int(signals.get("files", 1))
+        except (TypeError, ValueError):
+            existing_files = 1
+        signals["files"] = max(existing_files, len(paths))
+        if paths - targets:
+            signals["dependent_files"] = True
+        if scout["dropped"] and signals.get("uncertainty", "low") == "low":
+            signals["uncertainty"] = "medium"
     print(json.dumps(decide(signals), indent=2))
     return 0
+
+
+def cmd_scout(args: argparse.Namespace) -> int:
+    """Emit bounded, hash-bound repository context candidates."""
+    try:
+        from gravitas_repo import scout_context
+        result = scout_context(Path(args.root), args.changed, symptom=args.symptom,
+                              budget_lines=args.budget_lines)
+    except (OSError, RuntimeError, ValueError) as error:
+        print(json.dumps({"status": "unavailable", "error": str(error)}))
+        return 1
+    print(json.dumps(result, indent=2))
+    return 0 if result.get("status") == "ok" else 1
 
 
 def cmd_summarize(args: argparse.Namespace) -> int:
@@ -1053,6 +1089,11 @@ def main() -> int:
     validator = sub.add_parser("validator"); validator.add_argument("--native", action="store_true", help=argparse.SUPPRESS); validator.add_argument("--session-dir", required=True); validator.add_argument("--validator-id", required=True); validator.add_argument("--criterion-id", action="append", default=[]); validator.add_argument("command", nargs=argparse.REMAINDER); validator.set_defaults(func=cmd_validator)
     decide = sub.add_parser("decide", help="Emit a planning-policy record (planning, context/verification depth, delegation, reason codes) from --signals JSON")
     decide.add_argument("--signals", default="", help="JSON object of policy signals, e.g. '{\"dependent_files\": true, \"files\": 3}'")
+    decide.add_argument("--root", default=".", help="Project root for optional context scouting")
+    decide.add_argument("--changed", nargs="+", help="Changed paths to scout before selecting context depth")
+    decide.add_argument("--symptom", default="", help="Failure text or symbol to rank during scouting")
+    decide.add_argument("--budget-lines", type=int, default=400,
+                        help="Hard source-line budget for optional scouting (default: 400)")
     decide.set_defaults(func=cmd_decide)
     summarize = sub.add_parser("summarize", help="Emit the durable compact session state for handoff or resume")
     summarize.add_argument("--session-dir", required=True)
@@ -1074,6 +1115,12 @@ def main() -> int:
     context.add_argument("--disclosure", action="store_true", help="Enable progressive disclosure for non-required context files and include compact task reminder")
     context.add_argument("--disclosure-lines", type=int, default=40, help="Lines per disclosed chunk when --disclosure is enabled (default: 40)")
     context.set_defaults(func=cmd_context)
+    scout = sub.add_parser("scout", help="Rank changed-file context with a hard source-line budget")
+    scout.add_argument("--root", default=".")
+    scout.add_argument("--changed", nargs="+", required=True)
+    scout.add_argument("--symptom", default="")
+    scout.add_argument("--budget-lines", type=int, default=400)
+    scout.set_defaults(func=cmd_scout)
     validators = sub.add_parser("validators", help="Discover repo-aware validators and print an escalation plan")
     validators.add_argument("--root", default=".")
     validators.add_argument("--depth", default="targeted", choices=["targeted", "impact", "full"])

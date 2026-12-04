@@ -86,6 +86,41 @@ class CancelChildrenTests(unittest.TestCase):
             self.assertIn("under this workspace", json.loads(result.stdout)["error"])
 
 
+class ScoutCommandTests(unittest.TestCase):
+    def make_repo(self, root):
+        (Path(root) / "target.py").write_text("def changed_entry():\n    return 1\n")
+        (Path(root) / "consumer.py").write_text(
+            "from target import changed_entry\nchanged_entry()\n")
+
+    def test_scout_emits_bounded_list_and_decide_uses_it_for_context_depth(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            self.make_repo(tmp)
+            scout = cli("scout", "--root", tmp, "--changed", "target.py",
+                        "--symptom", "changed_entry failed", "--budget-lines", "10")
+            self.assertEqual(scout.returncode, 0, scout.stderr + scout.stdout)
+            result = json.loads(scout.stdout)
+            self.assertEqual(result["status"], "ok")
+            self.assertLessEqual(result["line_budget"]["used"], 10)
+            self.assertIn("consumer.py", [item["path"] for item in result["files"]])
+
+            decision = cli("decide", "--signals", "{}", "--root", tmp,
+                           "--changed", "target.py", "--symptom", "changed_entry failed")
+            self.assertEqual(decision.returncode, 0, decision.stderr + decision.stdout)
+            self.assertEqual(json.loads(decision.stdout)["context_depth"], "dependency")
+
+    def test_decide_defaults_remain_unchanged_without_scout_targets(self):
+        result = cli("decide", "--signals", '{"files": 1}')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout)["context_depth"], "target")
+
+    def test_scout_command_rejects_outside_paths(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            self.make_repo(tmp)
+            result = cli("scout", "--root", tmp, "--changed", "../outside.py")
+            self.assertEqual(result.returncode, 1)
+            self.assertIn("outside workspace", json.loads(result.stdout)["error"])
+
+
 class ExplainTests(unittest.TestCase):
     def make_session(self, root):
         base = Path(root) / ".gravitas" / "sessions" / "s1"

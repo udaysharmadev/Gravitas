@@ -173,14 +173,14 @@ class RepoGraphTests(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         large = root / "large.py"
         large.write_text("x" * 1_000_001)
-        original = Path.read_text
+        original = Path.read_bytes
 
         def failing_read(path, *args, **kwargs):
             if path.name == "module.py":
                 raise PermissionError("unreadable")
             return original(path, *args, **kwargs)
 
-        with patch.object(Path, "read_text", failing_read):
+        with patch.object(Path, "read_bytes", failing_read):
             index = get_index(root)
         self.assertIn({"reason": "source-unreadable", "path": "module.py"}, index["limitations"])
         self.assertIn({"reason": "source-too-large", "path": "large.py"}, index["limitations"])

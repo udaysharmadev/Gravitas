@@ -19,6 +19,7 @@ reasons. Scores are ordinal ranking heuristics, not calibrated weights.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -26,9 +27,12 @@ import subprocess
 import tempfile
 from pathlib import Path, PurePosixPath
 
-INDEX_VERSION = 2
+INDEX_VERSION = 3
 INDEX_NAME = "repo-index.json"
 MAX_FILES = 20000
+MAX_SOURCE_BYTES = 1_000_000
+MAX_SCOUT_TARGETS = 60
+MAX_SCOUT_LINES = 20_000
 GIT_LOG_COMMITS = 50
 
 SOURCE_SUFFIXES = {".py", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs",
@@ -75,17 +79,29 @@ def iter_source_files(root: Path, *, status: dict | None = None):
         yield path
 
 
-def read_text(path: Path, *, issues: list | None = None, relative: str = "") -> str:
+def read_source(path: Path, *, issues: list | None = None,
+                relative: str = "") -> tuple[str, str | None, int | None]:
+    """Read a bounded source snapshot with a raw-content hash and line count."""
     try:
-        if path.stat().st_size > 1_000_000:
+        if path.stat().st_size > MAX_SOURCE_BYTES:
             if issues is not None:
                 issues.append({"reason": "source-too-large", "path": relative})
-            return ""
-        return path.read_text(encoding="utf-8", errors="ignore")
+            return "", None, None
+        raw = path.read_bytes()
+        if len(raw) > MAX_SOURCE_BYTES:
+            if issues is not None:
+                issues.append({"reason": "source-too-large", "path": relative})
+            return "", None, None
+        text = raw.decode("utf-8", errors="ignore")
+        return text, hashlib.sha256(raw).hexdigest(), len(text.splitlines())
     except OSError:
         if issues is not None:
             issues.append({"reason": "source-unreadable", "path": relative})
-        return ""
+        return "", None, None
+
+
+def read_text(path: Path, *, issues: list | None = None, relative: str = "") -> str:
+    return read_source(path, issues=issues, relative=relative)[0]
 
 
 def extract_symbols(text: str) -> list[str]:
@@ -162,7 +178,7 @@ def build_index(root: Path) -> dict:
     issues: list[dict] = []
     for path in iter_source_files(root, status=status):
         relative = path.relative_to(root).as_posix()
-        text = read_text(path, issues=issues, relative=relative)
+        text, content_sha256, line_count = read_source(path, issues=issues, relative=relative)
         try:
             stat = path.stat()
             fingerprint = (stat.st_mtime_ns, stat.st_size)
@@ -174,6 +190,8 @@ def build_index(root: Path) -> dict:
             "imports": extract_imports(text),
             "test": is_test_path(relative),
             "fingerprint": list(fingerprint),
+            "content_sha256": content_sha256,
+            "line_count": line_count,
         }
     stems: dict[str, list[str]] = {}
     for relative in files:
@@ -274,16 +292,25 @@ def load_index(root: Path) -> dict | None:
         if (not isinstance(fingerprint, list) or len(fingerprint) != 2
                 or any(type(value) is not int for value in fingerprint) or fingerprint[1] < 0):
             return None
+        content_sha256 = info.get("content_sha256")
+        line_count = info.get("line_count")
+        if ((content_sha256 is not None
+             and (not isinstance(content_sha256, str)
+                  or not re.fullmatch(r"[0-9a-f]{64}", content_sha256)))
+                or (line_count is not None and (type(line_count) is not int or line_count < 0))
+                or (content_sha256 is None) != (line_count is None)):
+            return None
         if any(not isinstance(info.get(field), list)
                or any(not isinstance(value, str) for value in info[field]) for field in list_fields):
             return None
     return index
 
 
-def refresh_index(root: Path, index: dict) -> dict:
-    """Rebuild entries whose mtime/size changed; drop deleted files."""
+def refresh_index(root: Path, index: dict, *, force_paths: set[str] | None = None) -> dict:
+    """Rebuild entries whose stat/content changed; drop deleted files."""
     root = root.resolve()
     files = index.get("files", {})
+    force_paths = force_paths or set()
     changed = False
     status: dict = {}
     issues: list[dict] = []
@@ -305,19 +332,22 @@ def refresh_index(root: Path, index: dict) -> dict:
             changed = True
             issues.append({"reason": "source-stat-unavailable", "path": relative})
             continue
-        if files[relative].get("fingerprint") != fingerprint or relative in previous_issues:
-            text = read_text(path, issues=issues, relative=relative)
+        if (files[relative].get("fingerprint") != fingerprint
+                or relative in previous_issues or relative in force_paths):
+            text, content_sha256, line_count = read_source(path, issues=issues, relative=relative)
             files[relative].update({
                 "symbols": extract_symbols(text),
                 "imports": extract_imports(text),
                 "test": is_test_path(relative),
                 "fingerprint": fingerprint,
+                "content_sha256": content_sha256,
+                "line_count": line_count,
             })
             changed = True
     for relative in current:
         if relative not in files:
             path = root / relative
-            text = read_text(path, issues=issues, relative=relative)
+            text, content_sha256, line_count = read_source(path, issues=issues, relative=relative)
             try:
                 stat = path.stat()
                 fingerprint = [stat.st_mtime_ns, stat.st_size]
@@ -329,6 +359,8 @@ def refresh_index(root: Path, index: dict) -> dict:
                 "imports": extract_imports(text),
                 "test": is_test_path(relative),
                 "fingerprint": list(fingerprint),
+                "content_sha256": content_sha256,
+                "line_count": line_count,
             }
             changed = True
     _attach_relations(index, root, issues)
@@ -479,4 +511,157 @@ def context_for(index: dict, changed: list[str], depth: str, *, symptom: str = "
         "files": ordered[:60],
         "omitted_files": ordered[60:],
         "reasons": {path: related[path]["reasons"] for path in ordered if path in related},
+    }
+
+
+def _normalize_scout_target(root: Path, changed: str) -> str | None:
+    candidate = Path(changed.replace("\\", "/"))
+    if not candidate.is_absolute():
+        candidate = root / candidate
+    try:
+        resolved = candidate.resolve(strict=True)
+        relative = resolved.relative_to(root)
+    except (OSError, RuntimeError, ValueError):
+        return None
+    if not relative.parts or not resolved.is_file():
+        return None
+    return relative.as_posix()
+
+
+def _line_window(lines: list[str], symptom: str, limit: int) -> tuple[int, int]:
+    """Return a 1-based bounded window, centered near the first exact identifier."""
+    count = min(len(lines), limit)
+    if count <= 0:
+        return 1, 0
+    identifiers = {name.casefold() for name in _IDENTIFIER.findall(symptom) if len(name) >= 3}
+    pattern = (re.compile(r"\b(?:" + "|".join(re.escape(name) for name in sorted(identifiers))
+                          + r")\b", re.IGNORECASE) if identifiers else None)
+    anchor = next((number for number, line in enumerate(lines)
+                   if pattern and pattern.search(line)), 0)
+    start = max(0, min(anchor - count // 3, len(lines) - count))
+    return start + 1, start + count
+
+
+def scout_context(root: Path, changed: list[str], *, symptom: str = "",
+                  budget_lines: int = 400) -> dict:
+    """Return a hash-bound, line-budgeted context read list for changed files."""
+    if type(budget_lines) is not int or not 1 <= budget_lines <= MAX_SCOUT_LINES:
+        raise ValueError(f"budget_lines must be between 1 and {MAX_SCOUT_LINES}")
+    if not isinstance(symptom, str):
+        raise ValueError("symptom must be a string")
+    if not isinstance(changed, list) or not changed or len(changed) > MAX_SCOUT_TARGETS:
+        raise ValueError(f"changed must contain between 1 and {MAX_SCOUT_TARGETS} paths")
+    root = root.resolve()
+    targets = []
+    for changed_path in changed:
+        if not isinstance(changed_path, str) or not changed_path:
+            raise ValueError("changed paths must be non-empty strings")
+        relative = _normalize_scout_target(root, changed_path)
+        if relative is None:
+            raise ValueError(f"changed path is unavailable or outside workspace: {changed_path}")
+        if relative not in targets:
+            targets.append(relative)
+    if not targets:
+        raise ValueError("at least one changed path is required")
+
+    re_resolved: set[str] = set()
+    index = None
+    context = None
+    snapshots: dict[str, tuple[list[str], str, int]] = {}
+    unavailable: dict[str, str] = {}
+    for attempt in range(2):
+        index = get_index(root)
+        missing = [path for path in targets if path not in index.get("files", {})]
+        if missing:
+            return {"status": "unavailable", "reason": "target-not-indexed",
+                    "targets": targets, "missing_targets": missing,
+                    "files": [], "reasons": {}, "dropped": [],
+                    "line_budget": {"requested": budget_lines, "used": 0,
+                                    "remaining": budget_lines, "enforced": True}}
+        context = context_for(index, targets, "dependency", symptom=symptom)
+        candidates = list(dict.fromkeys([*targets, *context["files"]]))
+        snapshots = {}
+        unavailable = {}
+        stale: list[str] = []
+        for relative in candidates:
+            path = (root / relative).resolve()
+            if not path.is_relative_to(root) or not path.is_file():
+                unavailable[relative] = "source-unavailable-or-outside-workspace"
+                continue
+            issues: list[dict] = []
+            text, digest, line_count = read_source(path, issues=issues, relative=relative)
+            if digest is None or line_count is None:
+                unavailable[relative] = (issues[-1]["reason"] if issues else "source-unavailable")
+                continue
+            info = index["files"][relative]
+            if (digest != info.get("content_sha256")
+                    or line_count != info.get("line_count")):
+                stale.append(relative)
+            snapshots[relative] = (text.splitlines(), digest, line_count)
+        if not stale:
+            break
+        re_resolved.update(stale)
+        if attempt:
+            return {"status": "unavailable", "reason": "source-changed-during-resolution",
+                    "targets": targets, "stale_files": sorted(stale),
+                    "files": [], "reasons": {}, "dropped": [],
+                    "line_budget": {"requested": budget_lines, "used": 0,
+                                    "remaining": budget_lines, "enforced": True}}
+        refresh_index(root, index, force_paths=set(stale))
+        save_index(root, index)
+
+    if index is None or context is None:
+        raise RuntimeError("scout could not build a repository index")
+    unavailable_targets = [path for path in targets if path in unavailable]
+    if unavailable_targets:
+        return {"status": "unavailable", "reason": "changed-source-unavailable",
+                "targets": targets, "unavailable": unavailable,
+                "files": [], "reasons": {}, "dropped": [],
+                "line_budget": {"requested": budget_lines, "used": 0,
+                                "remaining": budget_lines, "enforced": True}}
+
+    ordered = list(dict.fromkeys([*targets, *context["files"]]))
+    reasons = dict(context.get("reasons", {}))
+    for target in targets:
+        reasons[target] = ["changed-target"]
+    selected: list[dict] = []
+    dropped: list[dict] = []
+    remaining = budget_lines
+    for relative in ordered:
+        if relative in unavailable:
+            dropped.append({"path": relative, "reason": unavailable[relative]})
+            continue
+        lines, digest, line_count = snapshots[relative]
+        if not lines:
+            dropped.append({"path": relative, "reason": "empty-source"})
+            continue
+        if remaining <= 0:
+            dropped.append({"path": relative, "reason": "line-budget",
+                            "omitted_lines": line_count})
+            continue
+        used = min(line_count, remaining)
+        start_line, end_line = _line_window(lines, symptom, used)
+        selected.append({"path": relative, "start_line": start_line,
+                         "end_line": end_line, "lines": used,
+                         "line_count": line_count, "sha256": digest,
+                         "truncated": used < line_count})
+        remaining -= used
+        if used < line_count:
+            dropped.append({"path": relative, "reason": "line-budget",
+                            "omitted_lines": line_count - used})
+    retrieval_omissions = context.get("omitted_files", [])
+    for relative in retrieval_omissions[:MAX_SCOUT_TARGETS]:
+        dropped.append({"path": relative, "reason": "retrieval-file-limit"})
+
+    return {
+        "status": "ok",
+        "targets": targets,
+        "files": selected,
+        "reasons": {path: reasons.get(path, []) for path in ordered},
+        "line_budget": {"requested": budget_lines, "used": budget_lines - remaining,
+                        "remaining": remaining, "enforced": True},
+        "dropped": dropped,
+        "dropped_total": len(dropped) + max(0, len(retrieval_omissions) - MAX_SCOUT_TARGETS),
+        "re_resolved": sorted(re_resolved),
+        "index_limitations": index.get("limitations", []),
     }
