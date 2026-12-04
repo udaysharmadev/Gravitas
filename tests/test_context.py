@@ -16,7 +16,15 @@ sys.path.insert(0, str(SCRIPTS))
 
 import test_runtime
 import gravitas_repo
-from gravitas_context import compile_context, elide_output, estimate_tokens, summarize_session
+from gravitas_context import (
+    compile_context,
+    disclose_file,
+    disclose_output,
+    elide_output,
+    estimate_tokens,
+    summarize_session,
+    task_state_reminder,
+)
 from gravitas_repo import context_for, get_index, rank_related
 from impact_graph import verification_context
 
@@ -658,6 +666,105 @@ class SummaryTests(unittest.TestCase):
         ], text=True, capture_output=True, cwd=root, check=False)
         self.assertEqual(cli.returncode, 0, cli.stderr + cli.stdout)
         self.assertIn("skill.md", [item["path"] for item in json.loads(cli.stdout)["mandatory"]["instructions"]])
+
+
+class ProgressiveDisclosureTests(unittest.TestCase):
+    def test_disclose_output_chunks_and_continuation_tokens(self):
+        text = "\n".join(f"line {i}" for i in range(1, 12))
+        c1 = disclose_output(text, chunk=1, chunk_lines=5)
+        self.assertEqual(c1["chunk"], 1)
+        self.assertEqual(c1["total_chunks"], 3)
+        self.assertEqual(c1["kept_lines"], 5)
+        self.assertEqual(c1["remaining_lines"], 6)
+        self.assertTrue(c1["has_more"])
+        self.assertEqual(c1["next_chunk"], 2)
+        self.assertTrue(c1["continuation_token"].startswith("chunk:2:"))
+        self.assertIn("... (6 more lines, ask for chunk 2)", c1["text"])
+
+        c3 = disclose_output(text, chunk=3, chunk_lines=5)
+        self.assertFalse(c3["has_more"])
+        self.assertIsNone(c3["next_chunk"])
+        self.assertIsNone(c3["continuation_token"])
+        self.assertEqual(c3["kept_lines"], 1)
+
+        with self.assertRaises(ValueError):
+            disclose_output(text, chunk=4, chunk_lines=5)
+
+    def test_disclose_file_symbol_and_line_range_and_boundary(self):
+        temp, root = make_repo()
+        self.addCleanup(temp.cleanup)
+        write_lf(
+            root / "long_mod.py",
+            "def first():\n    return 1\n\ndef target_fn(x):\n"
+            + "\n".join(f"    v{i} = {i}" for i in range(10))
+            + "\n    return x\n",
+        )
+        sym = disclose_file(root, "long_mod.py", symbol="target_fn", chunk=1, chunk_lines=4)
+        self.assertEqual(sym["symbol"], "target_fn")
+        self.assertEqual(sym["start_line"], 4)
+        self.assertTrue(sym["has_more"])
+        self.assertIn("def target_fn(x):", sym["text"])
+
+        rng = disclose_file(root, "long_mod.py", start_line=1, end_line=2)
+        self.assertFalse(rng["has_more"])
+        self.assertEqual(rng["text"], "def first():\n    return 1")
+
+        with self.assertRaises(ValueError):
+            disclose_file(root, "../outside.py")
+
+    def test_compile_context_disclosure_flag_leaves_default_unchanged(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        root = Path(temp.name)
+        (root / "src").mkdir()
+        write_lf(root / "src/module.py", "def connect():\n    return 1\n")
+        write_lf(
+            root / "src/consumer.py",
+            "from src.module import connect\n" + "\n".join(f"x{i} = connect()" for i in range(60)) + "\n",
+        )
+        session = root / ".gravitas/sessions/s1"
+        session.mkdir(parents=True)
+        write_lf(session / "contract.json", json.dumps({
+            "task_id": "T-81",
+            "mode": "implement",
+            "objective": "Disclose long related files progressively",
+            "allowed_scope": ["src/**"],
+            "acceptance_criteria": [{"id": "C1", "description": "Passes"}],
+        }))
+        write_lf(session / "state.json", json.dumps({"phase": "implement", "next_action": "run tests"}))
+        write_lf(session / "failures.jsonl", "")
+        write_lf(session / "evidence.jsonl", "")
+
+        default_res = compile_context(root, session, ["src/module.py"], "dependency", 100000, 500)
+        self.assertNotIn("task_reminder", default_res)
+        consumer_default = next(f for f in default_res["files"] if f["path"] == "src/consumer.py")
+        self.assertNotIn("disclosure", consumer_default)
+
+        disclosed_res = compile_context(
+            root, session, ["src/module.py"], "dependency", 100000, 500,
+            disclosure=True, disclosure_lines=5,
+        )
+        self.assertIn("task_reminder", disclosed_res)
+        self.assertEqual(disclosed_res["task_reminder"]["objective"], "Disclose long related files progressively")
+        consumer_disc = next(f for f in disclosed_res["files"] if f["path"] == "src/consumer.py")
+        self.assertTrue(consumer_disc["disclosure"]["has_more"])
+        self.assertEqual(consumer_disc["disclosure"]["next_chunk"], 2)
+        self.assertIn("ask for chunk 2", consumer_disc["content"])
+
+        reminder = task_state_reminder(session)
+        self.assertEqual(reminder["phase"], "implement")
+        self.assertEqual(reminder["next_action"], "run tests")
+
+        contract = json.loads((session / "contract.json").read_text())
+        contract["objective"] = "long objective " * 2000
+        write_lf(session / "contract.json", json.dumps(contract))
+        baseline = compile_context(root, session, ["src/module.py"], "target", 100000, 500)
+        tight_budget = baseline["budget"]["estimated_input_tokens"] + 100
+        constrained = compile_context(root, session, ["src/module.py"], "target",
+                                      tight_budget, 500, disclosure=True)
+        self.assertEqual(constrained["status"], "budget_conflict")
+        self.assertGreater(constrained["budget"]["estimated_input_tokens"], tight_budget)
+        self.assertEqual(constrained["task_reminder"]["objective"], contract["objective"])
 
 
 if __name__ == "__main__":
