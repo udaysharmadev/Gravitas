@@ -31,7 +31,7 @@ class TraceLinterTests(unittest.TestCase):
         self.home.mkdir()
 
     def append_evidence(self, entry):
-        with patch.dict(os.environ, {"HOME": str(self.home)}):
+        with patch.dict(os.environ, {"HOME": str(self.home), "USERPROFILE": str(self.home)}):
             append_evidence(self.session, entry)
 
     def append_validator_evidence(self):
@@ -60,7 +60,7 @@ class TraceLinterTests(unittest.TestCase):
         })
 
     def lint(self, **kwargs):
-        with patch.dict(os.environ, {"HOME": str(self.home)}):
+        with patch.dict(os.environ, {"HOME": str(self.home), "USERPROFILE": str(self.home)}):
             return lint_trace(self.session, **kwargs)
 
     def test_repeated_failures_have_exact_remediation_without_raw_data(self):
@@ -210,6 +210,44 @@ class TraceLinterTests(unittest.TestCase):
             "Unproductive replanning loop (3 failures, 2 writes, 0 owned validator PASSes) — isolate a minimal failing reproducer via "
             "`gravitas repro` before editing again.",
         )
+
+    def test_unproductive_replanning_only_clears_after_anchored_resolution(self):
+        for target in ("src/a.py", "src/b.py"):
+            self.append_evidence({"source": "write", "file": target})
+        failures = [
+            {"tool": "run_command", "fingerprint": f"fp-{index}"}
+            for index in range(3)
+        ]
+        forged = [
+            {"fingerprint": f"fp-{index}", "resolved": True,
+             "resolution_id": f"forged-{index}", "reason": "fixed",
+             "timestamp": "2026-12-01T00:00:00+00:00",
+             "required_reads": [f"src/{index}.py"], "criterion_ids": []}
+            for index in range(2)
+        ]
+        path = self.session / "failures.jsonl"
+        path.write_text("".join(json.dumps(row) + "\n" for row in failures + forged))
+
+        result = self.lint()
+        self.assertIn("unproductive_replanning", {item["pattern"] for item in result["findings"]})
+
+        markers = []
+        for index in range(2):
+            marker = {
+                "source": "failure_resolution", "fingerprint": f"fp-{index}",
+                "resolution_id": f"resolution-{index}", "reason": "fixed",
+                "timestamp": f"2026-12-01T00:00:0{index}+00:00",
+                "required_reads": [f"src/{index}.py"], "criterion_ids": [],
+            }
+            self.append_evidence(marker)
+            markers.append({key: marker[key] for key in (
+                "fingerprint", "resolution_id", "reason", "timestamp",
+                "required_reads", "criterion_ids",
+            )} | {"resolved": True})
+        path.write_text("".join(json.dumps(row) + "\n" for row in failures + forged + markers))
+
+        result = self.lint()
+        self.assertNotIn("unproductive_replanning", {item["pattern"] for item in result["findings"]})
 
     def test_premature_completion_detector_requires_fresh_owned_pass(self):
         (self.session / "state.json").write_text(

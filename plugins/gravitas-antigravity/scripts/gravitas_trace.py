@@ -124,7 +124,7 @@ def _evidence_integrity(session_dir: Path, evidence: list[dict], stats: dict, ma
     return (True, "verified") if valid else (False, "unverified_or_invalid")
 
 
-def _failure_repetitions(failures: list[dict], resolutions: dict[str, dict]) -> tuple[int, int, int]:
+def _failure_repetitions(failures: list[dict], resolutions: dict[str, dict]) -> tuple[int, int, int, int]:
     active_counts: dict[str, int] = defaultdict(int)
     invalid_resolutions = 0
     for row in failures:
@@ -140,7 +140,7 @@ def _failure_repetitions(failures: list[dict], resolutions: dict[str, dict]) -> 
             continue
         active_counts[fingerprint] += 1
     repeated = [count for count in active_counts.values() if count >= REPEATED_FAILURE_LIMIT]
-    return len(repeated), max(repeated, default=0), invalid_resolutions
+    return len(repeated), max(repeated, default=0), invalid_resolutions, sum(active_counts.values())
 
 
 def _read_repetitions(evidence: list[dict]) -> tuple[int, int]:
@@ -231,7 +231,8 @@ def _completion_claim(state: dict) -> bool:
 
 def _additional_findings(evidence: list[dict], failures: list[dict], state: dict,
                          max_tool_calls: int, truncated: bool,
-                         evidence_anchored: bool) -> list[dict]:
+                         evidence_anchored: bool,
+                         unresolved_failure_count: int) -> list[dict]:
     """Detect bounded ledger-visible loop, completion, and verification gaps."""
     findings: list[dict] = []
     active_failures = [row for row in failures if row.get("resolved") is not True]
@@ -252,7 +253,7 @@ def _additional_findings(evidence: list[dict], failures: list[dict], state: dict
     writes = [row for row in evidence if row.get("source") == "write"]
     fresh_pass = evidence_anchored and _fresh_owned_pass(evidence)
     has_owned_pass = evidence_anchored and any(owned_validator_pass(row) for row in evidence)
-    active_failure_count = len(active_failures)
+    active_failure_count = unresolved_failure_count
     raw_replans = state.get("replan_count", 0)
     replan_count = raw_replans if type(raw_replans) is int and raw_replans >= 0 else 0
     phase = state.get("phase") if isinstance(state.get("phase"), str) else ""
@@ -371,7 +372,8 @@ def lint_trace(session_dir: Path, *, max_events: int = DEFAULT_MAX_EVENTS,
     evidence_anchored, integrity_code = _evidence_integrity(
         session_dir, evidence, evidence_stats, max_bytes)
     resolutions = resolution_records(evidence) if evidence_anchored else {}
-    repeated_failures, max_attempts, invalid_resolutions = _failure_repetitions(failures, resolutions)
+    repeated_failures, max_attempts, invalid_resolutions, unresolved_failures = _failure_repetitions(
+        failures, resolutions)
     total_reads, duplicate_reads = _read_repetitions(evidence)
     stale_passes = _stale_validator_passes(evidence)
 
@@ -406,7 +408,7 @@ def lint_trace(session_dir: Path, *, max_events: int = DEFAULT_MAX_EVENTS,
     findings.extend(_additional_findings(
         evidence, failures, state, max_tool_calls,
         evidence_stats["truncated"] or failure_stats["truncated"],
-        evidence_anchored,
+        evidence_anchored, unresolved_failures,
     ))
 
     input_complete = all(
