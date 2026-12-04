@@ -14,7 +14,7 @@ SCRIPTS = ROOT / "plugins/gravitas-antigravity/scripts"
 sys.path.insert(0, str(SCRIPTS))
 
 from evidence_chain import append_evidence
-from gravitas_trace import lint_trace
+from gravitas_trace import MAX_STATE_BYTES, lint_trace
 
 
 class TraceLinterTests(unittest.TestCase):
@@ -26,6 +26,7 @@ class TraceLinterTests(unittest.TestCase):
         self.session.mkdir(parents=True)
         (self.session / "evidence.jsonl").write_text("")
         (self.session / "failures.jsonl").write_text("")
+        (self.session / "state.json").write_text("{}")
         self.home = self.root / "home"
         self.home.mkdir()
 
@@ -172,6 +173,103 @@ class TraceLinterTests(unittest.TestCase):
         result = self.lint()
         self.assertNotIn("stale_validator_pass", {item["pattern"] for item in result["findings"]})
 
+    def test_excessive_tool_call_detector_has_exact_remediation(self):
+        for index in range(3):
+            self.append_evidence({"source": "read", "file": f"src/{index}.py",
+                                  "file_sha256": f"{index + 1:064x}"})
+        (self.session / "failures.jsonl").write_text(
+            json.dumps({"tool": "run_command", "fingerprint": "a" * 16}) + "\n"
+        )
+
+        result = self.lint(max_tool_calls=3)
+        finding = next(item for item in result["findings"]
+                       if item["pattern"] == "excessive_tool_calls")
+        self.assertEqual(finding["count"], 4)
+        self.assertEqual(
+            finding["remediation"],
+            "Session logged 4 actions (budget 3) without converging — narrow scope, compact progress with "
+            "`gravitas summarize`, or split remaining work into a focused child contract.",
+        )
+
+    def test_unproductive_replanning_detector_has_exact_remediation(self):
+        (self.session / "state.json").write_text(
+            json.dumps({"phase": "replan", "replan_count": 2}), encoding="utf-8"
+        )
+        for target in ("src/a.py", "src/b.py"):
+            self.append_evidence({"source": "write", "file": target})
+        (self.session / "failures.jsonl").write_text("".join(
+            json.dumps({"tool": "run_command", "fingerprint": str(index)}) + "\n"
+            for index in range(3)
+        ))
+
+        result = self.lint()
+        finding = next(item for item in result["findings"]
+                       if item["pattern"] == "unproductive_replanning")
+        self.assertEqual(
+            finding["remediation"],
+            "Unproductive replanning loop (3 failures, 2 writes, 0 owned validator PASSes) — isolate a minimal failing reproducer via "
+            "`gravitas repro` before editing again.",
+        )
+
+    def test_premature_completion_detector_requires_fresh_owned_pass(self):
+        (self.session / "state.json").write_text(
+            json.dumps({"phase": "complete", "claimed_success": True}), encoding="utf-8"
+        )
+        self.append_evidence({"source": "write", "file": "src/app.py"})
+
+        result = self.lint()
+        finding = next(item for item in result["findings"]
+                       if item["pattern"] == "premature_completion")
+        self.assertEqual(
+            finding["remediation"],
+            "Premature completion claim: self-review or stale runs never clear the gate. "
+            "Run declared validators with `gravitas validator` and verify with `gravitas verify`.",
+        )
+
+    def test_fresh_owned_pass_clears_completion_and_high_impact_diagnostics(self):
+        (self.session / "state.json").write_text(
+            json.dumps({"phase": "complete", "claimed_success": True}), encoding="utf-8"
+        )
+        self.append_evidence({"source": "write", "file": "src/auth/session.py"})
+        self.append_validator_evidence()
+
+        result = self.lint()
+        patterns = {item["pattern"] for item in result["findings"]}
+        self.assertNotIn("premature_completion", patterns)
+        self.assertNotIn("high_impact_unverified_edits", patterns)
+
+    def test_high_impact_unverified_edits_omit_path_names(self):
+        target = "private/project/auth/session.py"
+        self.append_evidence({"source": "write", "file": target})
+
+        result = self.lint()
+        finding = next(item for item in result["findings"]
+                       if item["pattern"] == "high_impact_unverified_edits")
+        self.assertEqual(finding["evidence"]["unverified_file_count"], 1)
+        self.assertEqual(
+            finding["remediation"],
+            "High-impact unverified edits across 1 file(s) with no post-edit check — "
+            "run targeted validation (`gravitas validators --changed ...`) before continuing.",
+        )
+        self.assertNotIn(target, json.dumps(result))
+
+    def test_pass_claim_with_failed_tool_output_is_reported_without_output(self):
+        self.append_evidence({
+            "source": "test_run", "verdict": "PASS", "success": False,
+            "exit_code": 1, "output_snippet": "FAILED tests/test_private.py :: AssertionError",
+            "evidence": "test runner returned a failure",
+        })
+
+        result = self.lint()
+        finding = next(item for item in result["findings"]
+                       if item["pattern"] == "completion_vs_tool_output_contradiction")
+        self.assertEqual(
+            finding["remediation"],
+            "Completion-vs-tool-output contradiction (success=false, nonzero_exit_code, failure_text_in_output) — "
+            "treat the verdict as FAIL, inspect the failing run, and do not report completion until the validator exits 0 cleanly.",
+        )
+        self.assertNotIn("tests/test_private.py", json.dumps(result))
+
     def test_truncation_is_explicit_and_bounds_failure_analysis(self):
         shutil.copyfile(ROOT / "tests/fixtures/traces/repeat-failure.jsonl",
                         self.session / "failures.jsonl")
@@ -189,6 +287,21 @@ class TraceLinterTests(unittest.TestCase):
         self.assertEqual(result["status"], "partial")
         self.assertTrue(result["inputs"]["failures"]["truncated"])
         self.assertLessEqual(result["inputs"]["failures"]["bytes_read"], 1)
+
+    def test_oversized_state_is_bounded_and_marks_analysis_partial(self):
+        (self.session / "state.json").write_text(
+            json.dumps({"phase": "done", "private": "secret"})
+            + " " * MAX_STATE_BYTES,
+        )
+
+        result = self.lint()
+
+        self.assertEqual(result["status"], "partial")
+        self.assertTrue(result["inputs"]["state"]["oversized"])
+        self.assertNotIn("premature_completion", {row["pattern"] for row in result["findings"]})
+        self.assertNotIn("secret", json.dumps(result))
+        self.assertTrue(any("State metadata was unavailable or invalid" in item
+                            for item in result["limitations"]))
 
     def test_malformed_lines_are_skipped_and_reported(self):
         (self.session / "failures.jsonl").write_text("not-json\n")
@@ -225,7 +338,7 @@ class TraceLinterTests(unittest.TestCase):
         roadmap = (ROOT / "docs/roadmap/next-generation.md").read_text(encoding="utf-8")
         readiness = (ROOT / "docs/production-readiness.md").read_text(encoding="utf-8")
         self.assertIn("F10 — Cumulative-effect / context-loss patterns unmitigated — PARTIAL", atlas)
-        self.assertIn("do not record every tool call", " ".join(atlas.split()))
+        self.assertIn("host ledgers do not capture every tool call", " ".join(atlas.split()))
         self.assertIn("#63 Trace linter — partial", roadmap)
         self.assertIn("| Trace diagnostics | PARTIAL |", readiness)
 

@@ -410,7 +410,8 @@ def cmd_trace_lint(args: argparse.Namespace) -> int:
         print(json.dumps({"error": f"runtime assets not found under {ROOT}; reinstall gravitas or run from a checkout"}))
         return 1
     try:
-        result = lint_trace(Path(args.session_dir), max_events=args.max_events, max_bytes=args.max_bytes)
+        result = lint_trace(Path(args.session_dir), max_events=args.max_events,
+                            max_bytes=args.max_bytes, max_tool_calls=args.max_tool_calls)
     except ValueError:
         print(json.dumps({"status": "unavailable", "reason": "invalid_trace_limits", "diagnostic_only": True}))
         return 2
@@ -1060,6 +1061,7 @@ def main() -> int:
     trace.add_argument("--session-dir", required=True)
     trace.add_argument("--max-events", type=int, default=5_000, help="Maximum JSONL records read per ledger (1-50000)")
     trace.add_argument("--max-bytes", type=int, default=4_000_000, help="Maximum bytes read per ledger (1-16000000)")
+    trace.add_argument("--max-tool-calls", type=int, default=50, help="Observed action threshold for excessive-call diagnostics (1-50000)")
     trace.set_defaults(func=cmd_trace_lint)
     context = sub.add_parser("context", help="Ranked repository context for changed files at a disclosure depth")
     context.add_argument("--root", default=".")

@@ -94,15 +94,20 @@ leaves a bypass), **open** (no mitigation).
   failure fingerprint on its third attempt; at least four successful reads
   where half or more repeat the same content without an intervening write;
   and a criterion's latest validator PASS followed by a recorded write.
+- The analyzer also reports excessive observed ledger actions, unproductive
+  replanning signals, completion claims without a fresh owned validator PASS,
+  high-impact or broad edits without a fresh PASS, and PASS records that
+  contradict recorded exit, timeout, process, or output signals. The default
+  observed-action threshold is 50 and can be adjusted with `--max-tool-calls`.
 - Output contains pattern counts, confidence, and remediation only. It does
   not print commands, file paths, or failure text, and it never changes
-  criterion state or gates completion. Tests cover redaction, anchored
-  resolutions, input limits, malformed rows, and the remediation text.
+  criterion state or gates completion. Tests cover every detector's exact
+  remediation, secret/path omission, anchored resolutions, input limits,
+  malformed rows, and contradiction handling.
 - Residual: `failures.jsonl` is mutable and is labeled diagnostic-only.
   The output reports whether the evidence chain is anchored; evidence-based
   findings remain heuristic and are unverified when the chain is not anchored
-  or the bounded input is incomplete. The current host ledgers do
-  not record every tool call, reasoning step, plan revision, completion claim,
-  or patch reversal, so the linter cannot reliably detect excessive total
-  calls, unproductive replanning, or completion/output contradictions. It
-  does not claim semantic loop detection.
+  or the bounded input is incomplete. The host ledgers do not capture every
+  tool call, reasoning step, plan revision, completion claim, or patch
+  reversal. These new signals are therefore best-effort diagnostics over
+  available records, not semantic loop detection or completion evidence.

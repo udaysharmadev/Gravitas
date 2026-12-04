@@ -34,7 +34,8 @@ evidence only.
 ## Proposed only
 - Systems 1–7, 9–10 vertical slices (context scout, spec forge, adaptive
   controller beyond `decide`, patch tournament, adversarial verifier, decision
-  memory, trace linter, offline optimizer).
+  memory, offline optimizer). The bounded trace-linter slice is implemented;
+  its additional completion and churn signals remain diagnostic-only.
 
 ## Rejected
 - None yet. Vector-DB default, mandatory planning ceremony, and autonomous
