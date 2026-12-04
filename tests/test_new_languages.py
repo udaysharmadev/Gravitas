@@ -247,7 +247,56 @@ class VerifyRunnerTests(NewLanguagesTestCase):
         (proj / "App.xcodeproj").mkdir()
         make_bin(self.bin, "xcodebuild", XCODEBUILD_MOCK)
         self.assertEqual(verify.fallback_command("swift", proj),
-                         "xcodebuild test -scheme AppTests")
+                         ["xcodebuild", "test", "-scheme", "AppTests"])
+
+    def test_xcode_fallback_preserves_scheme_as_one_argv_value(self):
+        proj = self.fixture()
+        (proj / "App.xcodeproj").mkdir()
+        scheme = "Unit Tests && command_that_must_not_run"
+        mock = (
+            "#!/bin/sh\n"
+            "if [ \"$1\" = \"-list\" ]; then\n"
+            f"  printf '%s\\n' '{json.dumps({'project': {'schemes': [scheme]}})}'\n"
+            "  exit 0\n"
+            "fi\n"
+            "printf '[%s]\\n' \"$@\" >> \"$MOCK_LOG\"\n"
+            "exit 0\n"
+        )
+        make_bin(self.bin, "xcodebuild", mock)
+
+        command = verify.fallback_command("swift", proj)
+        success, output = verify.run_verification(command)
+
+        self.assertTrue(success, output)
+        self.assertEqual(self.log.read_text().splitlines(),
+                         ["[test]", "[-scheme]", f"[{scheme}]"])
+
+    def test_discovered_xcode_scheme_reaches_runner_as_argv(self):
+        proj = self.fixture()
+        (proj / "App.xcodeproj").mkdir()
+        scheme = "Unit Tests && command_that_must_not_run"
+        mock = (
+            "#!/bin/sh\n"
+            "if [ \"$1\" = \"-list\" ]; then\n"
+            f"  printf '%s\\n' '{json.dumps({'project': {'schemes': [scheme]}})}'\n"
+            "  exit 0\n"
+            "fi\n"
+            "printf '[%s]\\n' \"$@\" >> \"$MOCK_LOG\"\n"
+            "exit 0\n"
+        )
+        make_bin(self.bin, "xcodebuild", mock)
+        os.chdir(proj)
+        old_argv = sys.argv
+        sys.argv = ["verify.py"]
+        try:
+            with self.assertRaises(SystemExit) as exit_call:
+                verify.main()
+        finally:
+            sys.argv = old_argv
+
+        self.assertEqual(exit_call.exception.code, 0)
+        self.assertEqual(self.log.read_text().splitlines(),
+                         ["[test]", "[-scheme]", f"[{scheme}]"])
 
     def test_fallback_swift_xcode_without_toolchain_returns_none(self):
         proj = self.fixture()

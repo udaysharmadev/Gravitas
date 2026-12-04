@@ -5,8 +5,11 @@ Discovers project-declared validators (see gravitas_verify) instead of
 assuming toolchains from language. Historical language->command chains are
 kept only as a labeled last-resort fallback when discovery finds nothing.
 """
+from __future__ import annotations
+
 import json
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -147,7 +150,7 @@ def detect_language() -> str:
     return "unknown"
 
 
-def fallback_command(language: str, cwd: Path | None = None) -> str | None:
+def fallback_command(language: str, cwd: Path | None = None) -> str | list[str] | None:
     """Refined last-resort fallback for a language, or None.
 
     None means there is no honest fallback for this project (e.g. an
@@ -181,7 +184,7 @@ def fallback_command(language: str, cwd: Path | None = None) -> str | None:
             scheme = _discover_xcode_scheme(cwd)
             if scheme is None:
                 return None
-            return f"xcodebuild test -scheme {scheme}"
+            return ["xcodebuild", "test", "-scheme", scheme]
         return None
     if language in ("dart", "flutter"):
         tool = "flutter" if language == "flutter" else "dart"
@@ -192,15 +195,34 @@ def fallback_command(language: str, cwd: Path | None = None) -> str | None:
     return FALLBACK_CHAINS.get(language)
 
 
-def run_verification(command: str) -> tuple[bool, str]:
-    """Run the verification command and return (success, output)."""
-    import shlex
+def _command_display(command: str | list[str] | list[list[str]]) -> str:
+    """Render commands for humans without changing argv boundaries."""
+    if isinstance(command, str):
+        return command
+    commands = [command] if command and isinstance(command[0], str) else command
+    return " && ".join(shlex.join(argv) for argv in commands)
+
+
+def run_verification(command: str | list[str] | list[list[str]]) -> tuple[bool, str]:
+    """Run the verification command and return (success, output).
+
+    Structured commands keep discovered argv intact. The legacy string form
+    remains for explicit ``--cmd`` overrides and historical fallback chains.
+    """
     try:
-        commands = [cmd.strip() for cmd in command.split("&&")]
+        if isinstance(command, str):
+            commands = [shlex.split(cmd.strip()) for cmd in command.split("&&") if cmd.strip()]
+        elif isinstance(command, list) and command and all(isinstance(part, str) for part in command):
+            commands = [command]
+        elif isinstance(command, list) and all(
+                isinstance(argv, list) and argv and all(isinstance(part, str) for part in argv)
+                for argv in command):
+            commands = command
+        else:
+            return False, "ERROR: verification command must be a string or non-empty argv list"
         full_output = ""
-        for cmd in commands:
-            parts = shlex.split(cmd)
-            result = subprocess.run(parts, capture_output=True, text=True, timeout=300)
+        for argv in commands:
+            result = subprocess.run(argv, capture_output=True, text=True, timeout=300)
             full_output += result.stdout + result.stderr
             if result.returncode != 0:
                 return False, full_output
@@ -227,7 +249,7 @@ def main():
         catalog = discover_validators(Path.cwd()) if _DISCOVERY else {"validators": []}
         tests = [v for v in catalog["validators"] if v["kind"] == "test"]
         if tests:
-            command = " && ".join(" ".join(c) for c in [v["command"] for v in tests])
+            command = [list(v["command"]) for v in tests]
             provenance = "discovered: " + ", ".join(v["id"] for v in tests)
         else:
             command = fallback_command(language)
@@ -239,11 +261,13 @@ def main():
                 print("Specify --cmd to run verification manually.")
                 sys.exit(1)
             provenance = f"fallback chain for {language} (no project-declared validators found)"
-            if language in ("dart", "flutter") and "test" not in command:
+            if (language in ("dart", "flutter") and isinstance(command, str)
+                    and "test" not in command):
                 provenance += "; test step skipped (no *_test.dart under test/)"
 
+    command_text = _command_display(command)
     print(f"Language: {language}")
-    print(f"Command:  {command}")
+    print(f"Command:  {command_text}")
     print(f"Source:   {provenance}")
     print("Running...")
     print("-" * 60)
@@ -256,7 +280,7 @@ def main():
     if args.json:
         result = {
             "language": language,
-            "command": command,
+            "command": command_text,
             "success": success,
             "output": output,
             "verdict": "PASS" if success else "FAIL",
