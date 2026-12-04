@@ -35,14 +35,19 @@ import hashlib
 import json
 import os
 import re
-import threading
 import uuid
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from functools import wraps
 from pathlib import Path
 
-from evidence_chain import append_evidence, sha256, verify_with_anchor
+from evidence_chain import (
+    _thread_lock_for,
+    append_evidence,
+    file_lock,
+    sha256,
+    verify_with_anchor,
+)
 from gravitas_action import canonical_path
 from gravitas_evidence import criterion_states
 from gravitas_policy import MODES, MODE_ALIASES, READ_ONLY_MODES, normalize_mode, target_in_scope
@@ -849,54 +854,11 @@ def save_state(session_dir: Path, state: dict) -> None:
     os.replace(temporary, state_path)
 
 
-_STATE_THREAD_LOCKS: dict[Path, "threading.Lock"] = {}
-_STATE_THREAD_LOCKS_GUARD = threading.Lock()
-
-
-def _thread_lock_for(session_dir: Path):
-    key = session_dir.resolve()
-    with _STATE_THREAD_LOCKS_GUARD:
-        lock = _STATE_THREAD_LOCKS.get(key)
-        if lock is None:
-            lock = threading.Lock()
-            _STATE_THREAD_LOCKS[key] = lock
-        return lock
-
-
 @contextmanager
 def state_lock(session_dir: Path):
     """Serialize state read-modify-write transactions across threads and hook processes."""
-    with _thread_lock_for(session_dir):
-        with (session_dir / ".state.lock").open("a+b") as handle:
-            if os.name == "nt":
-                import errno
-                import msvcrt
-                import time
-                if handle.seek(0, os.SEEK_END) == 0:
-                    handle.write(b"\0")
-                    handle.flush()
-                deadline = time.monotonic() + 30.0
-                while True:
-                    handle.seek(0)
-                    try:
-                        msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
-                        break
-                    except OSError as error:
-                        if error.errno not in (errno.EACCES, errno.EDEADLK) or time.monotonic() >= deadline:
-                            raise
-                        time.sleep(0.01)
-                try:
-                    yield
-                finally:
-                    handle.seek(0)
-                    msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
-            else:
-                import fcntl
-                fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
-                try:
-                    yield
-                finally:
-                    fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+    with file_lock(session_dir / ".state.lock"):
+        yield
 
 
 def locked_parent_state(function):
