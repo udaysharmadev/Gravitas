@@ -12,6 +12,8 @@ regressions (e.g., parameter or local variable renames must still pass).
 """
 from __future__ import annotations
 
+import json
+import platform
 import shutil
 import subprocess
 import sys
@@ -157,6 +159,8 @@ GOLD_PATCHES: dict[str, dict[str, str]] = {
     },
 }
 
+MIN_CATCH_RATE = 0.8
+
 
 def evaluate_variant(task_id: str, code: str, property_kind: str) -> dict[str, Any]:
     """Run smoke test, hidden acceptance, and adversarial verifier on one candidate."""
@@ -229,3 +233,34 @@ def evaluate_wrong_patch_corpus(
         "max_duration_ms": max(durations) if durations else 0,
         "token_overhead": 0,
     }
+
+
+def main() -> int:
+    """Print a reproducible synthetic verifier diagnostic as JSON."""
+    report = evaluate_wrong_patch_corpus()
+    report["methodology"] = {
+        "kind": "synthetic verifier diagnostic; not agent solve-rate evidence",
+        "python": platform.python_version(),
+        "platform": platform.platform(),
+        "wrong_patch_variants": len(report["variants"]),
+        "gold_variants": len(report["gold_variants"]),
+        "model_calls": 0,
+    }
+    report["acceptance"] = {
+        "minimum_catch_rate": MIN_CATCH_RATE,
+        "maximum_overhead_ms": adversarial_verifier.MAX_OVERHEAD_MS,
+        "passed": (
+            report["catch_rate"]["rate"] >= MIN_CATCH_RATE
+            and report["max_duration_ms"] <= adversarial_verifier.MAX_OVERHEAD_MS
+            and all(item["smoke_passed"] and not item["hidden_passed"]
+                    and not item["functional_solve"] for item in report["variants"])
+            and all(item["hidden_passed"] and item["adversarial_verdict"] == "PASS"
+                    for item in report["gold_variants"])
+        ),
+    }
+    print(json.dumps(report, indent=2, sort_keys=True))
+    return 0 if report["acceptance"]["passed"] else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

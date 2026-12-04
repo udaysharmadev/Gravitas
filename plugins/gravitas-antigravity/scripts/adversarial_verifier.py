@@ -17,6 +17,7 @@ Sandbox limitations (honest accounting):
 from __future__ import annotations
 
 import ast
+from contextlib import ExitStack
 import json
 import os
 import re
@@ -169,6 +170,8 @@ def run_sandboxed_process(
         return {
             "returncode": 126,
             "output": reason,
+            "result": "",
+            "result_truncated": False,
             "timed_out": False,
             "truncated": False,
             "duration_ms": 0,
@@ -184,7 +187,14 @@ def run_sandboxed_process(
     env["PYTHONDONTWRITEBYTECODE"] = "1"
 
     start = time.monotonic()
-    with tempfile.TemporaryFile() as out_f, tempfile.TemporaryFile() as err_f:
+    with ExitStack() as stack:
+        out_f = stack.enter_context(tempfile.TemporaryFile())
+        err_f = stack.enter_context(tempfile.TemporaryFile())
+        result_f = stack.enter_context(tempfile.TemporaryFile())
+        result_fd = result_f.fileno()
+        os.set_inheritable(result_fd, True)
+        env["GRAVITAS_RESULT_FD"] = str(result_fd)
+        inherited_fds = {"pass_fds": (result_fd,)} if os.name == "posix" else {"close_fds": False}
         proc = subprocess.Popen(
             command,
             cwd=cwd,
@@ -193,6 +203,7 @@ def run_sandboxed_process(
             stderr=err_f,
             shell=False,
             start_new_session=(os.name == "posix"),
+            **inherited_fds,
         )
 
         def kill_group() -> None:
@@ -225,10 +236,16 @@ def run_sandboxed_process(
         combined = raw_out + raw_err
         truncated = len(combined) > output_cap
         capped = combined[:output_cap].decode("utf-8", errors="replace")
+        result_f.seek(0)
+        raw_result = result_f.read(output_cap + 1)
+        result_truncated = len(raw_result) > output_cap
+        result = raw_result[:output_cap].decode("utf-8", errors="replace")
 
     return {
         "returncode": rc,
         "output": capped,
+        "result": result,
+        "result_truncated": result_truncated,
         "timed_out": timed_out,
         "truncated": truncated,
         "duration_ms": elapsed_ms,
@@ -252,6 +269,11 @@ import sys
 import urllib.request
 
 SANDBOX_ROOT = pathlib.Path(os.environ["GRAVITAS_SANDBOX_ROOT"]).resolve()
+_RESULT_FD = int(os.environ.pop("GRAVITAS_RESULT_FD"))
+_WRITE_RESULT = os.write
+
+def _emit_result(payload):
+    _WRITE_RESULT(_RESULT_FD, json.dumps(payload, separators=(",", ":")).encode("utf-8"))
 
 # --- No-network policy guard (Python-level; documented limit) ---
 def _deny_network(*args, **kwargs):
@@ -288,7 +310,7 @@ def main():
     fn_name = spec["function_name"]
     fn = getattr(module, fn_name, None)
     if not callable(fn):
-        print(json.dumps({"passed": False, "counterexamples": [{"reason": f"missing callable {fn_name}"}]}))
+        _emit_result({"passed": False, "counterexamples": [{"reason": f"missing callable {fn_name}"}]})
         return 1
 
     kind = spec.get("property_kind", "generic")
@@ -352,12 +374,12 @@ def main():
                 res2 = fn(val)
                 check(f"deterministic({val!r})", res1 == res2, "non-deterministic output")
     except PermissionError as exc:
-        print(json.dumps({"passed": False, "counterexamples": [{"case": "sandbox_policy", "detail": str(exc)}]}))
+        _emit_result({"passed": False, "counterexamples": [{"case": "sandbox_policy", "detail": str(exc)}]})
         return 2
     except Exception as exc:
         counterexamples.append({"case": "unhandled_exception", "detail": f"{type(exc).__name__}: {exc}"})
 
-    print(json.dumps({"passed": len(counterexamples) == 0, "counterexamples": counterexamples}))
+    _emit_result({"passed": len(counterexamples) == 0, "counterexamples": counterexamples})
     return 0 if not counterexamples else 1
 
 if __name__ == "__main__":
@@ -440,13 +462,40 @@ def adversarial_verify(
         counterexamples.append({"case": "timeout", "detail": f"exceeded {timeout}s wall-clock limit"})
     elif exec_result["denied"]:
         counterexamples.append({"case": "command_denied", "detail": exec_result["output"]})
+    elif exec_result["returncode"] != 0 and not exec_result.get("result", ""):
+        counterexamples.append({
+            "case": "process_exit",
+            "detail": f"sandbox process exited with status {exec_result['returncode']}",
+        })
+    elif exec_result.get("result_truncated", False):
+        counterexamples.append({"case": "harness_output", "detail": "private result exceeded output cap"})
     else:
         try:
-            payload = json.loads(exec_result["output"].strip().splitlines()[-1])
-            passed = bool(payload.get("passed"))
-            counterexamples = list(payload.get("counterexamples", []))
+            payload = json.loads(exec_result.get("result", ""))
+            result_cases = payload.get("counterexamples") if isinstance(payload, dict) else None
+            if (not isinstance(payload, dict) or type(payload.get("passed")) is not bool
+                    or not isinstance(result_cases, list)
+                    or any(not isinstance(item, dict) for item in result_cases)):
+                raise ValueError("invalid private result schema")
+            counterexamples = result_cases
+            if payload["passed"] and counterexamples:
+                passed = False
+                counterexamples.append({"case": "harness_output", "detail": "pass result included counterexamples"})
+            elif payload["passed"] and exec_result["returncode"] != 0:
+                passed = False
+                counterexamples.append({
+                    "case": "process_exit",
+                    "detail": f"sandbox process exited with status {exec_result['returncode']}",
+                })
+            else:
+                passed = payload["passed"]
+                if not passed and not counterexamples and exec_result["returncode"] != 0:
+                    counterexamples.append({
+                        "case": "process_exit",
+                        "detail": f"sandbox process exited with status {exec_result['returncode']}",
+                    })
         except (IndexError, ValueError, TypeError):
-            counterexamples.append({"case": "harness_output", "detail": exec_result["output"][:300]})
+            counterexamples.append({"case": "harness_output", "detail": exec_result.get("result", "")[:300]})
 
     return {
         "status": "PASS" if passed else "FAIL",

@@ -80,6 +80,55 @@ class AdversarialVerifierTests(unittest.TestCase):
             self.assertTrue(result["truncated"])
             self.assertLessEqual(len(result["output"].encode("utf-8")), 512)
 
+    def test_target_stdout_cannot_claim_pass_without_private_harness_result(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            (root / "src").mkdir()
+            target = root / "src" / "target.py"
+            for exit_code in (0, 1):
+                with self.subTest(exit_code=exit_code):
+                    target.write_text(
+                        "print('{\"passed\":true,\"counterexamples\":[]}')\n"
+                        f"raise SystemExit({exit_code})\n"
+                        "def transform(value):\n    return value\n",
+                        encoding="utf-8",
+                    )
+                    result = adversarial_verifier.adversarial_verify(
+                        root, "src/target.py", property_kind="generic", enabled=True
+                    )
+                    self.assertEqual(result["verdict"], "FAIL")
+                    self.assertTrue(result["caught"])
+
+    def test_result_requires_boolean_pass_and_untruncated_output(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            (root / "src").mkdir()
+            (root / "src" / "target.py").write_text(
+                "def transform(value):\n    print('large output')\n    return value\n",
+                encoding="utf-8",
+            )
+            results = (
+                {"result": '{"passed":"false","counterexamples":[]}', "result_truncated": False},
+                {"result": '{"passed":true,"counterexamples":[]}', "result_truncated": True},
+            )
+            for extra in results:
+                with self.subTest(extra=extra):
+                    process_result = {
+                        "returncode": 0,
+                        "output": '{"passed":true,"counterexamples":[]}\n',
+                        "timed_out": False,
+                        "truncated": False,
+                        "duration_ms": 1,
+                        "denied": False,
+                        **extra,
+                    }
+                    with patch.object(adversarial_verifier, "run_sandboxed_process", return_value=process_result):
+                        result = adversarial_verifier.adversarial_verify(
+                            root, "src/target.py", property_kind="generic", enabled=True
+                        )
+                    self.assertEqual(result["verdict"], "FAIL")
+                    self.assertTrue(any(item["case"] == "harness_output" for item in result["counterexamples"]))
+
     def test_sandbox_fs_scope_blocks_external_writes_and_traversal(self):
         with tempfile.TemporaryDirectory() as tmpdir:
             root = Path(tmpdir) / "work"
@@ -95,7 +144,7 @@ class AdversarialVerifierTests(unittest.TestCase):
             )
             self.assertEqual(result["verdict"], "FAIL")
             self.assertFalse(outside.exists())
-            self.assertIn("FS_SCOPE_VIOLATION", result["output"])
+            self.assertIn("FS_SCOPE_VIOLATION", str(result["counterexamples"]))
 
             with self.assertRaises(ValueError):
                 adversarial_verifier.adversarial_verify(
@@ -114,7 +163,7 @@ class AdversarialVerifierTests(unittest.TestCase):
                 root, "src/target.py", property_kind="generic", enabled=True
             )
             self.assertEqual(result["verdict"], "FAIL")
-            self.assertIn("NETWORK_DENIED", result["output"])
+            self.assertIn("NETWORK_DENIED", str(result["counterexamples"]))
             self.assertTrue(any("not an OS/kernel sandbox" in item for item in result["sandbox_limitations"]))
 
             ok, reason = adversarial_verifier.validate_sandbox_command(

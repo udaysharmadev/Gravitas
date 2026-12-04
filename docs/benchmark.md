@@ -165,6 +165,28 @@ the pre-registration steps and a worked example. No model call is made by CI.
   manually labeled cases from one pinned repository. It is a development
   diagnostic, not a model comparison or an independent holdout.
 
+### Seeded adversarial-verifier diagnostic
+
+Run `python benchmarks/runner/wrong_patch_corpus.py` to emit the seeded
+verifier report as JSON. It evaluates ten hand-written, smoke-green wrong
+patches across synthetic fixtures and checks gold patches, including renamed
+identifiers. The report includes the catch rate and Wilson 95% interval,
+median and maximum verifier time, and token overhead. The command exits nonzero
+if the catch rate is below 80%, the time bound is exceeded, or a gold variant
+fails.
+
+One recorded run on 2026-12-04 (Python 3.14.6, macOS 27 arm64) caught 10/10
+wrong patches (Wilson 95% interval: 0.7225–1.0), with a 75 ms median and
+77 ms maximum verifier time and zero token overhead. The
+[raw diagnostic report](../benchmarks/diagnostics/adversarial-verifier-seeded-corpus-2026-12-04.json)
+contains per-variant results.
+
+This diagnostic makes no model calls. Its catch rate measures this verifier
+against this small, authored corpus; it is not a coding-agent solve rate, a
+real-repository benchmark, or evidence that the Python-level policy guard is an
+operating-system sandbox. The verifier's documented sandbox limitations still
+apply.
+
 ## Current status
 
 The registry contains **49 task specifications across 10 lanes**:
