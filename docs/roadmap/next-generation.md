@@ -76,8 +76,8 @@ is complete.
 - [ ] #81 Weak-model progressive disclosure — evaluated on weak backends or dropped.
 
 ## Research / replication tasks
-- [ ] #64 Harness-engineering literature verification pass (abstracts verified;
-  full text open).
+- [ ] #64 Harness-engineering literature verification pass (full-text reviews
+  for 5/8 papers are recorded; three remain abstract-level).
 - [ ] #72 Competitor teardown with pinned commits (reuse arXiv:2609.00006 taxonomy).
 - [ ] #73 Developer-report corpus (anecdotal/reproduced/corroborated).
 

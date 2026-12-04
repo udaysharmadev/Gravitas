@@ -522,6 +522,32 @@ class BenchmarkRunnerTests(unittest.TestCase):
             self.assertEqual(metadata["allowed_write_scope"], ["src/target.py"])
             self.assertEqual(len(metadata["hidden_validator_hash"]), 64)
 
+    def test_bf006_fixture_withholds_acceptance_and_starts_failing(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory) / "fixture"
+            metadata = fixtures.materialize("BF-006", root)
+            canary = fixtures.canary_for_task("BF-006")
+            self.assertFalse((root / "tests" / "test_hidden_acceptance.py").exists())
+            self.assertFalse(any("assertEqual" in path.read_text()
+                                 for path in (root / "tests").glob("*.py")))
+            self.assertEqual(audit.check_fixture_canary_isolation("BF-006", root, canary), [])
+            smoke = subprocess.run(
+                [sys.executable, "-m", "unittest", "discover", "-s", "tests", "-v"],
+                cwd=root, capture_output=True, text=True, check=False,
+            )
+            self.assertEqual(smoke.returncode, 0)
+            hidden = implementation.run_hidden_validation(root, "BF-006")
+            self.assertFalse(hidden["passed"])
+            (root / "src" / "target.py").write_text(
+                "def transform(value):\n    return sorted(set(value))\n",
+                encoding="utf-8",
+            )
+            passed = implementation.run_hidden_validation(root, "BF-006")
+            self.assertTrue(passed["passed"], passed["output"])
+            self.assertFalse((root / "tests" / "test_hidden_acceptance.py").exists())
+            self.assertEqual(metadata["allowed_write_scope"], ["src/target.py"])
+            self.assertEqual(len(metadata["hidden_validator_hash"]), 64)
+
     def test_hidden_validator_uses_private_candidate_copy_and_cleans_up(self):
         with tempfile.TemporaryDirectory() as directory:
             worktree = Path(directory) / "solver"

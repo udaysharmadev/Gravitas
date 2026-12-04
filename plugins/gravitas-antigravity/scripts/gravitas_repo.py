@@ -367,15 +367,53 @@ def save_index(root: Path, index: dict) -> None:
 # Retrieval: ranked, reasoned, depth-bounded.
 # ---------------------------------------------------------------------------
 
-def rank_related(index: dict, target: str) -> list[dict]:
-    """Rank files related to target with explicit reasons (ordinal only)."""
-    info = index.get("files", {}).get(target)
+_IDENTIFIER = re.compile(r"[A-Za-z_][A-Za-z_0-9]*")
+_IDENTIFIER_WORD = re.compile(r"[A-Z]+(?=[A-Z][a-z])|[A-Z]?[a-z]+|[A-Z]+|[0-9]+")
+
+
+def _identifier_words(text: str) -> set[str]:
+    return {word.casefold() for word in _IDENTIFIER_WORD.findall(text)}
+
+
+def _symptom_matches(files: dict, symptom: str) -> tuple[dict[str, int], set[str]] | None:
+    """Match a whole identifier more strongly than its constituent words."""
+    names = {name.casefold() for name in _IDENTIFIER.findall(symptom)}
+    words = _identifier_words(symptom)
+    definitions: dict[str, int] = {}
+    callers: set[str] = set()
+    for path, info in files.items():
+        score = 0
+        for symbol in info.get("symbols", []):
+            if len(symbol) >= 3 and symbol.casefold() in names:
+                score = 8
+                break
+            parts = _identifier_words(symbol)
+            if len(parts) >= 2 and parts <= words:
+                score = 6
+        if score:
+            definitions[path] = score
+            # Reverse references in the index are to the file as a whole.
+            callers.update(info.get("callers", []))
+    return (definitions, callers) if definitions else None
+
+
+def rank_related(index: dict, target: str, *, symptom: str = "") -> list[dict]:
+    """Rank related files, optionally boosting symptom definitions and references."""
+    files = index.get("files", {})
+    matches = _symptom_matches(files, symptom) if target in files and symptom.strip() else None
+    return _rank_related(files, target, matches)
+
+
+def _rank_related(
+    files: dict, target: str, matches: tuple[dict[str, int], set[str]] | None = None
+) -> list[dict]:
+    info = files.get(target)
     if not info:
         return []
     scored: dict[str, dict] = {}
 
     def add(path: str, points: int, reason: str):
-        if path == target or path not in index["files"]:
+        if path == target or path not in files:
             return
         entry = scored.setdefault(path, {"path": path, "score": 0, "reasons": []})
         entry["score"] += points
@@ -393,42 +431,52 @@ def rank_related(index: dict, target: str) -> list[dict]:
     for path in info.get("co_changed", []):
         add(path, 2, "co-changed")
     same_dir = str(Path(target).parent)
-    for path in index["files"]:
+    for path in files:
         if path != target and str(Path(path).parent) == same_dir:
             add(path, 1, "same-directory")
+    if matches:
+        definitions, callers = matches
+        for path, points in definitions.items():
+            add(path, points, "matches-symptom-symbol")
+        for path in callers:
+            add(path, 2, "references-symptom-file")
     ranked = sorted(scored.values(), key=lambda e: (-e["score"], e["path"]))
     for entry in ranked:
         entry["reasons"] = sorted(entry["reasons"])
     return ranked
 
 
-def context_for(index: dict, changed: list[str], depth: str) -> dict:
+def context_for(index: dict, changed: list[str], depth: str, *, symptom: str = "") -> dict:
     """Progressive disclosure: target -> dependency -> subsystem."""
-    changed = [c for c in dict.fromkeys(changed) if c in index.get("files", {})]
+    files = index.get("files", {})
+    changed = [c for c in dict.fromkeys(changed) if c in files]
     related: dict[str, dict] = {}
     if depth in ("dependency", "subsystem"):
+        matches = _symptom_matches(files, symptom) if changed and symptom.strip() else None
+        changed_paths = set(changed)
         for target in changed:
-            for entry in rank_related(index, target):
+            for entry in _rank_related(files, target, matches):
+                if matches and entry["path"] in changed_paths:
+                    continue
                 current = related.setdefault(entry["path"], entry)
                 if entry["score"] > current["score"]:
                     related[entry["path"]] = entry
     if depth == "subsystem":
         second_hop: dict[str, dict] = {}
         for entry in list(related.values())[:10]:
-            for hop in rank_related(index, entry["path"])[:5]:
+            for hop in _rank_related(files, entry["path"])[:5]:
                 if hop["path"] not in related and hop["path"] not in changed:
                     hop = dict(hop, reasons=sorted(set(hop["reasons"]) | {"second-hop"}))
                     current = second_hop.setdefault(hop["path"], hop)
                     if hop["score"] > current["score"]:
                         second_hop[hop["path"]] = hop
         related.update(second_hop)
-    if depth == "target":
-        files = list(changed)
-    else:
-        files = list(changed) + sorted(related, key=lambda p: (-related[p]["score"], p))
+    ordered = list(changed)
+    if depth != "target":
+        ordered.extend(sorted(related, key=lambda p: (-related[p]["score"], p)))
     return {
         "depth": depth,
-        "files": files[:60],
-        "omitted_files": files[60:],
-        "reasons": {path: related[path]["reasons"] for path in files if path in related},
+        "files": ordered[:60],
+        "omitted_files": ordered[60:],
+        "reasons": {path: related[path]["reasons"] for path in ordered if path in related},
     }
