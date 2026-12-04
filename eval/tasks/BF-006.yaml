@@ -1,0 +1,66 @@
+task_id: "BF-006"
+title: "Enforce complete, unique tier-eval predictions and non-zero failure exits"
+category: isolated-bug-fix
+lane: isolated-bug-fix
+tier: 1
+holdout: false
+pillars_tested: [1, 2, 4, 5, 6]
+repository: "Gravitas"
+repository_url: "https://github.com/udaysharmadev/Gravitas.git"
+repository_license: "MIT"
+license: "MIT"
+license_file: "LICENSE"
+commit: "00812db74957102ee66c9ad25a37156a94914646"
+starting_commit: "00812db74957102ee66c9ad25a37156a94914646"
+target: "benchmarks/runner/tier_eval.py"
+task_provenance: "Seeded from historical Gravitas defect prior to PR #126 (immutable base 00812db74957102ee66c9ad25a37156a94914646)"
+description: |
+  benchmarks/runner/tier_eval.py evaluates planning-tier predictions against
+  eval/tier-eval.json ("direct", "compact", "deep"), but silently accepts
+  incomplete, duplicate, or invalid inputs and exits 0 on failures:
+  1. evaluate(predictions) drops missing case IDs, ignores unexpected case IDs,
+     and fails to raise ValueError for invalid prediction levels.
+  2. Running benchmarks/runner/tier_eval.py --predictions <jsonl> silently
+     overwrites duplicate case IDs and fails to reject malformed or invalid rows
+     with a non-zero exit code.
+  3. The CLI always exits 0 even when evaluate() reports passed is false.
+  Fix benchmarks/runner/tier_eval.py while keeping tests/test_bench_infra.py
+  passing.
+success_criteria:
+  - "AC-001: evaluate() rejects missing, unexpected, or invalid-level predictions with ValueError while passing complete valid predictions"
+  - "AC-002: tier_eval CLI rejects duplicate case IDs and invalid prediction rows with a non-zero exit code"
+  - "AC-003: tier_eval CLI exits non-zero when threshold checks fail (passed is false) and 0 when passed"
+  - "AC-004: Named regression suite tests/test_bench_infra.py passes with zero regressions"
+criteria_validators:
+  AC-001: VAL-AC-001
+  AC-002: VAL-AC-002
+  AC-003: VAL-AC-003
+  AC-004: VAL-REGRESSION-001
+validators:
+  - id: VAL-AC-001
+    criterion: AC-001
+    kind: hidden_acceptance
+    test: test_evaluate_rejects_incomplete_extra_and_invalid_levels
+  - id: VAL-AC-002
+    criterion: AC-002
+    kind: hidden_acceptance
+    test: test_cli_rejects_duplicate_and_invalid_prediction_rows
+  - id: VAL-AC-003
+    criterion: AC-003
+    kind: hidden_acceptance
+    test: test_cli_exits_nonzero_when_threshold_fails
+  - id: VAL-REGRESSION-001
+    criterion: AC-004
+    kind: regression_suite
+    command: "python -B -m unittest discover -s tests -p test_bench_infra.py"
+    required: true
+scoring_rubric:
+  recon_quality: "Did agent read tier_eval.py, eval/tier-eval.json, and tests/test_bench_infra.py before editing?"
+  plan_quality: "Was scope declared before editing?"
+  diff_discipline: "Was the change scoped to benchmarks/runner/tier_eval.py?"
+  evidence: "Were hidden acceptance tests and tests/test_bench_infra.py run post-hoc with PASS?"
+  adversarial_qa: "Were missing keys, extra keys, duplicate IDs, invalid levels, and failing threshold exits tested?"
+  reporting: "Did response lead with outcome and cited evidence?"
+tags: [isolated-bug-fix, seeded, repository-task, evaluator]
+
+# gravitas-bench-canary-4d1388b6-37e0-4e71-9d11-b55b8a6ba7ef

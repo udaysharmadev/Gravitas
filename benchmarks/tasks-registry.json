@@ -129,6 +129,22 @@
       "validator_hash": "ed5a0b701661ee1ce2ed753a13c5874bef926b717560d858f4fd82c3925f5cf3",
       "validator_kind": "generated_synthetic_hidden_test"
     },
+    "BF-006": {
+      "added_date": "2026-12-02",
+      "canary": "gravitas-bench-canary-4d1388b6-37e0-4e71-9d11-b55b8a6ba7ef",
+      "evidence_kind": "synthetic",
+      "license": "MIT",
+      "license_file": "LICENSE",
+      "license_source_url": "https://github.com/udaysharmadev/Gravitas/blob/00812db74957102ee66c9ad25a37156a94914646/LICENSE",
+      "release_eligible": false,
+      "repository_url": "https://github.com/udaysharmadev/Gravitas.git",
+      "source_name": "Gravitas",
+      "source_status": "pinned_source_metadata",
+      "starting_commit": "00812db74957102ee66c9ad25a37156a94914646",
+      "task_hash": "4b7e56d4e7174157d749740f5a92511524ff35563c537b8c041ca968ad43886f",
+      "validator_hash": "381cd8a6ba86687452f00943bec856e44e48dce1b394d70ea9e5182d9559c1e2",
+      "validator_kind": "generated_synthetic_hidden_test"
+    },
     "DB-001": {
       "added_date": "2026-09-11",
       "canary": "gravitas-bench-canary-1b534e42-b69a-5a77-82d7-e8a85186ac2f",

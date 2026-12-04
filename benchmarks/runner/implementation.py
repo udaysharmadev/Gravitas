@@ -20,6 +20,7 @@ ROOT = Path(__file__).resolve().parents[2]
 ALLOWED_COMMAND = "python -m unittest discover -s tests -v"
 LANE_BY_TASK = {
     **{f"BF-00{number}": "isolated-bug-fix" for number in range(1, 4)},
+    "BF-006": "isolated-bug-fix",
     **{f"FA-00{number}": "multi-file-feature" for number in range(1, 4)},
     "BF-004": "debugging-root-cause", "BF-005": "debugging-root-cause", "DB-001": "debugging-root-cause",
     **{f"RF-00{number}": "regression-sensitive-refactor" for number in range(1, 4)},
