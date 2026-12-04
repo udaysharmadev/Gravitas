@@ -1,13 +1,13 @@
 # Gravitas Next-Generation Research Notes
 
-Status: updated 2026-12-02. This file records historical local findings,
+Status: updated 2026-12-04. This file records historical local findings,
 literature reviews, and a focused source-level audit of the 11 system targets
 in the Gravitas 5.0 brief. Ten public repositories are pinned below; Claude
 Code is covered through its public documentation snapshot accessed on
 2026-12-01. Only selected interfaces and documentation were inspected. No
 competitor was installed or run, so this is not a complete feature-by-feature
-comparison or a performance study. Full-text reviews now cover 3/8 listed
-papers; five papers remain abstract-level. The developer-report corpus remains
+comparison or a performance study. Full-text reviews now cover 5/8 listed
+papers; three papers remain abstract-level. The developer-report corpus remains
 uncollected. Research coverage is still partial.
 
 ## 1. Historical local findings (code + tests, snapshot `9fe0839`)
@@ -23,13 +23,13 @@ the [production-readiness board](../production-readiness.md).
 | 3 | Aggregate-skip in compare/metrics **[verified local]** | Raw glob + `KeyError` on stored aggregates. Fixed + tested | Bench robustness |
 | 4 | Empty-report guard **[verified local]** | Empty input exited 0 with empty table. Now exit 1 | Anti-gaming |
 
-## 2. Paper inventory (3/8 full-text reviewed)
+## 2. Paper inventory (5/8 full-text reviewed)
 
-The full-text rows below were checked against the linked arXiv HTML versions on
-2026-12-02. The remaining five papers have abstract-level notes only; their
+The full-text reviews below cite the arXiv versions used for each review.
+The remaining three papers have abstract-level notes only; their
 methods and experiment sections have not been reviewed.
 
-**Status: full-text reviewed (3/8); five papers remain abstract-level.**
+**Status: full-text reviewed (5/8); three papers remain abstract-level.**
 
 - **Meta-Harness** (arXiv:2603.28052, Lee et al., v1, 30 Mar 2026):
   **full text reviewed**. Its online text-classification result is +7.7 points
@@ -54,14 +54,14 @@ methods and experiment sections have not been reviewed.
   **full text reviewed**. The current v2 describes 300 tasks and one run per
   task/model/harness combination; its evaluation and sampling limits are
   detailed below.
-- **Harness-IF** (arXiv:2608.11727, Huang et al., 12 Aug 2026):
-  **abstract-level only**; reports lower accuracy on against-prior rules and
-  documents a precedence gap between instruction surfaces.
-- **SWE-agent** (arXiv:2405.15793, Yang et al., v3 Nov 2024):
-  **abstract-level only**; its agent-computer-interface results motivate
-  testing narrow, observable tool interactions.
+- **Harness-IF** (arXiv:2608.11727, Huang et al., v1, 12 Aug 2026):
+  **full text reviewed**. Across the 12 builds, rules that conflict with a
+  model's usual behavior were followed less reliably than the panel overall.
+- **SWE-agent** (arXiv:2405.15793, Yang et al., v3, 11 Nov 2024):
+  **full text reviewed**. On SWE-bench Lite, GPT-4 Turbo with SWE-agent
+  resolved more issues than the same model with the shell-only interface.
 
-The five abstract-only rows above are not used here to make claims about their
+The three abstract-only rows above are not used here to make claims about their
 full methodologies or limitations.
 
 ### Full-text reviews
@@ -200,7 +200,79 @@ search if it fails to improve held-out delivery per token/API cost.
 future retrieval source. Defer the optimizer until holdout separation,
 candidate limits, human promotion, and budget controls are enforceable.
 
-Full-text review coverage is 3/8. The remaining five papers above remain
+#### SWE-agent v3 — Yang et al., 11 Nov 2024
+
+Source: [arXiv:2405.15793 v3, sections 4–5 and Appendix E.3](https://arxiv.org/html/2405.15793v3).
+
+**Research question.** Does an interface designed for a coding agent help
+it resolve issues compared with a standard shell?
+
+**Setup.** The authors compare a custom search, view, and edit interface with
+non-interactive retrieval and an interactive shell. The headline Lite
+comparison uses GPT-4 Turbo on 300 issues. Each run has a USD 4 cap.
+
+**Findings.** The custom interface resolved 18.0% of Lite issues versus
+11.0% for shell-only. In a separate edit-tool ablation, the interface with
+lint feedback resolved 18.0%, compared with 15.0% without that feedback.
+
+**Limitations and confounders.** The lint ablation covers one model and
+benchmark split. The interface was tuned on development examples, and the
+shell comparison changes several features at once. Neither comparison
+shows that Gravitas needs its own editor.
+
+**Gravitas equivalent and cost.** Gravitas already has repository-aware
+validators and a reproduction workflow (see [ADR-0006](../adr/0006-verification.md)).
+A structured hint can reuse validator output without a new model call,
+but adds prompt tokens; testing it live still takes paired runs.
+
+**Falsifiable experiment.** On pinned, licensed syntax-repair tasks, compare
+raw validator output with the same output plus one next-action hint. Keep
+model, host, validator, and budget fixed. Count repeated invalid edits and
+final validator passes. Drop the hint if it does not reduce repeated
+invalid edits or if it lowers the pass rate.
+
+**Build/drop verdict.** Test the hint under #61 before changing the default
+workflow. Do not build a new editor from this evidence.
+
+#### Harness-IF v1 — Huang et al., 12 Aug 2026
+
+Source: [arXiv:2608.11727 v1, sections 3–5](https://arxiv.org/pdf/2608.11727v1).
+
+**Research question.** How reliably do coding agents follow instructions
+that conflict with their usual behavior, and does the instruction surface
+affect compliance?
+
+**Setup.** The main experiment uses 60 multi-turn coding tasks, 256 rules
+that received verdicts, and 12 model builds. It compares aggregate accuracy
+with accuracy on rules that differ from each build's measured default.
+
+**Findings.** Every build scored lower on that subset; the mean gap was
+5.81 percentage points. The direction survived common-support and
+deterministic-only checks. This supports tracking specific rule violations
+rather than inferring compliance from an overall score.
+
+**Limitations and confounders.** An LLM judge was involved in 86.8% of
+verdict rows, and a judge swap changed individual labels. Adjacent model
+rankings were not resolved. The separate deterministic pilot uses four
+synthetic conflict pairs; it does not establish universal precedence
+across hosts.
+
+**Gravitas equivalent and cost.** Required validators and the completion
+gate already check explicit criteria. Begin with a local deterministic
+fixture; a live comparison would add paired model runs and fixture upkeep.
+
+**Falsifiable experiment.** Use a harmless documentation task with an
+explicit output requirement. Compare prose-only instructions with the same
+instructions backed by an existing validator. First check labeled passing and failing fixtures for misses and false
+rejections. If that works, compare omissions and false rejections in paired
+runs with the same model, host, and budget. Drop the check if it does not
+reduce omissions without introducing false rejections.
+
+**Build/drop verdict.** Keep narrow executable checks for observable
+requirements. Do not build a general instruction-precedence layer or add
+model rankings from this paper.
+
+Full-text review coverage is 5/8. The remaining three papers above remain
 abstract-level. Further unread research topics include the scaling agentic
 verifier (PMLR v306), tool-augmented reasoning, search-based repair,
 test-time compute allocation, differential/metamorphic testing, hierarchical

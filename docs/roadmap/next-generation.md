@@ -77,7 +77,7 @@ is complete.
 
 ## Research / replication tasks
 - [ ] #64 Harness-engineering literature verification pass (full-text reviews
-  for 3/8 papers are recorded; five remain abstract-level).
+  for 5/8 papers are recorded; three remain abstract-level).
 - [ ] #72 Competitor teardown with pinned commits (reuse arXiv:2609.00006 taxonomy).
 - [ ] #73 Developer-report corpus (anecdotal/reproduced/corroborated).
 

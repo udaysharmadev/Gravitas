@@ -13,14 +13,14 @@ they are not estimates for Gravitas tasks.
 ## Registry and canaries
 
 [`benchmarks/tasks-registry.json`](../benchmarks/tasks-registry.json) covers the
-48 task IDs in `benchmarks/manifest.yaml`. `task_hash` covers the exact task
+49 task IDs in `benchmarks/manifest.yaml`. `task_hash` covers the exact task
 YAML bytes, `validator_hash` covers the generated hidden-validator source,
 and `added_date` comes from the task file's first Git addition. Each task has
 an individual `gravitas-bench-canary-<uuid>` marker in its task source and
 generated post-trajectory validator. CI materializes every solver fixture and
 fails if the corresponding marker appears in any solver-visible file.
 
-Seven source pins refer to Gravitas commits; one refers to
+Eight source pins refer to Gravitas commits; one refers to
 [`sindresorhus/escape-string-regexp`](https://github.com/sindresorhus/escape-string-regexp)
 at its declared commit. The audit resolves pins and checks their declared MIT
 license files. For the other 40 task IDs, repository, starting commit, and
