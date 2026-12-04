@@ -189,14 +189,14 @@ def run_sandboxed_process(
     env["PYTHONDONTWRITEBYTECODE"] = "1"
 
     start = time.monotonic()
+    result_fd, result_name = tempfile.mkstemp(prefix="gravitas-adv-result-")
+    os.close(result_fd)
+    result_path = Path(result_name)
     with ExitStack() as stack:
+        stack.callback(lambda: result_path.unlink(missing_ok=True))
         out_f = stack.enter_context(tempfile.TemporaryFile())
         err_f = stack.enter_context(tempfile.TemporaryFile())
-        result_f = stack.enter_context(tempfile.TemporaryFile())
-        result_fd = result_f.fileno()
-        os.set_inheritable(result_fd, True)
-        env["GRAVITAS_RESULT_FD"] = str(result_fd)
-        inherited_fds = {"pass_fds": (result_fd,)} if os.name == "posix" else {"close_fds": False}
+        env["GRAVITAS_RESULT_PATH"] = str(result_path)
         proc = subprocess.Popen(
             command,
             cwd=cwd,
@@ -205,7 +205,6 @@ def run_sandboxed_process(
             stderr=err_f,
             shell=False,
             start_new_session=(os.name == "posix"),
-            **inherited_fds,
         )
 
         def kill_group() -> None:
@@ -238,8 +237,11 @@ def run_sandboxed_process(
         combined = raw_out + raw_err
         truncated = len(combined) > output_cap
         capped = combined[:output_cap].decode("utf-8", errors="replace")
-        result_f.seek(0)
-        raw_result = result_f.read(output_cap + 1)
+        try:
+            with result_path.open("rb") as result_f:
+                raw_result = result_f.read(output_cap + 1)
+        except FileNotFoundError:
+            raw_result = b""
         result_truncated = len(raw_result) > output_cap
         result = raw_result[:output_cap].decode("utf-8", errors="replace")
 
@@ -271,11 +273,12 @@ import sys
 import urllib.request
 
 SANDBOX_ROOT = pathlib.Path(os.environ["GRAVITAS_SANDBOX_ROOT"]).resolve()
-_RESULT_FD = int(os.environ.pop("GRAVITAS_RESULT_FD"))
-_WRITE_RESULT = os.write
+_RESULT_PATH = pathlib.Path(os.environ.pop("GRAVITAS_RESULT_PATH"))
+_OPEN_PRIVATE_RESULT = builtins.open
 
 def _emit_result(payload):
-    _WRITE_RESULT(_RESULT_FD, json.dumps(payload, separators=(",", ":")).encode("utf-8"))
+    with _OPEN_PRIVATE_RESULT(_RESULT_PATH, "w", encoding="utf-8") as result_file:
+        result_file.write(json.dumps(payload, separators=(",", ":")))
 
 # --- No-network policy guard (Python-level; documented limit) ---
 def _deny_network(*args, **kwargs):
