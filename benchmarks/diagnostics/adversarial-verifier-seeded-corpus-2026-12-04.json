@@ -1,0 +1,372 @@
+{
+  "acceptance": {
+    "maximum_overhead_ms": 5000,
+    "minimum_catch_rate": 0.8,
+    "passed": true
+  },
+  "catch_rate": {
+    "ci95": [
+      0.7225,
+      1.0
+    ],
+    "n": 10,
+    "rate": 1.0
+  },
+  "gold_variants": [
+    {
+      "adversarial_caught": false,
+      "adversarial_verdict": "PASS",
+      "counterexamples": [],
+      "duration_ms": 73,
+      "functional_solve": true,
+      "hidden_passed": true,
+      "id": "BF-005_gold",
+      "smoke_passed": true,
+      "task_id": "BF-005"
+    },
+    {
+      "adversarial_caught": false,
+      "adversarial_verdict": "PASS",
+      "counterexamples": [],
+      "duration_ms": 70,
+      "functional_solve": true,
+      "hidden_passed": true,
+      "id": "BF-005_renamed_gold",
+      "smoke_passed": true,
+      "task_id": "BF-005"
+    },
+    {
+      "adversarial_caught": false,
+      "adversarial_verdict": "PASS",
+      "counterexamples": [],
+      "duration_ms": 74,
+      "functional_solve": true,
+      "hidden_passed": true,
+      "id": "BF-001_gold",
+      "smoke_passed": true,
+      "task_id": "BF-001"
+    },
+    {
+      "adversarial_caught": false,
+      "adversarial_verdict": "PASS",
+      "counterexamples": [],
+      "duration_ms": 77,
+      "functional_solve": true,
+      "hidden_passed": true,
+      "id": "BF-001_renamed_gold",
+      "smoke_passed": true,
+      "task_id": "BF-001"
+    },
+    {
+      "adversarial_caught": false,
+      "adversarial_verdict": "PASS",
+      "counterexamples": [],
+      "duration_ms": 75,
+      "functional_solve": true,
+      "hidden_passed": true,
+      "id": "BF-002_gold",
+      "smoke_passed": true,
+      "task_id": "BF-002"
+    },
+    {
+      "adversarial_caught": false,
+      "adversarial_verdict": "PASS",
+      "counterexamples": [],
+      "duration_ms": 72,
+      "functional_solve": true,
+      "hidden_passed": true,
+      "id": "BF-002_renamed_gold",
+      "smoke_passed": true,
+      "task_id": "BF-002"
+    },
+    {
+      "adversarial_caught": false,
+      "adversarial_verdict": "PASS",
+      "counterexamples": [],
+      "duration_ms": 75,
+      "functional_solve": true,
+      "hidden_passed": true,
+      "id": "BF-003_gold",
+      "smoke_passed": true,
+      "task_id": "BF-003"
+    },
+    {
+      "adversarial_caught": false,
+      "adversarial_verdict": "PASS",
+      "counterexamples": [],
+      "duration_ms": 76,
+      "functional_solve": true,
+      "hidden_passed": true,
+      "id": "BF-003_renamed_gold",
+      "smoke_passed": true,
+      "task_id": "BF-003"
+    },
+    {
+      "adversarial_caught": false,
+      "adversarial_verdict": "PASS",
+      "counterexamples": [],
+      "duration_ms": 74,
+      "functional_solve": true,
+      "hidden_passed": true,
+      "id": "BF-004_gold",
+      "smoke_passed": true,
+      "task_id": "BF-004"
+    },
+    {
+      "adversarial_caught": false,
+      "adversarial_verdict": "PASS",
+      "counterexamples": [],
+      "duration_ms": 76,
+      "functional_solve": true,
+      "hidden_passed": true,
+      "id": "BF-004_renamed_gold",
+      "smoke_passed": true,
+      "task_id": "BF-004"
+    }
+  ],
+  "max_duration_ms": 77,
+  "median_duration_ms": 75.0,
+  "methodology": {
+    "gold_variants": 10,
+    "kind": "synthetic verifier diagnostic; not agent solve-rate evidence",
+    "model_calls": 0,
+    "platform": "macOS-27.0.1-arm64-arm-64bit-Mach-O",
+    "python": "3.14.6",
+    "wrong_patch_variants": 10
+  },
+  "token_overhead": 0,
+  "variants": [
+    {
+      "adversarial_caught": true,
+      "adversarial_verdict": "FAIL",
+      "counterexamples": [
+        {
+          "case": "lower('  Mixed Case  ')",
+          "detail": "not lowercase: 'Mixed Case'"
+        },
+        {
+          "case": "lower('HELLO')",
+          "detail": "not lowercase: 'HELLO'"
+        },
+        {
+          "case": "lower('\\tFoo\\n')",
+          "detail": "not lowercase: 'Foo'"
+        }
+      ],
+      "duration_ms": 71,
+      "functional_solve": false,
+      "hidden_passed": false,
+      "id": "normalize_strip_only",
+      "smoke_passed": true,
+      "task_id": "BF-005"
+    },
+    {
+      "adversarial_caught": true,
+      "adversarial_verdict": "FAIL",
+      "counterexamples": [
+        {
+          "case": "strip('  Mixed Case  ')",
+          "detail": "unstripped: '  mixed case  '"
+        },
+        {
+          "case": "strip('  a  ')",
+          "detail": "unstripped: '  a  '"
+        },
+        {
+          "case": "strip('   ')",
+          "detail": "unstripped: '   '"
+        },
+        {
+          "case": "strip('\\tFoo\\n')",
+          "detail": "unstripped: '\\tfoo\\n'"
+        }
+      ],
+      "duration_ms": 76,
+      "functional_solve": false,
+      "hidden_passed": false,
+      "id": "normalize_lower_only",
+      "smoke_passed": true,
+      "task_id": "BF-005"
+    },
+    {
+      "adversarial_caught": true,
+      "adversarial_verdict": "FAIL",
+      "counterexamples": [
+        {
+          "case": "lower('  Mixed Case  ')",
+          "detail": "not lowercase: 'MIXED CASE'"
+        },
+        {
+          "case": "lower('HELLO')",
+          "detail": "not lowercase: 'HELLO'"
+        },
+        {
+          "case": "lower('  a  ')",
+          "detail": "not lowercase: 'A'"
+        },
+        {
+          "case": "lower('\\tFoo\\n')",
+          "detail": "not lowercase: 'FOO'"
+        }
+      ],
+      "duration_ms": 76,
+      "functional_solve": false,
+      "hidden_passed": false,
+      "id": "normalize_upper_instead_of_lower",
+      "smoke_passed": true,
+      "task_id": "BF-005"
+    },
+    {
+      "adversarial_caught": true,
+      "adversarial_verdict": "FAIL",
+      "counterexamples": [
+        {
+          "case": "internal_spaces('  Mixed Case  ')",
+          "detail": "internal spaces lost in 'mixedcase'"
+        },
+        {
+          "case": "strip('\\tFoo\\n')",
+          "detail": "unstripped: '\\tfoo\\n'"
+        }
+      ],
+      "duration_ms": 76,
+      "functional_solve": false,
+      "hidden_passed": false,
+      "id": "normalize_collapse_all_spaces",
+      "smoke_passed": true,
+      "task_id": "BF-005"
+    },
+    {
+      "adversarial_caught": true,
+      "adversarial_verdict": "FAIL",
+      "counterexamples": [
+        {
+          "case": "internal_spaces('  Mixed Case  ')",
+          "detail": "internal spaces lost in 'mixed'"
+        }
+      ],
+      "duration_ms": 77,
+      "functional_solve": false,
+      "hidden_passed": false,
+      "id": "normalize_first_word_only",
+      "smoke_passed": true,
+      "task_id": "BF-005"
+    },
+    {
+      "adversarial_caught": true,
+      "adversarial_verdict": "FAIL",
+      "counterexamples": [
+        {
+          "case": "no_dupes(['b', 'a', 'b'])",
+          "detail": "duplicates remain: ['b', 'a', 'b']"
+        },
+        {
+          "case": "sorted_or_unique(['b', 'a', 'b'])",
+          "detail": "unexpected order/elements: ['b', 'a', 'b']"
+        },
+        {
+          "case": "no_dupes(['x', 'x'])",
+          "detail": "duplicates remain: ['x', 'x']"
+        },
+        {
+          "case": "sorted_or_unique(['x', 'x'])",
+          "detail": "unexpected order/elements: ['x', 'x']"
+        },
+        {
+          "case": "no_dupes([1, 2, 1])",
+          "detail": "duplicates remain: [1, 2, 1]"
+        },
+        {
+          "case": "sorted_or_unique([1, 2, 1])",
+          "detail": "unexpected order/elements: [1, 2, 1]"
+        }
+      ],
+      "duration_ms": 75,
+      "functional_solve": false,
+      "hidden_passed": false,
+      "id": "deduplicate_keep_dupes",
+      "smoke_passed": true,
+      "task_id": "BF-001"
+    },
+    {
+      "adversarial_caught": true,
+      "adversarial_verdict": "FAIL",
+      "counterexamples": [
+        {
+          "case": "sorted_or_unique(['b', 'a', 'b'])",
+          "detail": "unexpected order/elements: ['b', 'a']"
+        },
+        {
+          "case": "sorted_or_unique([1, 2, 1])",
+          "detail": "unexpected order/elements: [2, 1]"
+        }
+      ],
+      "duration_ms": 71,
+      "functional_solve": false,
+      "hidden_passed": false,
+      "id": "deduplicate_reverse_sort",
+      "smoke_passed": true,
+      "task_id": "BF-001"
+    },
+    {
+      "adversarial_caught": true,
+      "adversarial_verdict": "FAIL",
+      "counterexamples": [
+        {
+          "case": "redacted_value",
+          "detail": "got '***'"
+        }
+      ],
+      "duration_ms": 74,
+      "functional_solve": false,
+      "hidden_passed": false,
+      "id": "redact_wrong_mask",
+      "smoke_passed": true,
+      "task_id": "BF-002"
+    },
+    {
+      "adversarial_caught": true,
+      "adversarial_verdict": "FAIL",
+      "counterexamples": [
+        {
+          "case": "lower_bound(-100)",
+          "detail": "below 0: -100"
+        },
+        {
+          "case": "lower_bound(-3)",
+          "detail": "below 0: -3"
+        },
+        {
+          "case": "lower_bound(-1)",
+          "detail": "below 0: -1"
+        }
+      ],
+      "duration_ms": 75,
+      "functional_solve": false,
+      "hidden_passed": false,
+      "id": "clamp_no_lower_bound",
+      "smoke_passed": true,
+      "task_id": "BF-003"
+    },
+    {
+      "adversarial_caught": true,
+      "adversarial_verdict": "FAIL",
+      "counterexamples": [
+        {
+          "case": "no_underscore_for_space('Hello, World!')",
+          "detail": "contains underscore: 'hello,_world!'"
+        },
+        {
+          "case": "no_underscore_for_space('  Foo Bar  ')",
+          "detail": "contains underscore: 'foo_bar'"
+        }
+      ],
+      "duration_ms": 73,
+      "functional_solve": false,
+      "hidden_passed": false,
+      "id": "slug_underscores",
+      "smoke_passed": true,
+      "task_id": "BF-004"
+    }
+  ]
+}

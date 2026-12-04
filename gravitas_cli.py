@@ -649,6 +649,33 @@ def cmd_edge_cases(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_adversarial_verify(args: argparse.Namespace) -> int:
+    try:
+        from adversarial_verifier import adversarial_verify
+    except ModuleNotFoundError:
+        print(json.dumps({"error": f"runtime assets not found under {ROOT}; reinstall gravitas or run from a checkout"}))
+        return 1
+    try:
+        seeds = json.loads(args.seeds) if args.seeds else None
+    except json.JSONDecodeError as error:
+        print(json.dumps({"error": f"seeds is not valid JSON: {error}"}))
+        return 1
+    result = adversarial_verify(
+        Path(args.cwd).resolve(),
+        args.target,
+        function_name=args.function,
+        property_kind=args.property_kind,
+        seeds=seeds,
+        enabled=True if args.enable else None,
+        timeout=args.timeout,
+        output_cap=args.output_cap,
+    )
+    print(json.dumps(result, indent=2))
+    if result.get("verdict") == "FAIL":
+        return 1
+    return 0
+
+
 OPENCODE_TOOL_MAP = {
     "read": ("view_file", lambda a: {"AbsolutePath": a.get("filePath", a.get("path", ""))}),
     "edit": ("write_to_file", lambda a: {"TargetFile": a.get("filePath", a.get("path", ""))}),
@@ -1074,6 +1101,16 @@ def main() -> int:
     edge = sub.add_parser("edge-cases", help="Expand seed values into deterministic boundary variants")
     edge.add_argument("--seeds", default="[]", help="JSON array of seed values")
     edge.set_defaults(func=cmd_edge_cases)
+    adv = sub.add_parser("adversarial-verify", help="Opt-in boundary/property checks in a disposable sandbox")
+    adv.add_argument("--cwd", default=".", help="Workspace root containing target file")
+    adv.add_argument("--target", required=True, help="Relative path to target Python file")
+    adv.add_argument("--function", default="transform", help="Target function name")
+    adv.add_argument("--property-kind", default="generic", help="Property family (generic, normalize, deduplicate, redact, clamp, slug)")
+    adv.add_argument("--seeds", default="", help="Optional JSON array of seed values")
+    adv.add_argument("--enable", action="store_true", help="Explicit opt-in flag (or set GRAVITAS_ADVERSARIAL_VERIFY=1)")
+    adv.add_argument("--timeout", type=int, default=10, help="Wall-clock timeout in seconds")
+    adv.add_argument("--output-cap", type=int, default=4000, help="Max captured stdout+stderr bytes")
+    adv.set_defaults(func=cmd_adversarial_verify)
     guard = sub.add_parser("guard", help="Policy decision for a host envelope (used by the OpenCode plugin shim)")
     guard.add_argument("--envelope", default="", help="HostEnvelope JSON; reads stdin when empty")
     guard.add_argument("--contract", default="", help="Workspace contract JSON path (default: .gravitas/opencode-contract.json)")
