@@ -1,11 +1,11 @@
 """Legacy required_validators must match exactly, not by substring."""
 import json
 import shlex
-import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from test_runtime import run_script
 
 ROOT = Path(__file__).parents[1]
 sys.path.insert(0, str(ROOT / "plugins/gravitas-antigravity/scripts"))
@@ -36,14 +36,6 @@ class LegacyRequirementMatchTests(unittest.TestCase):
                 self.assertFalse(legacy_requirement_met("pytest", {"command": command}))
         self.assertFalse(legacy_requirement_met("", {"command": ["x"]}))
         self.assertFalse(legacy_requirement_met(None, {"command": ["x"]}))
-
-
-def run_script(name, payload, *args, cwd):
-    return subprocess.run(
-        [sys.executable, str(ROOT / "plugins/gravitas-antigravity/scripts" / name), *args],
-        input=json.dumps(payload) if payload is not None else None,
-        text=True, capture_output=True, cwd=cwd, check=False,
-    )
 
 
 class StopGateLegacyValidatorTests(unittest.TestCase):

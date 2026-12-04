@@ -76,12 +76,23 @@ WRITE_TOOLS = frozenset({
     "write_to_file", "replace_file_content", "multi_replace_file_content",
 })
 
+#: Antigravity collaboration tools. They are visible to policy and to the
+#: child-session lifecycle, but they do not mutate the workspace by themselves.
+DELEGATE_TOOLS = frozenset({"invoke_subagent"})
+TASK_TOOLS = frozenset({
+    "define_subagent", "manage_subagents", "manage_task", "send_message",
+    "schedule", "ask_permission", "list_permissions",
+})
+
 #: Aliases observed on real hosts (fixture-pinned in tests/fixtures/).
 #: Unknown tool names normalize to kind "other": visible, never gated.
 TOOL_ALIASES = {
     "edit_file": "write_to_file",
     "write_file": "write_to_file",
     "create_file": "write_to_file",
+    "invoke_subagents": "invoke_subagent",
+    "browser_subagent": "invoke_subagent",
+    "browser_subagents": "invoke_subagent",
 }
 
 SHELL_TOOLS = frozenset({"run_command"})
@@ -97,6 +108,10 @@ def target_file(tool: str, args: dict) -> str:
         return str(args.get("AbsolutePath", args.get("absolute_path", "")))
     if tool == "list_dir":
         return str(args.get("DirectoryPath", args.get("directory_path", "")))
+    if tool == "grep_search":
+        return str(args.get("SearchPath", args.get("search_path", "")))
+    if tool == "find_by_name":
+        return str(args.get("SearchDirectory", args.get("search_directory", "")))
     return str(args.get("TargetFile", args.get("target_file", "")))
 
 
@@ -804,6 +819,12 @@ def normalize(tool: str, args: dict, *, host_metadata: dict | None = None) -> Ac
                       raw_command=command, mutation=result["mutation"],
                       network_target="network" if result.get("network") else "",
                       host_metadata={**meta, "shell_reason": result.get("reason", "")})
+    if tool in DELEGATE_TOOLS:
+        return Action(kind="other", tool=tool, mutation="none",
+                      host_metadata={**meta, "delegation": True})
+    if tool in TASK_TOOLS:
+        return Action(kind="other", tool=tool, mutation="none",
+                      host_metadata={**meta, "task_control": True})
     return Action(kind="other", tool=tool, mutation="none", host_metadata=meta)
 
 
@@ -850,14 +871,15 @@ UNICODE_INSENSITIVE_FS = sys.platform == "darwin"
 
 def canonical_path(raw: str, roots: list[Path] | None = None, *,
                    windows: bool | None = None) -> Path:
-    """Record-time path identity: absolute, lexical-normalized, and symlink-aware.
+    """Record-time path identity: absolute and realpath-resolved.
 
-    Relative paths join the first workspace root (cwd when none). ``.`` and
-    ``..`` are folded lexically so the original case and Unicode remain visible
-    to scope checks, while symlinks still resolve to their target. A plain path
-    on a case-insensitive volume should not be silently rewritten to a different
-    case just because the filesystem folds it; :func:`path_key` does the
-    compare-time folding instead.
+    Relative paths join the first workspace root (cwd when none). ``.``,
+    ``..`` and symlinks resolve against the filesystem, so an escape stays
+    visible to scope checks. Case and Unicode form are preserved:
+    :func:`path_key` folds them for comparison only, because a folded
+    path can name a different file on a sensitive volume. ``\\`` is a
+    separator only under Windows semantics; on POSIX it is a filename
+    character.
     """
     text = str(raw)
     if os.name == "nt" if windows is None else windows:
@@ -865,11 +887,7 @@ def canonical_path(raw: str, roots: list[Path] | None = None, *,
     path = Path(text)
     if not path.is_absolute():
         path = (roots[0] if roots else Path.cwd()) / path
-
-    lexical = Path(os.path.abspath(os.path.normpath(str(path))))
-    if path.is_symlink() or any(parent.is_symlink() for parent in path.parents):
-        return lexical.resolve(strict=False)
-    return lexical
+    return path.resolve(strict=False)
 
 
 @lru_cache(maxsize=None)

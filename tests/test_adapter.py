@@ -42,6 +42,21 @@ class AntigravityFixtureTests(unittest.TestCase):
         self.assertEqual(action.kind, "write")
         self.assertEqual(action.paths, ["src/app.py"])
 
+    def test_hook_field_alias_fixture_matrix(self):
+        cases = load("aliases.json")
+        self.assertEqual([case["id"] for case in cases], ["camelCase", "legacy"])
+        results = []
+        for case in cases:
+            envelope, action = antigravity_envelope(case["payload"])
+            results.append((envelope, action))
+        for envelope, action in results:
+            self.assertEqual(envelope.tool, "view_file")
+            self.assertEqual(envelope.args, {"AbsolutePath": "src/app.py"})
+            self.assertEqual(envelope.workspace_roots, ["/repo"])
+            self.assertEqual(envelope.conversation_id, "session-a")
+            self.assertEqual(envelope.event, "PreToolUse")
+            self.assertEqual(action.kind, "read")
+
     def test_posttooluse_shape(self):
         payload = load("posttooluse.json")
         envelope, action = antigravity_envelope(payload)
@@ -102,6 +117,19 @@ class BundleSurfaceTests(unittest.TestCase):
             self.assertTrue(description, skill)
             self.assertLessEqual(
                 len(" ".join(description.group(1).split())), 1024, skill)
+
+    def test_native_agents_have_loadable_metadata(self):
+        import yaml
+        agents = sorted((self.plugin() / "agents").glob("*.md"))
+        self.assertEqual(len(agents), 3)
+        for agent in agents:
+            with self.subTest(agent=agent.name):
+                text = agent.read_text(encoding="utf-8")
+                self.assertTrue(text.startswith("---\n"), agent.name)
+                metadata = yaml.safe_load(text.split("---", 2)[1])
+                self.assertEqual(metadata["name"], agent.stem)
+                self.assertTrue(metadata["description"].strip())
+                self.assertLessEqual(len(metadata["description"]), 1024)
 
     def test_rule_frontmatter(self):
         for rule in (self.plugin() / "rules").glob("*.md"):

@@ -17,6 +17,7 @@ Say: `Use Gravitas to fix this bug and verify the result.`
 ```bash
 git clone --depth 1 https://github.com/udaysharmadev/Gravitas.git
 cd Gravitas
+python3 -m pip install --user 'jsonschema>=4.0.0'
 bash scripts/build-native-bundle.sh
 agy plugin install "$PWD/dist/gravitas-antigravity"
 agy plugin validate "$PWD/dist/gravitas-antigravity"
@@ -44,3 +45,7 @@ gravitas validators --root . --depth targeted    # discovered validators
 ```
 
 Next: `docs/concepts.md` for the model, `docs/hosts.md` for host differences.
+Export and verify completion receipts with `gravitas proof`; see
+`docs/proof.md` for status meanings and the stale-evidence demonstration.
+Use `gravitas doctor --root <project>` for host versions, installed components,
+enabled capabilities, and actionable setup notes; see `docs/doctor.md`.

@@ -90,6 +90,7 @@ def cmd_report(args):
         return 2
 
     compare = _load_runner_module("compare").compare
+    compare_all_pairs = _load_runner_module("compare").compare_all_pairs
     aggregate = _load_runner_module("metrics").aggregate
     write_report = _load_runner_module("report").write_report
     validate_episodes = _load_runner_module("validate").validate_episodes
@@ -105,15 +106,26 @@ def cmd_report(args):
     if not episodes:
         print(f"Episode validation failed: no valid episodes in {episodes_dir}", file=sys.stderr)
         return 2
+    if args.all_pairs and (args.baseline or args.treatment):
+        print("Report failed: --all-pairs cannot be combined with --baseline or --treatment", file=sys.stderr)
+        return 2
+    if bool(args.baseline) != bool(args.treatment):
+        print("Report failed: --baseline and --treatment must be supplied together", file=sys.stderr)
+        return 2
     summary = aggregate(episodes)
-    comparisons = []
-    if args.baseline and args.treatment:
-        comparisons = [compare(episodes, args.baseline, args.treatment)]
     out = Path(args.out)
     meta = {"dataset": str(episodes_dir), "invalid_episodes": invalid,
-            "models": f"{args.baseline} vs {args.treatment}"}
-    report_path, csv_path = write_report(summary, comparisons, out, meta=meta,
-                                         publish=args.publish, episodes=episodes)
+            "all_pairs": bool(args.all_pairs),
+            "models": "all valid configurations (descriptive all-pairs matrix)" if args.all_pairs
+            else (f"{args.baseline} vs {args.treatment}" if args.baseline else "unspecified")}
+    try:
+        comparisons = (compare_all_pairs(episodes) if args.all_pairs else
+                       [compare(episodes, args.baseline, args.treatment)] if args.baseline else [])
+        report_path, csv_path = write_report(summary, comparisons, out, meta=meta,
+                                             publish=args.publish, episodes=episodes)
+    except (OSError, ValueError) as error:
+        print(f"Report failed: {error}", file=sys.stderr)
+        return 2
     print(f"Wrote {report_path} and {csv_path}")
     return 0
 
@@ -136,6 +148,8 @@ def main(argv=None):
     report.add_argument("--out", required=True)
     report.add_argument("--baseline", default="")
     report.add_argument("--treatment", default="")
+    report.add_argument("--all-pairs", action="store_true",
+                        help="render every valid configuration pair as a descriptive matrix")
     report.add_argument("--publish", action="store_true")
     args = parser.parse_args(argv)
     if args.command == "doctor":

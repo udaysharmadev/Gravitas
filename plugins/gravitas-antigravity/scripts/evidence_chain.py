@@ -10,7 +10,12 @@ import hashlib
 import json
 import os
 import stat
+import tempfile
+import threading
+import time
+from contextlib import contextmanager
 from datetime import datetime, timezone
+from functools import lru_cache
 from pathlib import Path
 
 
@@ -20,6 +25,17 @@ def canonical_json(value: object) -> str:
 
 def sha256(value: object) -> str:
     return hashlib.sha256(canonical_json(value).encode("utf-8")).hexdigest()
+
+
+def native_operation_id(conversation: str, step: object, tool: str, args: dict) -> str | None:
+    """Identify a native call without retaining its potentially sensitive arguments."""
+    if not conversation or type(step) is not int or step < 0:
+        return None
+    return sha256({"conversation": conversation, "step": step, "tool": tool, "args": args})
+
+
+# Compatibility for callers that used the earlier file-only helper.
+native_file_operation_id = native_operation_id
 
 
 def file_sha256(path: Path) -> str | None:
@@ -38,6 +54,60 @@ def file_sha256(path: Path) -> str | None:
 
 def _session_key(session_dir: Path) -> str:
     return hashlib.sha256(str(session_dir.resolve()).encode("utf-8")).hexdigest()
+
+
+_EVIDENCE_THREAD_LOCKS: dict[str, threading.Lock] = {}
+_EVIDENCE_THREAD_LOCKS_GUARD = threading.Lock()
+
+
+def _thread_lock_for(session_dir: Path) -> threading.Lock:
+    key = os.path.normcase(str(session_dir.resolve()))
+    with _EVIDENCE_THREAD_LOCKS_GUARD:
+        lock = _EVIDENCE_THREAD_LOCKS.get(key)
+        if lock is None:
+            lock = threading.Lock()
+            _EVIDENCE_THREAD_LOCKS[key] = lock
+        return lock
+
+
+@contextmanager
+def _evidence_lock(session_dir: Path):
+    """Serialize ledger and anchor operations through a stable sidecar lock."""
+    session_dir = Path(session_dir)
+    with _thread_lock_for(session_dir):
+        with (session_dir / ".evidence.lock").open("a+b") as handle:
+            if os.name == "nt":
+                import errno
+                import msvcrt
+
+                handle.seek(0, os.SEEK_END)
+                if handle.tell() == 0:
+                    handle.write(b"\0")
+                    handle.flush()
+                deadline = time.monotonic() + 30.0
+                while True:
+                    handle.seek(0)
+                    try:
+                        msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+                        break
+                    except OSError as error:
+                        if (error.errno not in (errno.EACCES, errno.EDEADLK)
+                                or time.monotonic() >= deadline):
+                            raise
+                        time.sleep(0.01)
+                try:
+                    yield
+                finally:
+                    handle.seek(0)
+                    msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+            else:
+                import fcntl
+
+                fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+                try:
+                    yield
+                finally:
+                    fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
 
 
 def anchor_path(session_dir: Path) -> Path:
@@ -123,14 +193,47 @@ def _mark_anchor_pending(path: Path, event_hash: str, error: str) -> dict | None
     record.pop("event_hash", None)
     record["event_hash"] = sha256(record)
     lines[index] = canonical_json(record)
+    temporary = None
+    replaced = False
     try:
-        path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        descriptor, name = tempfile.mkstemp(
+            prefix=f".{path.name}.", suffix=".tmp", dir=path.parent
+        )
+        temporary = Path(name)
+        with os.fdopen(descriptor, "w", encoding="utf-8", newline="\n") as handle:
+            handle.write("\n".join(lines) + "\n")
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(temporary, path)
+        replaced = True
+        temporary = None
+        if os.name != "nt":
+            try:
+                directory_fd = os.open(
+                    path.parent, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0)
+                )
+                try:
+                    os.fsync(directory_fd)
+                finally:
+                    os.close(directory_fd)
+            except OSError:
+                # The replacement is already complete; some filesystems do
+                # not support syncing directory descriptors.
+                pass
     except OSError:
-        return None
+        if not replaced:
+            return None
+    finally:
+        if temporary is not None:
+            try:
+                temporary.unlink()
+            except OSError:
+                pass
     return record
 
 
 def _append_anchor(session_dir: Path, ledger_head: str) -> None:
+    """Append an anchor; callers must hold the session evidence lock."""
     key = _session_key(session_dir)
     path = anchor_path(session_dir)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -146,44 +249,21 @@ def _append_anchor(session_dir: Path, ledger_head: str) -> None:
             raise OSError(f"could not secure anchor file: {path}")
     with os.fdopen(descriptor, "a+", encoding="utf-8") as handle:
         handle.seek(0)
-        try:
-            import fcntl
-            fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
-        except (ImportError, OSError):
-            pass
-        try:
-            import msvcrt
-            if os.name == "nt":
-                msvcrt.locking(handle.fileno(), msvcrt.LK_LOCK, 1)
-        except (ImportError, OSError):
-            pass
-        try:
-            handle.seek(0)
-            records, error = _parse_anchor_records(handle.read(), key)
-            if error:
-                raise ValueError(error)
-            record = {
-                "session_key": key,
-                "sequence": len(records) + 1,
-                "ledger_head": ledger_head,
-                "previous_anchor_hash": records[-1]["anchor_hash"] if records else None,
-                "timestamp": datetime.now(timezone.utc).isoformat(),
-            }
-            record["anchor_hash"] = sha256(record)
-            handle.seek(0, os.SEEK_END)
-            handle.write(canonical_json(record) + "\n")
-            handle.flush()
-            os.fsync(handle.fileno())
-        finally:
-            try:
-                fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
-            except (NameError, OSError):
-                pass
-            try:
-                if os.name == "nt":
-                    msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
-            except (NameError, OSError):
-                pass
+        records, error = _parse_anchor_records(handle.read(), key)
+        if error:
+            raise ValueError(error)
+        record = {
+            "session_key": key,
+            "sequence": len(records) + 1,
+            "ledger_head": ledger_head,
+            "previous_anchor_hash": records[-1]["anchor_hash"] if records else None,
+            "timestamp": datetime.now(timezone.utc).isoformat(),
+        }
+        record["anchor_hash"] = sha256(record)
+        handle.seek(0, os.SEEK_END)
+        handle.write(canonical_json(record) + "\n")
+        handle.flush()
+        os.fsync(handle.fileno())
 
 
 def resolution_links(
@@ -284,7 +364,17 @@ def verified_resolution_records(session_dir: Path) -> dict[str, dict]:
     return resolution_records(evidence)
 
 
-def _last_event_hash(path: Path) -> str | None:
+def last_event_hash(path: Path) -> str | None:
+    if not path.parent.exists():
+        return None
+    with _evidence_lock(path.parent):
+        valid, reason = _verify_chain_unlocked(path)
+        if not valid:
+            raise ValueError(f"evidence ledger is invalid: {reason}")
+        return _last_event_hash_unlocked(path)
+
+
+def _last_event_hash_unlocked(path: Path) -> str | None:
     if not path.exists():
         return None
     last = None
@@ -299,8 +389,45 @@ def _last_event_hash(path: Path) -> str | None:
     return last
 
 
+@lru_cache(maxsize=1)
+def _evidence_validator():
+    """Load the canonical evidence schema from a checkout, install, or bundle."""
+    try:
+        import jsonschema
+    except ImportError as error:
+        raise ValueError("evidence schema validation requires the jsonschema package") from error
+
+    module_path = Path(__file__).resolve()
+    candidates = [
+        module_path.with_name("evidence.schema.json"),
+        module_path.parents[3] / "schemas" / "evidence.schema.json",
+    ]
+    schema_path = next((path for path in candidates if path.is_file()), None)
+    if schema_path is None:
+        raise ValueError("evidence schema is unavailable beside the runtime or in its installation")
+    try:
+        schema = json.loads(schema_path.read_text(encoding="utf-8"))
+        jsonschema.Draft7Validator.check_schema(schema)
+    except (OSError, json.JSONDecodeError, jsonschema.SchemaError) as error:
+        raise ValueError(f"evidence schema could not be loaded: {error}") from error
+    return jsonschema.Draft7Validator(
+        schema, format_checker=jsonschema.FormatChecker()
+    )
+
+
+def _validate_evidence_record(record: dict) -> None:
+    errors = sorted(
+        _evidence_validator().iter_errors(record),
+        key=lambda error: tuple(str(part) for part in error.absolute_path),
+    )
+    if errors:
+        error = errors[0]
+        location = "/" + "/".join(str(part) for part in error.absolute_path)
+        raise ValueError(f"evidence record schema violation at {location}: {error.message}")
+
+
 def append_evidence(session_dir: Path, entry: dict) -> dict:
-    """Atomically append a timestamped, hash-linked record on POSIX hosts.
+    """Append a timestamped, hash-linked record under the session lock.
 
     The ledger append is durable first; the user-local anchor follows. An
     anchor-store failure (read-only home, unsecurable directory, corrupt
@@ -310,37 +437,35 @@ def append_evidence(session_dir: Path, entry: dict) -> dict:
     """
     session_dir.mkdir(parents=True, exist_ok=True)
     path = session_dir / "evidence.jsonl"
-    path.touch(exist_ok=True)
-    # Advisory locking serializes competing hook processes on macOS/Linux.
-    with path.open("a+", encoding="utf-8") as handle:
-        try:
-            import fcntl
-            fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
-        except (ImportError, OSError):
-            pass
-        previous = _last_event_hash(path)
+    with _evidence_lock(session_dir):
+        path.touch(exist_ok=True)
+        valid, reason = _verify_chain_unlocked(path)
+        if not valid:
+            raise ValueError(f"refusing to append to invalid evidence ledger: {reason}")
+        previous = _last_event_hash_unlocked(path)
         record = dict(entry)
         record.setdefault("timestamp", datetime.now(timezone.utc).isoformat())
         record["previous_event_hash"] = previous
         hashed = dict(record)
         record["event_hash"] = sha256(hashed)
-        handle.write(canonical_json(record) + "\n")
-        handle.flush()
-        os.fsync(handle.fileno())
+        _validate_evidence_record(record)
+        with path.open("a", encoding="utf-8", newline="\n") as handle:
+            handle.write(canonical_json(record) + "\n")
+            handle.flush()
+            os.fsync(handle.fileno())
+        # Keep the ledger lock until the corresponding anchor or pending
+        # marker is durable. Otherwise concurrent writers can anchor heads
+        # out of order or append after a record before its hash is repaired.
         try:
-            fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
-        except (NameError, OSError):
-            pass
-    try:
-        _append_anchor(session_dir, record["event_hash"])
-    except (OSError, ValueError) as error:
-        patched = _mark_anchor_pending(path, record["event_hash"], str(error))
-        if patched is not None:
-            return patched
+            _append_anchor(session_dir, record["event_hash"])
+        except (OSError, ValueError) as error:
+            patched = _mark_anchor_pending(path, record["event_hash"], str(error))
+            if patched is not None:
+                record = patched
     return record
 
 
-def verify_chain(path: Path) -> tuple[bool, str]:
+def _verify_chain_unlocked(path: Path) -> tuple[bool, str]:
     """Verify all records that opt into the chain; legacy records remain valid."""
     previous = None
     if not path.exists():
@@ -365,7 +490,18 @@ def verify_chain(path: Path) -> tuple[bool, str]:
     return True, "chain valid"
 
 
-def verify_with_anchor(session_dir: Path) -> tuple[bool, str]:
+def verify_chain(path: Path) -> tuple[bool, str]:
+    """Verify a ledger while writers and repairs are excluded."""
+    if not path.parent.exists():
+        return True, "empty ledger"
+    try:
+        with _evidence_lock(path.parent):
+            return _verify_chain_unlocked(path)
+    except (OSError, UnicodeError) as error:
+        return False, f"evidence ledger lock or read failed ({error})"
+
+
+def _verify_with_anchor_unlocked(session_dir: Path) -> tuple[bool, str]:
     """Require every externally anchored head and the current ledger head to match.
 
     Fail-closed throughout: a broken anchor store, a pending anchor, or an
@@ -375,7 +511,7 @@ def verify_with_anchor(session_dir: Path) -> tuple[bool, str]:
     the whole prefix to the anchored head.
     """
     ledger_path = session_dir / "evidence.jsonl"
-    valid, reason = verify_chain(ledger_path)
+    valid, reason = _verify_chain_unlocked(ledger_path)
     if not valid:
         return valid, reason
 
@@ -413,7 +549,19 @@ def verify_with_anchor(session_dir: Path) -> tuple[bool, str]:
     return True, "chain valid; ledger head anchored"
 
 
-def backfill_anchors(session_dir: Path) -> tuple[bool, str]:
+def verify_with_anchor(session_dir: Path) -> tuple[bool, str]:
+    """Verify the ledger and its anchor as one serialized snapshot."""
+    session_dir = Path(session_dir)
+    if not session_dir.exists():
+        return True, "no anchored evidence"
+    try:
+        with _evidence_lock(session_dir):
+            return _verify_with_anchor_unlocked(session_dir)
+    except (OSError, UnicodeError) as error:
+        return False, f"evidence ledger lock or read failed ({error})"
+
+
+def _backfill_anchors_unlocked(session_dir: Path) -> tuple[bool, str]:
     """Anchor the current head of a pre-existing ledger into the local chain.
 
     Upgrade path for ledgers written before anchoring existed: verify the
@@ -423,7 +571,7 @@ def backfill_anchors(session_dir: Path) -> tuple[bool, str]:
     (fail-closed) instead of resetting history.
     """
     ledger_path = session_dir / "evidence.jsonl"
-    valid, reason = verify_chain(ledger_path)
+    valid, reason = _verify_chain_unlocked(ledger_path)
     if not valid:
         return False, reason
     entries = _hashed_entries(ledger_path)
@@ -445,3 +593,15 @@ def backfill_anchors(session_dir: Path) -> tuple[bool, str]:
         return False, (f"anchor backfill failed ({error}); "
                        "re-run once the anchor directory is writable")
     return True, "chain valid; ledger head anchored"
+
+
+def backfill_anchors(session_dir: Path) -> tuple[bool, str]:
+    """Backfill an anchor while excluding appends and other verifiers."""
+    session_dir = Path(session_dir)
+    if not session_dir.exists():
+        return True, "no anchored evidence"
+    try:
+        with _evidence_lock(session_dir):
+            return _backfill_anchors_unlocked(session_dir)
+    except (OSError, UnicodeError) as error:
+        return False, f"evidence ledger lock or read failed ({error})"

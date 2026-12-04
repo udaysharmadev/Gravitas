@@ -1,0 +1,5 @@
+{
+  "non_dict": [],
+  "toolCall_null": {"toolCall": null},
+  "args_string": {"toolCall": {"name": "write_to_file", "args": "src/app.py"}}
+}

@@ -7,11 +7,45 @@ newest unrelated session and the raw host identifier is not written to disk.
 from __future__ import annotations
 
 import hashlib
+import os
 from datetime import date
 from pathlib import Path
 
 
 SESSION_ROOT = Path(".gravitas") / "sessions"
+
+
+def enter_workspace(payload: object) -> None:
+    """Select the first host workspace before accessing relative runtime state.
+
+    Plugin hooks run from the plugin root, not the user's workspace. Legacy
+    payloads without workspace fields retain their current-directory behavior
+    only when they are not executing from that plugin root.
+    """
+    if not isinstance(payload, dict):
+        raise ValueError("hook payload must be an object")
+    if "workspacePaths" in payload:
+        roots = payload["workspacePaths"]
+    elif "workspace_paths" in payload:
+        roots = payload["workspace_paths"]
+    else:
+        if Path.cwd().resolve() == Path(__file__).resolve().parent.parent:
+            raise ValueError("plugin hook has no workspace paths")
+        return
+    if not isinstance(roots, list) or not roots:
+        raise ValueError("workspace paths must be a non-empty list")
+    resolved = []
+    for raw in roots:
+        if not isinstance(raw, str) or not raw or not Path(raw).is_absolute():
+            raise ValueError("workspace paths must be absolute directories")
+        try:
+            path = Path(raw).resolve(strict=True)
+        except (OSError, RuntimeError) as error:
+            raise ValueError("workspace path is unavailable") from error
+        if not path.is_dir():
+            raise ValueError("workspace path is not a directory")
+        resolved.append(path)
+    os.chdir(resolved[0])
 
 
 def conversation_key(payload: object) -> str | None:

@@ -1,0 +1,35 @@
+{
+  "version": 1,
+  "repository_url": "https://github.com/udaysharmadev/Gravitas",
+  "license": "MIT",
+  "license_sha256": "83669cc544d8b59d2887bf41df9b57fd118381a154a4c4b6969d7bf9c7e0e589",
+  "commit": "e6b9a5d11c5b8335008878c354b3a7263aae79f7",
+  "label_definition": "Selected direct Python imports of the target module; not an exhaustive relevance set.",
+  "cases": [
+    {
+      "id": "CTX-001",
+      "target": "plugins/gravitas-antigravity/scripts/gravitas_evidence.py",
+      "relevant": ["plugins/gravitas-antigravity/scripts/child_session.py", "plugins/gravitas-antigravity/scripts/post_invocation.py", "plugins/gravitas-antigravity/scripts/stop_gate.py", "tests/test_verification.py"]
+    },
+    {
+      "id": "CTX-002",
+      "target": "plugins/gravitas-antigravity/scripts/child_session.py",
+      "relevant": ["plugins/gravitas-antigravity/scripts/pre_tool.py", "plugins/gravitas-antigravity/scripts/post_tool.py", "plugins/gravitas-antigravity/scripts/session_start.py", "plugins/gravitas-antigravity/scripts/stop_gate.py"]
+    },
+    {
+      "id": "CTX-003",
+      "target": "plugins/gravitas-antigravity/scripts/session_context.py",
+      "relevant": ["plugins/gravitas-antigravity/scripts/pre_tool.py", "plugins/gravitas-antigravity/scripts/post_tool.py", "plugins/gravitas-antigravity/scripts/post_invocation.py", "plugins/gravitas-antigravity/scripts/stop_gate.py"]
+    },
+    {
+      "id": "CTX-004",
+      "target": "plugins/gravitas-antigravity/scripts/evidence_chain.py",
+      "relevant": ["plugins/gravitas-antigravity/scripts/validator_runner.py", "plugins/gravitas-antigravity/scripts/pre_tool.py", "plugins/gravitas-antigravity/scripts/stop_gate.py", "plugins/gravitas-antigravity/scripts/child_session.py"]
+    },
+    {
+      "id": "CTX-005",
+      "target": "plugins/gravitas-antigravity/scripts/gravitas_repo.py",
+      "relevant": ["plugins/gravitas-antigravity/scripts/impact_graph.py", "tests/test_context.py", "gravitas_cli.py"]
+    }
+  ]
+}

@@ -43,9 +43,14 @@ directory:
 ```bash
 git clone --depth 1 https://github.com/udaysharmadev/Gravitas.git
 cd Gravitas
+python3 -m pip install --user 'jsonschema>=4.0.0'
 bash scripts/build-native-bundle.sh
 agy plugin install "$PWD/dist/gravitas-antigravity"
 ```
+
+Native hook commands run with `python3`; install the declared JSON Schema
+runtime dependency into that same interpreter before enabling the plugin.
+The bundle carries Gravitas' evidence schema alongside the hook scripts.
 
 Validate the local bundle before installing, then confirm it is staged:
 

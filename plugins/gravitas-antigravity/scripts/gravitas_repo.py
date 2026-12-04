@@ -20,11 +20,13 @@ reasons. Scores are ordinal ranking heuristics, not calibrated weights.
 from __future__ import annotations
 
 import json
+import os
 import re
 import subprocess
-from pathlib import Path
+import tempfile
+from pathlib import Path, PurePosixPath
 
-INDEX_VERSION = 1
+INDEX_VERSION = 2
 INDEX_NAME = "repo-index.json"
 MAX_FILES = 20000
 GIT_LOG_COMMITS = 50
@@ -52,25 +54,37 @@ IMPORT_PATTERNS = (
 )
 
 
-def iter_source_files(root: Path):
+def iter_source_files(root: Path, *, status: dict | None = None):
+    root = root.resolve()
     count = 0
     for path in sorted(root.rglob("*")):
         if not path.is_file() or path.suffix not in SOURCE_SUFFIXES:
             continue
         if any(part in SKIP_PARTS for part in path.parts):
             continue
+        try:
+            if not path.resolve().is_relative_to(root):
+                continue
+        except (OSError, RuntimeError):
+            continue
         count += 1
         if count > MAX_FILES:
+            if status is not None:
+                status["truncated"] = True
             return
         yield path
 
 
-def read_text(path: Path) -> str:
+def read_text(path: Path, *, issues: list | None = None, relative: str = "") -> str:
     try:
         if path.stat().st_size > 1_000_000:
+            if issues is not None:
+                issues.append({"reason": "source-too-large", "path": relative})
             return ""
         return path.read_text(encoding="utf-8", errors="ignore")
     except OSError:
+        if issues is not None:
+            issues.append({"reason": "source-unreadable", "path": relative})
         return ""
 
 
@@ -144,13 +158,16 @@ def co_changed_pairs(root: Path) -> dict[str, dict[str, int]]:
 def build_index(root: Path) -> dict:
     root = root.resolve()
     files: dict[str, dict] = {}
-    for path in iter_source_files(root):
-        relative = str(path.relative_to(root))
-        text = read_text(path)
+    status: dict = {}
+    issues: list[dict] = []
+    for path in iter_source_files(root, status=status):
+        relative = path.relative_to(root).as_posix()
+        text = read_text(path, issues=issues, relative=relative)
         try:
             stat = path.stat()
             fingerprint = (stat.st_mtime_ns, stat.st_size)
         except OSError:
+            issues.append({"reason": "source-stat-unavailable", "path": relative})
             continue
         files[relative] = {
             "symbols": extract_symbols(text),
@@ -162,11 +179,13 @@ def build_index(root: Path) -> dict:
     for relative in files:
         stems.setdefault(Path(relative).stem, []).append(relative)
     index = {"version": INDEX_VERSION, "root": str(root), "files": files}
-    _attach_relations(index, root)
+    if status.get("truncated"):
+        issues.append({"reason": "source-file-limit"})
+    _attach_relations(index, root, issues)
     return index
 
 
-def _attach_relations(index: dict, root: Path) -> None:
+def _attach_relations(index: dict, root: Path, issues: list[dict]) -> None:
     files = index["files"]
     stems: dict[str, list[str]] = {}
     for relative in files:
@@ -179,7 +198,7 @@ def _attach_relations(index: dict, root: Path) -> None:
         info["imported_by"] = importers
         info["callers"] = sorted(importers)
     # Symbol references need file text; resolved in a second pass below.
-    texts = {relative: read_text(root / relative) for relative in files}
+    texts = {relative: read_text(root / relative, issues=issues, relative=relative) for relative in files}
     for relative, info in files.items():
         if info["symbols"]:
             pattern = re.compile(r"\b(?:" + "|".join(re.escape(s) for s in info["symbols"]) + r")\b")
@@ -200,6 +219,7 @@ def _attach_relations(index: dict, root: Path) -> None:
     for relative, info in files.items():
         bucket = pairs.get(relative, {})
         info["co_changed"] = sorted(bucket, key=lambda name: (-bucket[name], name))[:10]
+    index["limitations"] = [dict(items) for items in sorted({tuple(sorted(issue.items())) for issue in issues})]
 
 
 def configured_by(root: Path, relative: str) -> list[str]:
@@ -209,7 +229,7 @@ def configured_by(root: Path, relative: str) -> list[str]:
         try:
             for child in directory.iterdir():
                 if child.name in CONFIG_NAMES:
-                    found.append(str(child.relative_to(root)))
+                    found.append(child.relative_to(root).as_posix())
         except OSError:
             pass
         if directory == root or root not in directory.parents:
@@ -228,12 +248,35 @@ def load_index(root: Path) -> dict | None:
         return None
     try:
         index = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
+    except (OSError, UnicodeError, json.JSONDecodeError):
         return None
     if not isinstance(index, dict) or index.get("version") != INDEX_VERSION:
         return None
     if index.get("root") != str(root.resolve()):
         return None
+    files, limitations = index.get("files"), index.get("limitations")
+    if not isinstance(files, dict) or not isinstance(limitations, list):
+        return None
+    if any(not isinstance(item, dict) or not isinstance(item.get("reason"), str)
+           or not item["reason"] or ("path" in item and not isinstance(item["path"], str))
+           for item in limitations):
+        return None
+    list_fields = ("symbols", "imports", "imported_by", "callers", "tested_by", "configured_by", "co_changed")
+    for name, info in files.items():
+        if not isinstance(name, str) or not name:
+            return None
+        relative = PurePosixPath(name.replace("\\", "/"))
+        if relative.is_absolute() or not relative.parts or ".." in relative.parts:
+            return None
+        if not isinstance(info, dict) or not isinstance(info.get("test"), bool):
+            return None
+        fingerprint = info.get("fingerprint")
+        if (not isinstance(fingerprint, list) or len(fingerprint) != 2
+                or any(type(value) is not int for value in fingerprint) or fingerprint[1] < 0):
+            return None
+        if any(not isinstance(info.get(field), list)
+               or any(not isinstance(value, str) for value in info[field]) for field in list_fields):
+            return None
     return index
 
 
@@ -242,7 +285,17 @@ def refresh_index(root: Path, index: dict) -> dict:
     root = root.resolve()
     files = index.get("files", {})
     changed = False
+    status: dict = {}
+    issues: list[dict] = []
+    previous_issues = {issue.get("path") for issue in index.get("limitations", [])}
+    current = {p.relative_to(root).as_posix() for p in iter_source_files(root, status=status)}
+    if status.get("truncated"):
+        issues.append({"reason": "source-file-limit"})
     for relative in list(files):
+        if relative not in current:
+            del files[relative]
+            changed = True
+            continue
         path = root / relative
         try:
             stat = path.stat()
@@ -250,9 +303,10 @@ def refresh_index(root: Path, index: dict) -> dict:
         except OSError:
             del files[relative]
             changed = True
+            issues.append({"reason": "source-stat-unavailable", "path": relative})
             continue
-        if files[relative].get("fingerprint") != fingerprint:
-            text = read_text(path)
+        if files[relative].get("fingerprint") != fingerprint or relative in previous_issues:
+            text = read_text(path, issues=issues, relative=relative)
             files[relative].update({
                 "symbols": extract_symbols(text),
                 "imports": extract_imports(text),
@@ -260,19 +314,15 @@ def refresh_index(root: Path, index: dict) -> dict:
                 "fingerprint": fingerprint,
             })
             changed = True
-    current = {str(p.relative_to(root)) for p in iter_source_files(root)}
-    for relative in list(files):
-        if relative not in current:
-            del files[relative]
-            changed = True
     for relative in current:
         if relative not in files:
             path = root / relative
-            text = read_text(path)
+            text = read_text(path, issues=issues, relative=relative)
             try:
                 stat = path.stat()
                 fingerprint = [stat.st_mtime_ns, stat.st_size]
             except OSError:
+                issues.append({"reason": "source-stat-unavailable", "path": relative})
                 continue
             files[relative] = {
                 "symbols": extract_symbols(text),
@@ -281,7 +331,7 @@ def refresh_index(root: Path, index: dict) -> dict:
                 "fingerprint": list(fingerprint),
             }
             changed = True
-    _attach_relations(index, root)
+    _attach_relations(index, root, issues)
     return index
 
 
@@ -301,7 +351,16 @@ def get_index(root: Path, *, refresh: bool = True) -> dict:
 def save_index(root: Path, index: dict) -> None:
     path = index_path(root)
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(index, indent=1), encoding="utf-8")
+    temporary = None
+    try:
+        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent,
+                                         prefix=f".{path.name}.", delete=False) as handle:
+            temporary = Path(handle.name)
+            json.dump(index, handle, indent=1)
+        os.replace(temporary, path)
+    finally:
+        if temporary is not None:
+            temporary.unlink(missing_ok=True)
 
 
 # ---------------------------------------------------------------------------
@@ -370,5 +429,6 @@ def context_for(index: dict, changed: list[str], depth: str) -> dict:
     return {
         "depth": depth,
         "files": files[:60],
+        "omitted_files": files[60:],
         "reasons": {path: related[path]["reasons"] for path in files if path in related},
     }

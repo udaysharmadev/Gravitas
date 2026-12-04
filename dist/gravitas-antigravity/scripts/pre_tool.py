@@ -14,11 +14,19 @@ Output (stdout): JSON with decision: allow|deny|force_ask and an optional reason
 """
 from __future__ import annotations
 import json
+import secrets
+import shlex
 import sys
 from pathlib import Path
 
 from gravitas_action import antigravity_envelope, canonical_path, workspace_roots
-from evidence_chain import file_sha256, resolution_matches, verified_resolution_records
+from child_session import (
+    claim_pending_child,
+    register_pending_spawns,
+    subagent_specs,
+    validate_child_authority,
+)
+from evidence_chain import append_evidence, file_sha256, native_operation_id, resolution_matches, sha256, verified_resolution_records, verify_with_anchor
 from gravitas_policy import (
     MODE_ALIASES,
     MODES,
@@ -28,7 +36,7 @@ from gravitas_policy import (
     normalize,
     normalize_mode,
 )
-from session_context import session_dir_for_payload
+from session_context import conversation_key, enter_workspace, session_dir_for_payload
 
 
 def load_contract(session_dir: Path) -> dict:
@@ -102,11 +110,51 @@ def deny(reason: str):
     print(json.dumps({"decision": "deny", "reason": reason}))
 
 
+def native_validator_request(command: object) -> dict | None:
+    """Parse the explicit native-validator form; never execute shell syntax."""
+    if not isinstance(command, str):
+        return None
+    try:
+        args = shlex.split(command)
+    except ValueError:
+        if "--native" in command:
+            raise ValueError("invalid native validator command")
+        return None
+    if args[:3] != ["gravitas", "validator", "--native"]:
+        return None
+    args = args[3:]
+    if "--" not in args:
+        raise ValueError("native validator requires -- before the command")
+    boundary = args.index("--")
+    options, actual = args[:boundary], args[boundary + 1:]
+    values = {"--criterion-id": []}
+    if not actual or len(options) % 2:
+        raise ValueError("invalid native validator arguments")
+    for index in range(0, len(options), 2):
+        flag, value = options[index:index + 2]
+        if flag == "--criterion-id":
+            values[flag].append(value)
+        elif flag in ("--session-dir", "--validator-id") and flag not in values:
+            values[flag] = value
+        else:
+            raise ValueError("invalid or duplicate native validator option")
+    if "--session-dir" not in values or "--validator-id" not in values:
+        raise ValueError("native validator requires a session and validator ID")
+    return {"session": values["--session-dir"], "validator": values["--validator-id"],
+            "criteria": values["--criterion-id"], "command": actual}
+
+
 def main():
     try:
         payload = json.load(sys.stdin)
     except (json.JSONDecodeError, TypeError):
         deny("Gravitas could not parse the PreToolUse payload; denied fail-closed.")
+        return
+
+    try:
+        enter_workspace(payload)
+    except (OSError, ValueError):
+        deny("Gravitas could not resolve the hook workspace; denied fail-closed.")
         return
 
     envelope, action = antigravity_envelope(payload)
@@ -115,6 +163,13 @@ def main():
         return
 
     session_dir = session_dir_for_payload(payload)
+    # A subagent's first hook can arrive before its SessionStart handler has
+    # created a contract. Claim the pending spawn here so the child is never
+    # denied merely because initialization raced the first tool call.
+    if session_dir is None or not (session_dir / "contract.json").exists():
+        claimed = claim_pending_child(payload)
+        if claimed is not None:
+            session_dir = claimed
     contract = load_contract(session_dir) if session_dir else {}
     raw_mode = contract.get("mode", "implement")
     if raw_mode not in MODES and raw_mode not in MODE_ALIASES:
@@ -122,10 +177,38 @@ def main():
         return
     mode = normalize_mode(raw_mode)
 
+    if (session_dir and (action.kind in ("write", "execute", "network")
+                         or action.tool == "invoke_subagent")):
+        try:
+            validate_child_authority(session_dir, contract)
+        except (OSError, ValueError):
+            deny("Child delegation authority is missing, changed, or exceeds its current parent; denied fail-closed.")
+            return
+
+    # Register delegated children before the host creates their conversations.
+    # The marker is injected into each subagent prompt so SessionStart (or the
+    # first-hook fallback) can claim the matching pending contract. Spawning is
+    # still allowed when registration is impossible: Antigravity ignores a
+    # PreToolUse block for invoke_subagent, so denying here would only hide the
+    # missing contract instead of preventing the spawn.
+    overwrite = None
+    if action.tool == "invoke_subagent" and session_dir:
+        specs = subagent_specs(envelope.args)
+        if specs:
+            try:
+                _, modified = register_pending_spawns(session_dir, contract, specs)
+            except (OSError, ValueError):
+                modified = []
+            if modified:
+                original = envelope.args.get("Subagents", envelope.args.get("subagents"))
+                overwrite = {
+                    "Subagents": json.dumps(modified) if isinstance(original, str) else modified
+                }
+
     # A native conversation without an initialized contract is deliberately
     # unable to mutate. This prevents one task from inheriting another task's
     # policy via a "latest session" fallback.
-    if payload.get("conversationId") and not (session_dir and (session_dir / "contract.json").exists()):
+    if conversation_key(payload) and not (session_dir and (session_dir / "contract.json").exists()):
         if action.kind in ("write", "execute", "network"):
             deny("Native session is not initialized with a Gravitas contract; mutations and shell commands fail closed.")
             return
@@ -154,13 +237,95 @@ def main():
         action,
         mode=mode,
         allowed_scope=contract.get("allowed_write_scope", []),
+        forbidden_scope=contract.get("forbidden_scope", []),
         reads=reads,
         failed_fingerprints=failed,
         roots=workspace_roots(envelope),
         fingerprint=fingerprint,
     )
+    native_request = None
+    native_intent = None
+    if decision == "allow" and envelope.tool == "run_command" and conversation_key(payload):
+        try:
+            native_request = native_validator_request(envelope.args.get("CommandLine"))
+            if native_request is not None:
+                from validator_runner import validate_invocation
+                if not session_dir or Path(native_request["session"]).resolve() != session_dir.resolve():
+                    raise ValueError("native validator must use the current session")
+                raw_cwd = envelope.args.get("Cwd", str(Path.cwd()))
+                if not isinstance(raw_cwd, str) or Path(raw_cwd).resolve() != Path.cwd().resolve():
+                    raise ValueError("native validator must run from the workspace root")
+                if type(payload.get("stepIdx")) is not int or payload["stepIdx"] < 0:
+                    raise ValueError("native validator needs a valid step index")
+                if envelope.args.get("RunPersistent") is True:
+                    raise ValueError("native validators must run in the foreground")
+                validate_invocation(contract, native_request["validator"], native_request["criteria"], native_request["command"])
+                inner_args = {"CommandLine": shlex.join(native_request["command"])}
+                inner = normalize("run_command", inner_args)
+                inner_decision, inner_reason = evaluate_action(
+                    inner, mode=mode, allowed_scope=contract.get("allowed_write_scope", []),
+                    forbidden_scope=contract.get("forbidden_scope", []),
+                    reads=reads, failed_fingerprints=failed, roots=workspace_roots(envelope),
+                    fingerprint=action_fingerprint("run_command", inner_args),
+                )
+                if inner_decision != "allow":
+                    raise ValueError("validator command is not allowed without further approval: " + inner_reason)
+                token = secrets.token_hex(32)
+                launch = [sys.executable, str(Path(__file__).with_name("validator_runner.py").resolve()),
+                          "--session-dir", str(session_dir.resolve()), "--validator-id", native_request["validator"],
+                          "--native-operation-id", token]
+                for criterion in native_request["criteria"]:
+                    launch.extend(["--criterion-id", criterion])
+                # A validator's own timeout is 300 seconds. Keep the host
+                # call synchronous long enough for its owned result to be
+                # appended before PostToolUse fires.
+                wait_ms = envelope.args.get("WaitMsBeforeAsync", 0)
+                if type(wait_ms) is not int or wait_ms < 0:
+                    raise ValueError("native validator has an invalid asynchronous wait")
+                wait_ms = max(wait_ms, 310_000)
+                launch.extend(["--", *native_request["command"]])
+                rewritten = shlex.join(launch)
+                rewritten_args = {**envelope.args, "CommandLine": rewritten,
+                                  "WaitMsBeforeAsync": wait_ms, "RunPersistent": False}
+                native_intent = {"mutation_kind": "native_validator", "mutation_id": token,
+                                 "native_command_sha256": native_operation_id(conversation_key(payload), payload["stepIdx"], envelope.tool, rewritten_args),
+                                 "native_validator_command_sha256": sha256(native_request["command"]),
+                                 "contract_sha256": sha256(contract),
+                                 "validator_id": native_request["validator"],
+                                 "criterion_ids": native_request["criteria"]}
+                overwrite = {"CommandLine": rewritten, "WaitMsBeforeAsync": wait_ms,
+                             "RunPersistent": False}
+        except (OSError, ValueError) as error:
+            deny(f"Native validator denied: {error}")
+            return
+    if (decision in ("allow", "force_ask") and session_dir
+            and (action.kind == "write" or action.mutation != "none")):
+        # Intent is conservative: it invalidates prior evidence even if a
+        # later hook or user approval prevents execution. It closes the gap
+        # where a completed mutation has no PostToolUse event.
+        try:
+            intent = {"source": "write", "file": None, "mutation_phase": "intent"}
+            if native_intent is not None:
+                intent.update(native_intent)
+            elif conversation_key(payload) and (action.kind == "write" or envelope.tool == "run_command"):
+                operation = native_operation_id(conversation_key(payload), payload.get("stepIdx"), envelope.tool, envelope.args)
+                if operation is None:
+                    deny("Gravitas cannot correlate this native mutation without a valid step index; denied fail-closed.")
+                    return
+                kind = "native_file" if action.kind == "write" else "native_shell"
+                intent.update({"mutation_kind": kind, "mutation_id": operation})
+            append_evidence(session_dir, intent)
+            valid, _ = verify_with_anchor(session_dir)
+        except (OSError, ValueError):
+            valid = False
+        if not valid:
+            deny("Gravitas could not anchor mutation intent; denied fail-closed.")
+            return
     if decision == "allow":
-        print(json.dumps({"decision": "allow"}))
+        result = {"decision": "allow"}
+        if overwrite:
+            result["overwrite"] = overwrite
+        print(json.dumps(result))
     elif decision == "force_ask":
         print(json.dumps({"decision": "force_ask", "reason": reason}))
     else:
@@ -168,4 +333,10 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except Exception as error:
+        # The host ignores nonzero hook exits; always return a denial on an
+        # unexpected internal error instead of silently losing enforcement.
+        print(f"Gravitas PreToolUse internal error: {type(error).__name__}", file=sys.stderr)
+        deny("Gravitas PreToolUse encountered an internal error; denied fail-closed.")

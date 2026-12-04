@@ -1,0 +1,34 @@
+{
+  "task_id": "LOCAL-REAL-001",
+  "dataset_version": "1.0.1-draft",
+  "evidence_kind": "offline_repository_fixture",
+  "holdout": false,
+  "release_eligible": false,
+  "canary": "gravitas-bench-canary-e6af104d-8832-4453-a11b-b5d8a42c21fe",
+  "repository_url": "https://github.com/udaysharmadev/Gravitas",
+  "license": "MIT",
+  "base_commit": "0e78b86a5d05db5758e107b684f6f2af3fe7e956",
+  "license_sha256": "83669cc544d8b59d2887bf41df9b57fd118381a154a4c4b6969d7bf9c7e0e589",
+  "target": "plugins/gravitas-antigravity/scripts/gravitas_evidence.py",
+  "target_base_sha256": "297b536093b61230d40768549d9ba95915a0628bae85458f58d93f8c66334efa",
+  "environment": "Tested with Python 3.14.6 and the pinned requirements.txt; Git with the pinned commit available locally",
+  "task": "A write record with a missing or invalid timestamp must not allow prior validation evidence to be considered fresh. Preserve correct freshness decisions for well-formed records.",
+  "acceptance_criteria": [
+    {
+      "id": "AC-001",
+      "statement": "Missing or invalid write timestamps never allow prior validator evidence to be considered fresh.",
+      "validator_test": "test_unknown_write_times_never_prove_freshness"
+    },
+    {
+      "id": "AC-002",
+      "statement": "Well-formed write timestamps preserve the expected ordering behavior.",
+      "validator_test": "test_well_formed_events_keep_their_ordering"
+    },
+    {
+      "id": "AC-003",
+      "statement": "An unknown write timestamp prevents acceptance-criterion credit.",
+      "validator_test": "test_unknown_write_prevents_criterion_credit"
+    }
+  ],
+  "validator_sha256": "ac7f87502f5bec7e3812a4d02c3c656b5c2725f03bb458078160803482f6c54a"
+}

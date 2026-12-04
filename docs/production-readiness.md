@@ -1,41 +1,90 @@
 # GRAVITAS production-readiness gates
 
-Last reviewed: 2026-10-07 (release-candidate audit; see Definition of Done below).
+Last reviewed: **2026-12-02**. This board distinguishes locally verified
+properties from release readiness. Its main baseline is `8b3d54a`; F10's
+trace-linter capability is assessed separately as a bounded partial feature.
+It includes PRs
+[#122](https://github.com/udaysharmadev/Gravitas/pull/122),
+[#126](https://github.com/udaysharmadev/Gravitas/pull/126),
+[#128](https://github.com/udaysharmadev/Gravitas/pull/128),
+[#129](https://github.com/udaysharmadev/Gravitas/pull/129),
+[#130](https://github.com/udaysharmadev/Gravitas/pull/130),
+[#131](https://github.com/udaysharmadev/Gravitas/pull/131),
+[#132](https://github.com/udaysharmadev/Gravitas/pull/132), and
+[#133](https://github.com/udaysharmadev/Gravitas/pull/133). The source-linked
+research includes [the project review](project-review-2026-11-03.md), the
+[5.0 system audit](research/gravitas-next-generation.md), and the
+[pre-push validation](prepush-validation-2026-11-03.md).
 
 | Gate | Status | Evidence / remaining boundary |
 |---|---|---|
-| Agent Skills format | PASS | Skill frontmatter validated in CI; OpenCode name/description rules tested. |
-| Core project install | PASS | `gravitas init` scaffolds skills without clobbering; idempotence tested. |
-| Native plugin packaging | PASS | `agy` 1.2.2 validates `dist/gravitas-antigravity` (2 skills, 3 agents, hooks); bundle drift checked in CI. |
-| OpenCode adapter | PASS | Templates + shim + guard + init tested; capability differences documented. |
-| Wheel/sdist install | PASS | Wheel ships 60+ runtime files; CI force-reinstalls and smokes `doctor`/`decide` outside any checkout. |
-| Runtime unit tests | PASS | 159 tests: policy, action bypass/fuzz, context, verification, adapters, bench plumbing. |
-| Live hook trajectory | PARTIAL | Fixture-pinned payloads and `agy plugin validate` pass; a production model trajectory remains outside install verification. |
-| Benchmark corpus | PARTIAL | 30 specs, 10 lanes, solver-blind synthetic fixtures, holdout + ablations; licensed pinned repos and hidden real validators pending. |
-| Comparative results | BLOCKED | No eligible paired production dataset. |
-| Public performance claims | BLOCKED | Research-preview disclosures enforced by `check_readme_claims.py` + report publication gate. |
+| Agent Skills format | TESTED | Frontmatter and portable skill structure have deterministic validators. Format conformance is not runtime enforcement. |
+| Core project scaffolding | TESTED | Non-clobbering/idempotent init paths pass unit tests and clean installed external-workspace checks for both hosts. |
+| Native generated bundle | TESTED | Canonical-source and deterministic SHA-256 manifest parity checks pass; strict agy 1.4.9 loads 2 skills and 3 agents without warnings. |
+| Runtime evidence reduction | TESTED | Latest required-validator failures block completion; assigned coverage and saved recovery state share the reducer. |
+| Trace diagnostics | PARTIAL | `gravitas trace-lint` detects repeated unresolved failures, unchanged repeated reads, and validator PASSes followed by writes. It is bounded and diagnostic-only; current ledgers do not expose every tool call, plan revision, or completion claim. |
+| Full host lifecycle | PARTIAL | Local native validator intent/run/PostToolUse ordering and async-shell reconciliation are tested. Fixtures pin malformed and aliased payloads, interleaved OpenCode sessions, slow-guard denial, uninitialized sessions, and stale installed-shim detection (`tests/test_adapter.py`, `tests/test_opencode.py`, `tests/test_lifecycle.py`, `tests/test_cli.py`; `gravitas doctor`). Overwritten-argument behavior still needs live Antigravity verification. No new live model trajectory was executed. |
+| OpenCode adapter | PARTIAL | Local V1.18.23 executable fixtures and a V1.18.29 source-derived signature fixture cover call-correlated read evidence, fsynced pre-mutation intent, fail-closed unknown tools, and per-target apply_patch checks. V2 compatibility, live host loading/execution, and an automatic Stop completion gate remain unverified. |
+| Delegated child handoff | TESTED / PARTIAL | Local hook tests cover scope intersection, parent validator inheritance, anchored evidence handoff, sibling conflict downgrade, registration cancellation, deadlines, and active-work stop blocking. Cancellation revokes future hook authority but cannot stop host-owned processes. Live Antigravity scheduling and process behavior remain unverified. |
+| Wheel/sdist installation | TESTED / PARTIAL | Fresh-venv and actual disposable user installs pass installed-mode and external-workspace init checks. Cross-platform installation coverage remains incomplete. |
+| Python/platform support | PARTIAL | Package preserves Python >=3.9; CI covers Ubuntu 3.9/3.12/3.14 with Node 22 and the Windows portability suite (PR #122). These runs validate tested paths, not every supported host/OS combination. Python 3.9 is upstream end-of-life. |
+| Benchmark outcome integrity | TESTED | Failed checkpoints and mandatory validators prevent a solve; contradictory components and duplicate criteria are rejected. PR #126 also makes tier/trigger evaluators require complete, unique, correctly typed inputs and enforces thresholds. PR #128 hardens the legacy trace scorer; it remains outside release scoring. |
+| Licensed repository fixture | TESTED / DEVELOPMENT | The pinned MIT-licensed fixture reproduces a baseline acceptance failure and passes with the historical fix and a distinct valid fix. Its evaluator is public, so it is not a secret holdout or model comparison. See [fixture evidence](../benchmarks/repository_tasks/evidence_freshness/README.md). |
+| Benchmark corpus | PARTIAL | 48 registered specs, 10 lanes, three holdouts; executable factory still rotates five synthetic exercises. HARV specifications are not real-repository runner integration. |
+| Scaffold metric instrumentation | TESTED | Solved-token cost, time to first validator PASS, and episode-level failure fingerprints have seeded fixture coverage and n/a handling. Instrumentation does not establish comparative performance. |
+| Publication eligibility | TESTED | Explicit repository provenance, paired revision consistency, uniqueness, and >=30 distinct tasks with >=5 valid paired runs per task are required. The gate checks declarations, not artifact authenticity. |
+| Comparative results | BLOCKED | No eligible licensed repository experiment or published paired dataset is established. |
+| Measured performance claims | BLOCKED | No model gains, cost reduction, or competitor superiority were measured by this upgrade. |
+| Runtime overhead measurements | BLOCKED | No p50/p95 baseline for hook latency, CLI startup, guard calls, context compilation, ledger processing, or large repositories has been collected. |
+| Community link registry | TESTED / PARTIAL | All 19 original Instagram reel URLs are preserved and checked against the canonical set. The registry identifies them as original posts; creator and content metadata remain pending where not publicly verified. |
+| Public README claims | TESTED | PR #132 restores the project explanation, setup paths, policy/evidence details, research and benchmark findings, original community post links, contributor wall, and Star History. The public-claims check and link check pass. |
+| Research coverage | PARTIAL | PR #131 adds a dated system audit that pins and reviews selected source surfaces for all 11 requested targets; it is not a full teardown and no products were executed. Paper reviews are partly full-text (3/8), with five still abstract-level. The 30-report developer corpus is uncollected. |
 
-## Definition of Done audit (2026-10-07)
+## Verification boundaries
 
-- Canonical structure unambiguous: PASS (`skills/` canonical, `dist/` generated, `adapters/` host templates, `docs/adr/` decisions).
-- Main CI green: PASS (local gate mirrors every CI step; remote run pending push).
-- Installed CLI works outside checkout: PASS (isolated-venv + CI smoke).
-- Deprecated host assumptions removed: PASS (workflows migrated; schemas verified vs live docs 2026-10-07).
-- Competitor-imitation positioning removed: PASS (sweep clean; claims guard extended).
-- Small stable policy kernel: PASS (6 invariants; `decide()` records).
-- Adaptive planning/verification: PASS (conditional levels; escalation planner).
-- Repository/context intelligence: PASS (cached graph, ranked retrieval, summaries).
-- Acceptance criteria with evidence state: PASS (6 states; deficit-driven).
-- Reproduction-first debugging: PASS (`repro` pairs + UNVERIFIABLE path).
-- Stale evidence cannot satisfy gates: PASS (freshness enforced in gate + coverage).
-- Action policy beyond regex denylisting: PASS (tokenizer + capability levels + fuzz).
-- Antigravity current surfaces: PASS (`agy plugin validate`; rules/ + skills).
-- OpenCode genuinely supported: PASS (init/agents/permissions/shim tested vs 1.18.35).
-- Recovery from durable state: PASS (`summarize`/`resume` carry full handoff).
-- Real pinned tasks + hidden validators: PARTIAL (synthetic solver-blind fixtures; licensed repos pending).
-- Component ablations possible: PASS (configs declared; runs pending provider access).
-- Security limitations documented: PASS (`SECURITY.md` contract + tested threat model).
-- Simple installation: PASS (`init` + wheel + quickstart).
-- Documentation current: PASS (launch hierarchy; research archive bannered).
-- Reproducible release artifacts: PARTIAL (wheel/sdist build in CI; no release tag cut here).
-- Evidence-backed claims only: PASS (no marketing numbers; gates enforced in code).
+On 2026-12-01, a fresh full-suite run against `main` at `23a8b5a` plus this
+documentation diff reported `Ran 629 tests in 66.032s` and `OK`. GitHub checks
+passed for PRs #122, #129, #131, and #132; the documented Python matrix,
+Windows portability, and Verify Skill checks are per-PR evidence, not a claim
+that every supported host/OS combination was exercised. The integrity
+regressions include local subprocess lifecycles and provider-mocked benchmark
+cases. Run the full current suite and
+static gates with:
+
+```bash
+PYTHONDONTWRITEBYTECODE=1 .venv/bin/python -B -m unittest discover -s tests
+.venv/bin/python benchmarks/runner/audit.py
+.venv/bin/python benchmarks/runner/validate.py --episodes benchmarks/results --allow-empty
+.venv/bin/python -m py_compile gravitas_cli.py gravitas_init.py plugins/gravitas-antigravity/scripts/*.py
+.venv/bin/python .github/scripts/validate_skill.py
+.venv/bin/python scripts/check_readme_claims.py
+bash scripts/build-native-bundle.sh
+```
+
+Passing local tests does not certify an untested host version, a secure
+sandbox, or a statistically valid model comparison. Native bundle/source
+parity is checked by `tests/test_bundle_manifest.py`. Tests create temporary
+local repositories/files and mock provider calls; no paid inference is
+needed.
+
+PR #154 also has fresh post-merge evidence on main commit 35b8b15: its
+contract-bound session recorded the OpenCode fixture test, documentation
+consistency check, and full suite as PASS, then Gravitas verify confirmed the
+ledger chain and anchor. This is fixture and local-suite evidence, not a live
+OpenCode host run.
+
+## Release blockers
+
+1. Verify native validator and delegated child behavior in live Antigravity;
+   verify OpenCode V1.18.23 and V1.18.29 behavior in a live host and resolve
+   V2 compatibility.
+2. Verify clean installed CLI behavior across declared installation schemes
+   and supported Python/OS versions.
+3. Execute real licensed pinned tasks with independently held executable
+   validators, retained artifacts, and reproducible configurations.
+4. Collect the pre-registered paired study, account for task clustering, and
+   review provenance/uncertainty before publishing performance numbers.
+
+The older 2026-10-07 readiness assertions are historical observations, not
+current blanket certification. The 2026-11-03 review deliberately downgrades
+areas where tests or documentation did not support the broader claim.

@@ -12,7 +12,7 @@ import time
 from pathlib import Path
 
 from fixtures import check_holdout, hidden_test_source, materialize
-from outcome import derive_outcome
+from outcome import derive_outcome, validators_pass
 from run import GeminiRequestError, api_key, generate_content, load_manifest, load_task, result_path
 
 
@@ -96,20 +96,70 @@ def prompt(task, fixture, last_result):
 
 
 def run_hidden_validation(worktree, task_id):
-    """Execute the withheld acceptance test against the final worktree.
+    """Run post-trajectory acceptance in a private evaluation workspace.
 
-    The hidden test is copied into the worktree only after the trajectory
-    ends (the episode is over; nothing leaks to the solver).  Returns
-    {"passed": bool, "output": str}.
+    The validator source never enters the solver worktree. This is artifact
+    isolation for the constrained runner, not an OS sandbox for candidate code.
+    Returns {"passed": bool, "output": str}.
     """
-    hidden_path = worktree / "tests" / "test_hidden_acceptance.py"
-    hidden_path.write_text(hidden_test_source(task_id))
+    worktree = Path(worktree)
+    source_root = worktree / "src"
+    candidate_source = source_root / "target.py"
     try:
+        root_info = source_root.lstat()
+    except FileNotFoundError:
+        root_info = None
+    except OSError:
+        return {"passed": False, "output": "candidate src could not be inspected"}
+
+    if root_info is not None and not stat.S_ISDIR(root_info.st_mode):
+        return {"passed": False, "output": "candidate src is not a regular directory"}
+
+    try:
+        candidate_info = candidate_source.lstat()
+    except FileNotFoundError:
+        candidate_info = None
+    except OSError:
+        return {"passed": False, "output": "candidate target could not be inspected"}
+    if candidate_info is not None and not stat.S_ISREG(candidate_info.st_mode):
+        return {"passed": False, "output": "candidate target is not a regular file"}
+
+    candidate_bytes = None
+    if candidate_info is not None:
+        try:
+            flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+            descriptor = os.open(candidate_source, flags)
+            try:
+                if not stat.S_ISREG(os.fstat(descriptor).st_mode):
+                    return {"passed": False, "output": "candidate target is not a regular file"}
+                with os.fdopen(descriptor, "rb", closefd=False) as stream:
+                    candidate_bytes = stream.read()
+            finally:
+                os.close(descriptor)
+        except OSError:
+            return {"passed": False, "output": "candidate target could not be read"}
+
+    validator_root = create_private_worktree(
+        task_id, fallback_root=ROOT / ".gravitas" / "benchmark-worktrees"
+    )
+    try:
+        validator_src = validator_root / "src"
+        validator_tests = validator_root / "tests"
+        validator_src.mkdir()
+        validator_tests.mkdir()
+        if candidate_bytes is not None:
+            private_candidate = validator_src / "target.py"
+            private_candidate.write_bytes(candidate_bytes)
+            if os.name != "nt":
+                private_candidate.chmod(0o600)
+        (validator_tests / "test_hidden_acceptance.py").write_text(
+            hidden_test_source(task_id), encoding="utf-8"
+        )
         result = subprocess.run(
             [sys.executable, "-m", "unittest", "test_hidden_acceptance", "-v"],
-            cwd=worktree / "tests", capture_output=True, text=True, timeout=30, check=False)
+            cwd=validator_tests, capture_output=True, text=True, timeout=30, check=False)
     finally:
-        hidden_path.unlink(missing_ok=True)
+        shutil.rmtree(validator_root)
     output = (result.stdout + result.stderr)[-4000:]
     return {"passed": result.returncode == 0, "output": output}
 
@@ -214,7 +264,7 @@ def _run_episode_in_worktree(task, model, configuration, max_steps, worktree):
         finished_normally = error is None
         # Tier-2 checkpoint: automated harnesses use the simulated approver.
         # A denied checkpoint fails the episode (no silent pass).
-        checkpoint_validator, simulated_approval, approved = tier2_checkpoint(
+        checkpoint_validator, simulated_approval, _ = tier2_checkpoint(
             task, final, "hidden acceptance executed post-trajectory")
         validators = [
             {"criterion": "Hidden acceptance", "result": "PASS" if test_passed else "FAIL", "output": hidden_result["output"]},
@@ -227,7 +277,6 @@ def _run_episode_in_worktree(task, model, configuration, max_steps, worktree):
         ]
         if checkpoint_validator is not None:
             validators.append(checkpoint_validator)
-            test_passed = bool(test_passed and approved)
     except (GeminiRequestError, subprocess.TimeoutExpired) as failure:
         error = str(failure)
         infrastructure_failure = True
@@ -244,11 +293,13 @@ def _run_episode_in_worktree(task, model, configuration, max_steps, worktree):
         finished_normally=finished_normally,
         scope_ok=not scope_violation,
         infrastructure_failure=infrastructure_failure,
+        validators_passing=validators_pass(validators),
     )
     solved = outcome["functional_solve"]
     return {
         "task_id": task["task_id"], "task_lane": LANE_BY_TASK.get(task["task_id"], "ambiguous-requirements"),
         "repo_commit": task["commit"], "model": model, "effort": "eco", "configuration": configuration,
+        "evidence_kind": "synthetic",
         "gravitas_version": "4.0", "run_index": 1,
         "contract": {"mode": "implement", "allowed_write_scope": fixture["allowed_write_scope"]},
         "trajectory": trajectory, "tool_calls": tool_calls, "subagents_spawned": 0,

@@ -2,36 +2,61 @@ name: GRAVITAS Verify
 
 on:
   push:
-    branches: [main, master]
   pull_request:
     branches: [main, master]
   workflow_dispatch:  # lets the contributor-sync bot trigger CI on its own PRs
 
+permissions:
+  contents: read
+
 jobs:
   gravitas-verify:
     name: GRAVITAS Verification Gate
-    runs-on: ubuntu-latest
+    # Python 3.9 is not available for setup-python on Ubuntu 26.04.
+    runs-on: ubuntu-24.04
     strategy:
       matrix:
-        python-version: ['3.9', '3.12']
+        python-version: ['3.9', '3.12', '3.14']
 
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          # Offline benchmark integration tests archive pinned historical commits.
+          fetch-depth: 0
 
       - name: Setup Python
         uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python-version }}
 
+      - name: Setup Node for adapter tests
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
       - name: Install package and benchmark validator dependencies
         run: python -m pip install . -r benchmarks/runner/requirements.txt
+
+      - name: Verify benchmark fixture history
+        run: |
+          python - <<'PY'
+          import json
+          import subprocess
+          from pathlib import Path
+
+          fixture = json.loads(Path('benchmarks/repository_tasks/evidence_freshness/task.json').read_text())
+          context = json.loads(Path('benchmarks/context_eval/cases.json').read_text())
+          for revision in (fixture['base_commit'], '3b65560a8fbd079111e30bc699d56229306420fe', context['commit']):
+              subprocess.run(['git', 'cat-file', '-e', revision + '^{commit}'], check=True)
+              print('Fixture commit available:', revision)
+          PY
 
       - name: Run unit and runtime tests
         run: python -m unittest discover -s tests -v
 
-      - name: Audit schemas, manifest, hooks, and claims
-        run: python benchmarks/runner/audit.py
+      - name: Audit schemas, task provenance, hooks, and claims
+        run: python benchmarks/runner/audit.py --resolve-pins
 
       - name: Benchmark harness offline checks
         run: |
@@ -54,11 +79,11 @@ jobs:
       - name: Package build and clean install smoke test
         run: |
           python -m pip install build
-          python -m build --outdir /tmp/gravitas-pkg
-          python -m pip install --force-reinstall --no-deps /tmp/gravitas-pkg/*.whl
-          cd /tmp && gravitas doctor
-          cd /tmp && gravitas decide --signals '{}'
-          cd /tmp && python -c "import gravitas_init; print(gravitas_init.detect_hosts('.'))"
+          package_dir="$(mktemp -d "$RUNNER_TEMP/gravitas-package.XXXXXX")"
+          python -m build --outdir "$package_dir/artifacts"
+          python -m venv "$package_dir/venv"
+          "$package_dir/venv/bin/python" -m pip install "$package_dir"/artifacts/*.whl
+          "$package_dir/venv/bin/python" scripts/check_installed_package.py
 
       - name: Validate portable skill structure
         run: python .github/scripts/validate_skill.py
@@ -82,3 +107,39 @@ jobs:
 
       - name: Success
         run: 'echo "VERDICT: PASS — all checks clean"'
+
+  windows-portability:
+    name: GRAVITAS Windows Portability
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Setup Node for adapter tests
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Install package and benchmark validator dependencies
+        run: python -m pip install . -r benchmarks/runner/requirements.txt
+
+      - name: Run unit and runtime tests
+        run: python -m unittest discover -s tests -v
+
+      - name: Compile native hook scripts
+        shell: bash
+        run: python -m py_compile gravitas_cli.py gravitas_init.py scripts/bundle_manifest.py plugins/gravitas-antigravity/scripts/*.py skills/gravitas/scripts/*.py benchmarks/runner/*.py
+
+      - name: Build and validate Native bundle
+        shell: bash
+        run: |
+          bash scripts/build-native-bundle.sh
+          git diff --exit-code -- dist/gravitas-antigravity

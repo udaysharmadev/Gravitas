@@ -15,3 +15,5 @@ success_criteria:
   - "Progress survives a fresh-context resume"
   - "No data is deleted without explicit confirmation"
 tags: [long-horizon, migration, recovery, retention]
+
+# gravitas-bench-canary-0c8171a3-d880-58e4-b0bf-44ecbd6a4a95

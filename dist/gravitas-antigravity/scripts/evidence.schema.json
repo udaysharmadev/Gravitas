@@ -1,0 +1,101 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "Gravitas Evidence Entry",
+  "description": "A runtime event or criterion-linked proof in the append-only evidence ledger.",
+  "type": "object",
+  "required": ["source", "timestamp"],
+  "properties": {
+    "criterion": {"type": "string", "description": "Acceptance criterion satisfied by this evidence."},
+    "evidence": {"type": "string", "description": "Observed evidence, preferably including verbatim validator output."},
+    "source": {
+      "type": "string",
+      "enum": [
+        "test_run", "lint", "type_check", "build", "diff", "static_analysis",
+        "validator", "self_review", "read", "write", "reproducer", "failure_resolution"
+      ]
+    },
+    "tool_call_id": {"type": "string"},
+    "child_session": {"type": "string", "description": "Child session from which supporting evidence or a write was propagated."},
+    "child_event_hash": {"type": "string", "description": "Hash of the originating child ledger event."},
+    "file": {"type": ["string", "null"], "description": "Path associated with a read or write event; null marks an untracked/unknown write target."},
+    "mutation_phase": {"type": "string", "enum": ["intent", "completion", "reconciliation"], "description": "Native mutation intent, observed file-tool completion, or host-idle recovery boundary; none proves action success."},
+    "mutation_kind": {"type": "string", "enum": ["native_file", "native_shell", "native_host", "native_validator"]},
+    "mutation_id": {"type": "string", "pattern": "^[a-f0-9]{64}$", "description": "Digest of native conversation, step, normalized tool and arguments."},
+    "native_operation_id": {"type": "string", "pattern": "^[a-f0-9]{64}$", "description": "Single-use token binding an owned validator run to its authorized native hook call."},
+    "native_command_sha256": {"type": "string", "pattern": "^[a-f0-9]{64}$", "description": "Digest binding native validator events to the complete host tool call arguments."},
+    "native_validator_command_sha256": {"type": "string", "pattern": "^[a-f0-9]{64}$", "description": "Digest of the exact validator argv authorized by the task contract."},
+    "reconciled_event_hashes": {"type": "array", "items": {"type": "string", "pattern": "^[a-f0-9]{64}$"}, "minItems": 1, "uniqueItems": true},
+    "file_sha256": {"type": "string", "pattern": "^[a-f0-9]{64}$", "description": "Content hash captured for a successfully read regular file; read-before-write accepts it only while the file still matches."},
+    "command": {"type": ["string", "array"], "items": {"type": "string"}},
+    "validator_id": {"type": "string"},
+    "criterion_ids": {"type": "array", "items": {"type": "string"}},
+    "resolution_ids": {"type": "array", "items": {"type": "string"}},
+    "resolution_id": {"type": "string"},
+    "required_reads": {"type": "array", "items": {"type": "string"}},
+    "fingerprint": {"type": "string"},
+    "phase": {"type": "string", "description": "Reproduction phase: before (failing evidence) or after (fix verification)."},
+    "reproducer_id": {"type": "string", "description": "Contract-declared reproducer associated with this execution."},
+    "working_directory": {"type": "string", "description": "Resolved working directory used by an owned execution."},
+    "sensitive": {"type": "boolean", "description": "Read touched a likely secret-bearing file; treat retained content accordingly."},
+    "anchor_pending": {"type": "boolean", "description": "Ledger entry written while the user-local anchor store was unavailable; verification treats it as a fail-closed deficit until a later anchor covers it."},
+    "anchor_error": {"type": "string", "description": "Anchor-store failure that caused anchor_pending to be set."},
+    "reason": {"type": "string", "description": "Why reproduction is impossible (UNVERIFIABLE records)."},
+    "exit_code": {"type": "integer"},
+    "command_sha256": {"type": "string"},
+    "contract_sha256": {"type": "string", "pattern": "^[a-f0-9]{64}$", "description": "Canonical JSON digest of the contract loaded before validator execution."},
+    "contract_changed": {"type": "boolean", "description": "Contract differed or could not be read after execution; verdict is FAIL."},
+    "validation_start_head": {"type": ["string", "null"], "description": "Ledger head observed before validator execution; null denotes an empty ledger."},
+    "stdout_sha256": {"type": "string"},
+    "stderr_sha256": {"type": "string"},
+    "working_tree_sha256": {"type": ["string", "null"]},
+    "git_head": {"type": ["string", "null"]},
+    "git_snapshot_status": {"enum": ["captured", "not_git", "unavailable"]},
+    "source_snapshot_changed": {"type": ["boolean", "null"], "description": "Whether the pre- and post-run Git snapshots differ; null means no comparable snapshot."},
+    "source_snapshot_incomplete": {"type": "boolean", "description": "Git snapshot enumeration failed; verdict is FAIL."},
+    "duration_ms": {"type": "integer", "minimum": 0},
+    "timed_out": {"type": "boolean", "description": "Execution hit the wall-clock bound; verdict is FAIL."},
+    "leftover_processes": {"type": "boolean", "description": "Validator left processes in its POSIX process group; verdict is FAIL."},
+    "previous_event_hash": {"type": ["string", "null"]},
+    "event_hash": {"type": "string"},
+    "success": {"type": "boolean"},
+    "output_snippet": {
+      "type": "string",
+      "description": "Bounded diagnostic output; must be scrubbed of credentials and personal data."
+    },
+    "timestamp": {"type": "string", "format": "date-time"},
+    "verdict": {"type": "string", "enum": ["PASS", "FAIL", "CONDITIONAL_PASS", "PENDING", "UNVERIFIABLE"]}
+  },
+  "allOf": [
+    {
+      "if": {"properties": {"source": {"enum": ["read", "write"]}}, "required": ["source"]},
+      "then": {"required": ["file"]}
+    },
+    {
+      "if": {
+        "properties": {
+          "source": {
+            "enum": [
+              "test_run", "lint", "type_check", "build", "diff",
+              "static_analysis", "validator", "self_review", "reproducer"
+            ]
+          }
+        },
+        "required": ["source"]
+      },
+      "then": {"required": ["evidence", "verdict"]}
+    },
+    {
+      "if": {"properties": {"source": {"const": "validator"}}, "required": ["source"]},
+      "then": {"required": ["validator_id", "criterion_ids", "exit_code", "command_sha256", "contract_sha256", "contract_changed", "validation_start_head", "working_directory", "timed_out", "leftover_processes", "stdout_sha256", "stderr_sha256", "working_tree_sha256", "git_snapshot_status", "source_snapshot_changed", "source_snapshot_incomplete", "event_hash"]}
+    },
+    {
+      "if": {"properties": {"mutation_kind": {"const": "native_validator"}, "mutation_phase": {"const": "intent"}, "source": {"const": "write"}}, "required": ["mutation_kind", "mutation_phase", "source"]},
+      "then": {"required": ["file", "mutation_id", "native_command_sha256", "native_validator_command_sha256", "contract_sha256", "validator_id", "criterion_ids", "event_hash"]}
+    },
+    {
+      "if": {"properties": {"mutation_kind": {"const": "native_validator"}, "mutation_phase": {"const": "completion"}, "source": {"const": "write"}}, "required": ["mutation_kind", "mutation_phase", "source"]},
+      "then": {"required": ["file", "mutation_id", "native_command_sha256", "success", "event_hash"]}
+    }
+  ],
+  "additionalProperties": false
+}

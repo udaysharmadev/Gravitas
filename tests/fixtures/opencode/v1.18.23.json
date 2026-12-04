@@ -1,0 +1,60 @@
+{
+  "version": "1.18.23",
+  "api": "v1",
+  "before": {
+    "input": {
+      "tool": "read",
+      "sessionID": "fixture-session",
+      "callID": "fixture-call"
+    },
+    "output": {
+      "args": {
+        "filePath": "a.py"
+      }
+    }
+  },
+  "after": {
+    "input": {
+      "tool": "read",
+      "sessionID": "fixture-session",
+      "callID": "fixture-call",
+      "args": {
+        "filePath": "a.py"
+      }
+    },
+    "output": {
+      "title": "read",
+      "output": "read content",
+      "metadata": {}
+    }
+  },
+  "apply_patch": {
+    "before": {
+      "input": {
+        "tool": "apply_patch",
+        "sessionID": "fixture-session",
+        "callID": "patch-call"
+      },
+      "output": {
+        "args": {
+          "patchText": "*** Begin Patch\n*** Add File: src/new.py\n+new\n*** Update File: src/current.py\n*** Move to: src/moved.py\n@@\n-old\n+new\n*** Delete File: src/old.py\n*** End Patch"
+        }
+      }
+    },
+    "after": {
+      "input": {
+        "tool": "apply_patch",
+        "sessionID": "fixture-session",
+        "callID": "patch-call",
+        "args": {
+          "patchText": "*** Begin Patch\n*** Add File: src/new.py\n+new\n*** Update File: src/current.py\n*** Move to: src/moved.py\n@@\n-old\n+new\n*** Delete File: src/old.py\n*** End Patch"
+        }
+      },
+      "output": {
+        "title": "patch applied",
+        "output": "Success. Updated the following files.",
+        "metadata": {}
+      }
+    }
+  }
+}

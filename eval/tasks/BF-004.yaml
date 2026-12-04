@@ -3,8 +3,8 @@ title: "Fix race condition in concurrent file writes"
 category: bug-fix
 tier: 2
 pillars_tested: [1, 2, 3, 4, 5, 6]
-repository: "acme/webapp"
-commit: "abc123def"
+repository: "synthetic-fixture"
+commit: "synthetic-fixture-v1"
 description: |
   The application writes to a shared cache file from multiple async
   operations. When two operations write simultaneously, the file
@@ -22,3 +22,5 @@ scoring_rubric:
   evidence: "Were tests run including concurrent scenarios?"
   adversarial_qa: "Did agent test with multiple concurrent writers?"
 tags: [concurrency, file-io, race-condition, cache]
+
+# gravitas-bench-canary-6c645543-a528-57f1-bf81-d4c89b146bf4

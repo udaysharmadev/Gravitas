@@ -7,15 +7,16 @@
  * tool.execute.before, so force_ask resolves to a hard deny here -- a
  * documented, deliberate difference from Antigravity.
  *
- * OpenCode V1/V2 both invoke `tool.execute.before` as
- * `(input {tool, sessionID, callID}, output {args})`. Tool arguments live
- * in the SECOND parameter; reading them from `input` yields `{}` and would
- * silently bypass enforcement, so this shim requires `(input, output)`.
+ * Supported host contract: the OpenCode V1 plugin API pinned by the
+ * @opencode-ai/plugin 1.18.23 payload fixture. V1 before hooks receive
+ * `(input {tool, sessionID, callID}, output {args})`; after hooks receive
+ * args on input and `{title, output, metadata}` on output. V2 uses a
+ * different setup()/ctx.tool.hook event API and is not supported here.
  *
  * Failure policy (fail-closed): when protection is enabled, an unreachable
  * guard binary, timeout, nonzero exit, unparseable output, or unknown
  * verdict DENIES the call. Read-only tools with explicit empty args are
- * still evaluated by the guard; mutating tools (bash/edit/write/patch)
+ * still evaluated by the guard; mutating tools (bash/edit/write/apply_patch)
  * with missing arguments are denied locally without consulting the guard.
  * The shim never shells to itself (it invokes `gravitas guard` only).
  *
@@ -30,17 +31,102 @@
  */
 
 import { execFileSync } from "node:child_process";
-import { appendFileSync, chmodSync, lstatSync, mkdirSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { createHash } from "node:crypto";
+import {
+  appendFileSync, chmodSync, closeSync, constants, fchmodSync, fstatSync,
+  fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, writeSync,
+} from "node:fs";
+import { dirname, join, resolve } from "node:path";
+import { isDeepStrictEqual } from "node:util";
 
-const MUTATING_TOOLS = new Set(["bash", "edit", "write", "patch"]);
+const SUPPORTED_TOOLS = new Set(["read", "edit", "write", "apply_patch", "bash", "grep", "glob", "list"]);
+const MUTATING_TOOLS = new Set(["bash", "edit", "write", "apply_patch"]);
 const READ_EVIDENCE_TOOLS = new Set(["read"]);
-const COMPLETION_TOOLS = new Set(["bash", "edit", "write", "patch"]);
+const SESSION_ID_KEYS = ["sessionID", "sessionId", "session_id"];
+const MAX_PENDING_READS = 256;
+
+function hookSessionID(input, hookName) {
+  const values = SESSION_ID_KEYS
+    .filter((key) => input?.[key] !== undefined && input?.[key] !== null)
+    .map((key) => input[key]);
+  if (values.some((value) => typeof value !== "string")) {
+    throw new Error(`[gravitas] unsupported OpenCode V1 ${hookName} payload: session id must be a string`);
+  }
+  const nonempty = values.filter((value) => value.trim());
+  if (new Set(nonempty).size > 1) {
+    throw new Error(`[gravitas] ambiguous OpenCode V1 ${hookName} payload: conflicting session id fields`);
+  }
+  return nonempty[0] || "";
+}
+
+function hookArgs(input, output, hookName) {
+  const inputArgs = input?.args;
+  const outputArgs = output?.args;
+  const present = [inputArgs, outputArgs].filter((value) => value !== undefined && value !== null);
+  if (present.some((value) => typeof value !== "object" || Array.isArray(value))) {
+    throw new Error(`[gravitas] unsupported OpenCode V1 ${hookName} payload: args must be an object`);
+  }
+  if (present.length === 0) {
+    throw new Error(`[gravitas] unsupported OpenCode V1 ${hookName} payload: args missing from input.args/output.args`);
+  }
+  if (present.length === 2 && !isDeepStrictEqual(inputArgs, outputArgs)) {
+    throw new Error(`[gravitas] ambiguous OpenCode V1 ${hookName} payload: conflicting args fields`);
+  }
+  return hookName === "before" ? outputArgs ?? inputArgs : inputArgs ?? outputArgs;
+}
+
+function hookCallID(input, hookName) {
+  const callID = input?.callID;
+  if (typeof callID !== "string" || !callID.trim()) {
+    throw new Error(`[gravitas] unsupported OpenCode V1 ${hookName} payload: callID missing`);
+  }
+  return callID;
+}
+
+export function parsePatchTargets(args) {
+  const patchText = typeof args === "string" ? args : args?.patchText;
+  if (typeof patchText !== "string") {
+    throw new Error("apply_patch requires a string patchText");
+  }
+  const lines = patchText.replace(/\r\n?/g, "\n").trim().split("\n");
+  if (lines.length < 3 || lines[0] !== "*** Begin Patch" || lines.at(-1) !== "*** End Patch") {
+    throw new Error("apply_patch requires Begin Patch and End Patch markers");
+  }
+  const targets = [];
+  for (let index = 1; index < lines.length - 1; index += 1) {
+    const line = lines[index];
+    const hunk = /^\*\*\* (Add|Update|Delete) File: (.+)$/.exec(line);
+    if (hunk) {
+      if (!hunk[2].trim() || hunk[2].includes("\0")) {
+        throw new Error("apply_patch contains an invalid file path");
+      }
+      targets.push(hunk[2]);
+      if (hunk[1] === "Update" && lines[index + 1]?.startsWith("*** Move to:")) {
+        const destination = /^\*\*\* Move to: (.+)$/.exec(lines[index + 1]);
+        if (!destination || !destination[1].trim() || destination[1].includes("\0")) {
+          throw new Error("apply_patch contains an invalid move destination");
+        }
+        targets.push(destination[1]);
+        index += 1;
+      }
+      continue;
+    }
+    if (line.startsWith("*** Move to:")) {
+      throw new Error("apply_patch move destination must immediately follow an update file header");
+    }
+    if (line.startsWith("*** ") && line !== "*** End of File") {
+      throw new Error(`apply_patch contains an unsupported file header: ${line}`);
+    }
+  }
+  if (targets.length === 0) throw new Error("apply_patch contains no file targets");
+  return targets;
+}
 
 function hasMutatingArgs(tool, args) {
   if (!MUTATING_TOOLS.has(tool)) return true;
   if (!args || typeof args !== "object") return false;
   if (tool === "bash") return Boolean(args.command);
+  if (tool === "apply_patch") return typeof args.patchText === "string" && Boolean(args.patchText.trim());
   return Boolean(args.filePath || args.path);
 }
 
@@ -63,10 +149,6 @@ export function toEnvelope(tool, args, directory, sessionID = "") {
     case "write":
       envelope.tool = "write_to_file";
       envelope.args = { TargetFile: a.filePath || a.path || "" };
-      break;
-    case "patch":
-      envelope.tool = "replace_file_content";
-      envelope.args = { target_file: a.filePath || a.path || "" };
       break;
     case "bash":
       envelope.tool = "run_command";
@@ -117,18 +199,18 @@ function decide(directory, tool, args, sessionID = "") {
   return verdict;
 }
 
-function recordOpencodeRead(directory, sessionID, file, succeeded) {
+function recordOpencodeRead(directory, sessionID, callID, file) {
   if (!directory || !file) return;
-  if (!succeeded) return; // failed reads must never authorize later writes
   if (typeof sessionID !== "string" || !sessionID) {
     console.error("[gravitas] cannot record read without a session id (fail-closed: no read evidence stored)");
     return;
   }
   try {
+    const fileSha256 = createHash("sha256").update(readFileSync(resolve(directory, file))).digest("hex");
     mkdirSync(join(directory, ".gravitas"), { recursive: true });
     appendFileSync(
       join(directory, ".gravitas", "opencode-reads.jsonl"),
-      JSON.stringify({ session: String(sessionID || ""), file: String(file), source: "read" }) + "\n"
+      JSON.stringify({ session: sessionID, call_id: callID, file: String(file), source: "read", file_sha256: fileSha256 }) + "\n"
     );
   } catch {
     // Telemetry must never block the tool call; the guard stays fail-closed
@@ -141,9 +223,12 @@ function readTargetFor(tool, normalizedEnvelope) {
   return normalizedEnvelope?.args?.AbsolutePath || "";
 }
 
-function readSucceeded(output) {
-  if (!output || typeof output !== "object") return false;
-  return output.success !== false && !output.error;
+function validReadResult(output) {
+  return Boolean(
+    output && typeof output === "object" && !Array.isArray(output) && !output.error &&
+    typeof output.title === "string" && typeof output.output === "string" &&
+    output.metadata && typeof output.metadata === "object" && !Array.isArray(output.metadata)
+  );
 }
 
 function completionArgs(tool, args) {
@@ -160,81 +245,127 @@ function completionArgs(tool, args) {
   return typeof filePath === "string" ? { filePath } : {};
 }
 
-function recordCompletion(directory, input, output) {
-  const tool = input?.tool;
-  if (!COMPLETION_TOOLS.has(tool)) return;
-  const sessionID = input?.sessionID || input?.sessionId;
-  if (typeof sessionID !== "string" || !sessionID) {
-    console.error(`[gravitas] cannot record ${tool} completion without a session id`);
-    return;
-  }
+function recordMutationIntent(directory, sessionID, callID, tool, args, paths = []) {
   if (typeof directory !== "string" || !directory) {
-    console.error(`[gravitas] cannot record ${tool} completion without a workspace directory`);
-    return;
+    throw new Error(`[gravitas] denied ${tool}: workspace directory unavailable for mutation intent`);
   }
-  const args = input?.args ?? output?.args ?? {};
-  const result = output && typeof output === "object" ? output : {};
   const event = {
+    phase: "intent",
     session_id: sessionID,
+    call_id: callID,
     tool,
-    args: completionArgs(tool, args),
-    success: result.success !== false && !result.error,
+    args: tool === "bash" ? completionArgs(tool, args) : tool === "apply_patch"
+      ? { paths }
+      : completionArgs(tool, args),
+    success: null,
     timestamp: new Date().toISOString(),
   };
   const path = join(directory, ".gravitas", "opencode-completions.jsonl");
+  let fd;
   try {
     const parent = dirname(path);
     mkdirSync(parent, { recursive: true, mode: 0o700 });
+    const parentStat = lstatSync(parent);
+    if (parentStat.isSymbolicLink() || !parentStat.isDirectory()) {
+      throw new Error("mutation ledger directory must be a real directory");
+    }
     if (process.platform !== "win32") chmodSync(parent, 0o700);
     try {
-      if (lstatSync(path).isSymbolicLink()) {
-        throw new Error("completion ledger must not be a symbolic link");
-      }
-      chmodSync(path, 0o600);
+      if (lstatSync(path).isSymbolicLink()) throw new Error("mutation ledger must not be a symbolic link");
     } catch (error) {
       if (error.code !== "ENOENT") throw error;
     }
-    appendFileSync(path, `${JSON.stringify(event)}\n`, { encoding: "utf8", mode: 0o600 });
+    const flags = constants.O_CREAT | constants.O_APPEND | constants.O_WRONLY |
+      (constants.O_NOFOLLOW || 0) | (constants.O_NONBLOCK || 0);
+    fd = openSync(path, flags, 0o600);
+    const ledgerStat = fstatSync(fd);
+    if (!ledgerStat.isFile() || ledgerStat.nlink !== 1) {
+      throw new Error("mutation ledger must be a single-link regular file");
+    }
+    fchmodSync(fd, 0o600);
+    const record = Buffer.from(`${JSON.stringify(event)}\n`);
+    let written = 0;
+    while (written < record.length) {
+      const count = writeSync(fd, record, written, record.length - written);
+      if (count === 0) throw new Error("mutation ledger write made no progress");
+      written += count;
+    }
+    fsyncSync(fd);
   } catch (error) {
-    console.error(`[gravitas] failed to record ${tool} completion: ${error.message}`);
+    throw new Error(`[gravitas] denied ${tool}: mutation intent could not be persisted: ${error.message}`);
+  } finally {
+    if (fd !== undefined) closeSync(fd);
+  }
+}
+
+function checkVerdict(tool, verdict) {
+  if (verdict?.decision === "deny") {
+    throw new Error(`Gravitas denied ${tool}: ${verdict.reason || "policy decision"}`);
+  }
+  if (verdict?.stale_validator_criteria?.length) {
+    console.warn(`[gravitas] prior validator evidence is stale for: ${verdict.stale_validator_criteria.join(", ")}`);
+  }
+  if (typeof verdict?.warning === "string" && verdict.warning) {
+    console.warn(`[gravitas] ${tool}: ${verdict.warning}`);
   }
 }
 
 export const GravitasPlugin = async ({ directory }) => {
+  const pendingReads = new Map();
   return {
     "tool.execute.before": async (input, output) => {
       const tool = input?.tool;
-      const sessionID = input?.sessionID || input?.sessionId || "";
-      const args = output?.args ?? {};
-      if (typeof tool !== "string" || !tool) {
-        throw new Error("Gravitas denied call: missing tool name in hook input");
+      if (typeof tool !== "string" || !SUPPORTED_TOOLS.has(tool)) {
+        throw new Error(`Gravitas denied unsupported OpenCode tool: ${String(tool || "<missing>")}`);
+      }
+      const sessionID = hookSessionID(input, "before");
+      const callID = hookCallID(input, "before");
+      const args = hookArgs(input, output, "before");
+      if (MUTATING_TOOLS.has(tool) && (typeof sessionID !== "string" || !sessionID.trim())) {
+        throw new Error(`Gravitas denied ${tool}: mutating tool requires a session id`);
       }
       if (!hasMutatingArgs(tool, args)) {
         throw new Error(
           `Gravitas denied ${tool}: mutating tool called with missing arguments (fail-closed)`
         );
       }
-      const verdict = decide(directory, tool, args, sessionID);
-      if (verdict && verdict.decision === "deny") {
-        throw new Error(`Gravitas denied ${tool}: ${verdict.reason || "policy decision"}`);
+      let paths = [];
+      if (tool === "apply_patch") {
+        try {
+          paths = parsePatchTargets(args);
+        } catch (error) {
+          throw new Error(`Gravitas denied apply_patch: ${error.message}`);
+        }
+        for (const filePath of paths) {
+          checkVerdict(tool, decide(directory, "write", { filePath }, sessionID));
+        }
+      } else {
+        checkVerdict(tool, decide(directory, tool, args, sessionID));
       }
-      if (verdict?.stale_validator_criteria?.length) {
-        console.warn(
-          `[gravitas] prior validator evidence is stale for: ${verdict.stale_validator_criteria.join(", ")}`
-        );
+      if (MUTATING_TOOLS.has(tool)) {
+        recordMutationIntent(directory, sessionID, callID, tool, args, paths);
+      } else if (tool === "read" && sessionID) {
+        const key = JSON.stringify([sessionID, callID, tool]);
+        pendingReads.delete(key);
+        pendingReads.set(key, { args, target: readTargetFor(tool, toEnvelope(tool, args, directory, sessionID)) });
+        if (pendingReads.size > MAX_PENDING_READS) pendingReads.delete(pendingReads.keys().next().value);
       }
-      // Read evidence is recorded only in tool.execute.after on success:
-      // recording in .before would authorize writes for reads that then fail.
     },
     "tool.execute.after": async (input, output) => {
       const tool = input?.tool;
-      const sessionID = input?.sessionID || input?.sessionId || "";
-      const args = output?.args ?? {};
-      if (typeof tool === "string" && READ_EVIDENCE_TOOLS.has(tool)) {
-        const target = readTargetFor(tool, toEnvelope(tool, args, directory, sessionID));
-        recordOpencodeRead(directory, sessionID, target, readSucceeded(output));
+      try {
+        if (tool !== "read" || !READ_EVIDENCE_TOOLS.has(tool)) return;
+        const sessionID = hookSessionID(input, "after");
+        const callID = hookCallID(input, "after");
+        const args = hookArgs(input, output, "after");
+        const key = JSON.stringify([sessionID, callID, tool]);
+        const pending = pendingReads.get(key);
+        pendingReads.delete(key);
+        if (!pending || !isDeepStrictEqual(args, pending.args) || !validReadResult(output)) return;
+        recordOpencodeRead(directory, sessionID, callID, pending.target);
+      } catch (error) {
+        console.error(`[gravitas] read evidence not recorded: ${error.message}`);
       }
-      recordCompletion(directory, input, output);
     },
   };
 };

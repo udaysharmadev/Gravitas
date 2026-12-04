@@ -21,6 +21,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+from functools import lru_cache
 from pathlib import Path
 
 from gravitas_action import (
@@ -63,22 +64,6 @@ def action_fingerprint(tool: str, args: dict) -> str:
     return hashlib.sha256(key.encode()).hexdigest()[:16]
 
 
-def _path_is_within_scope(candidate: Path, scope: Path, *, case_insensitive: bool) -> bool:
-    """Compare concrete paths with a boundary-aware string check.
-
-    ``Path.relative_to`` follows the host filesystem semantics, which makes it
-    impossible to enforce a deliberate ``case_insensitive=False`` check on a
-    case-folding volume. The scope guard must therefore compare the folded path
-    strings directly and require a directory boundary (slash or backslash)
-    before a descendant match.
-    """
-    candidate_key = path_key(candidate, case_insensitive=case_insensitive).replace("\\", "/")
-    scope_key = path_key(scope, case_insensitive=case_insensitive).replace("\\", "/").rstrip("/")
-    if not scope_key:
-        return True
-    return candidate_key == scope_key or candidate_key.startswith(scope_key + "/")
-
-
 def target_in_scope(target: str, scopes: list, roots: list[Path], *,
                     case_insensitive: bool | None = None) -> bool:
     """Both sides go through canonical_path + path_key: ``..`` and symlink
@@ -114,14 +99,20 @@ def target_in_scope(target: str, scopes: list, roots: list[Path], *,
                 ):
                     continue
             for candidate in candidates:
-                if _path_is_within_scope(candidate, scope_path, case_insensitive=fold):
+                candidate_parts = Path(path_key(candidate, case_insensitive=fold)).parts
+                if (len(candidate_parts) >= len(scope_parts)
+                        and candidate_parts[:len(scope_parts)] == scope_parts):
                     return True
     return False
 
 
+_FORBIDDEN_SCOPE_UNSET = object()
+
+
 def evaluate_action(action: Action, *, mode: str, allowed_scope: list,
                     reads: set, failed_fingerprints: set,
-                    roots: list[Path], fingerprint: str) -> tuple[str, str]:
+                    roots: list[Path], fingerprint: str,
+                    forbidden_scope: object = _FORBIDDEN_SCOPE_UNSET) -> tuple[str, str]:
     """Return (decision, reason) for one normalized action.
 
     Decisions: ``allow`` | ``deny`` | ``force_ask``.
@@ -136,6 +127,22 @@ def evaluate_action(action: Action, *, mode: str, allowed_scope: list,
                     f"Action lock: mode={mode} does not permit {action.tool}. "
                     f"Task contract mode '{mode}' is read-only. "
                     f"To perform writes, change the task mode to 'implement'.")
+
+    # 1b. Forbidden scope guard: an explicit deny always wins over allowed_scope.
+    #     Mutation targets the runtime can enumerate (edit paths, shell
+    #     redirects, tee/dd operands) are checked; reads stay available for
+    #     diagnosis. A malformed list denies mutations fail-closed.
+    if (forbidden_scope is not _FORBIDDEN_SCOPE_UNSET
+            and action.kind in ("write", "execute", "network")):
+        if (not isinstance(forbidden_scope, list)
+                or any(not isinstance(entry, str) or not entry for entry in forbidden_scope)):
+            return ("deny", "Contract forbidden_scope must be a list of non-empty strings; "
+                             "denied fail-closed.")
+        blocked = [path for path in action.paths
+                   if target_in_scope(path, forbidden_scope, roots)]
+        if blocked:
+            return ("deny",
+                    f"Forbidden scope: {blocked} is inside forbidden_scope {forbidden_scope}.")
 
     # 2. Write scope guard (dedicated file-edit tools).
     if allowed_scope and action.kind == "write":
@@ -232,9 +239,9 @@ def decide(signals: dict) -> dict:
         # security, auth, or migration work.
         if not high_stakes:
             reason_codes.append("read-only-or-trivial" if signals.get("read_only") else "trivial-localized")
-            return _with_delegation(
+            return validate_decision_record(_with_delegation(
                 _record("direct", "target", "targeted", "none", reason_codes),
-                signals, high_stakes=high_stakes)
+                signals, high_stakes=high_stakes))
 
     if (signals.get("assumptions_invalidated") or signals.get("scope_expanded")
             or repeated >= 2 or signals.get("validator_failure") == "diagnosis-changed"):
@@ -246,9 +253,9 @@ def decide(signals: dict) -> dict:
             reason_codes.append("repeated-failure")
         if signals.get("validator_failure") == "diagnosis-changed":
             reason_codes.append("validator-changed-diagnosis")
-        return _with_delegation(
+        return validate_decision_record(_with_delegation(
             _record("replan", "dependency", "impact", "none", reason_codes),
-            signals, high_stakes=high_stakes)
+            signals, high_stakes=high_stakes))
 
     if high_stakes or uncertainty == "high":
         for key in ("destructive", "security", "auth", "migration", "broad_fanout"):
@@ -256,9 +263,9 @@ def decide(signals: dict) -> dict:
                 reason_codes.append(key.replace("_", "-"))
         if uncertainty == "high":
             reason_codes.append("high-uncertainty")
-        return _with_delegation(
+        return validate_decision_record(_with_delegation(
             _record("deep", "subsystem", "full" if high_stakes else "impact", "none", reason_codes),
-            signals, high_stakes=high_stakes)
+            signals, high_stakes=high_stakes))
 
     if signals.get("dependent_files") or signals.get("shared_module") or files > 1 or uncertainty == "medium":
         for key in ("dependent_files", "shared_module"):
@@ -268,14 +275,51 @@ def decide(signals: dict) -> dict:
             reason_codes.append("multiple-files")
         if uncertainty == "medium":
             reason_codes.append("medium-uncertainty")
-        return _with_delegation(
+        return validate_decision_record(_with_delegation(
             _record("compact", "dependency", "impact", "none", reason_codes),
-            signals, high_stakes=False)
+            signals, high_stakes=False))
 
     reason_codes.append("single-file-low-uncertainty")
-    return _with_delegation(
+    return validate_decision_record(_with_delegation(
         _record("direct", "target", "targeted", "none", reason_codes),
-        signals, high_stakes=high_stakes)
+        signals, high_stakes=high_stakes))
+
+
+@lru_cache(maxsize=1)
+def _decision_validator():
+    """Load the canonical policy-decision schema from a checkout or bundle."""
+    try:
+        import jsonschema
+    except ImportError as error:
+        raise ValueError("policy-decision schema validation requires the jsonschema package") from error
+
+    module_path = Path(__file__).resolve()
+    candidates = [
+        module_path.with_name("policy-decision.schema.json"),
+        module_path.parents[3] / "schemas" / "policy-decision.schema.json",
+    ]
+    schema_path = next((path for path in candidates if path.is_file()), None)
+    if schema_path is None:
+        raise ValueError("policy-decision schema is unavailable beside the runtime or in its installation")
+    try:
+        schema = json.loads(schema_path.read_text(encoding="utf-8"))
+        jsonschema.Draft7Validator.check_schema(schema)
+    except (OSError, json.JSONDecodeError, jsonschema.SchemaError) as error:
+        raise ValueError(f"policy-decision schema could not be loaded: {error}") from error
+    return jsonschema.Draft7Validator(schema, format_checker=jsonschema.FormatChecker())
+
+
+def validate_decision_record(record: dict) -> dict:
+    """Reject policy records that do not match the published decision schema."""
+    errors = sorted(
+        _decision_validator().iter_errors(record),
+        key=lambda error: tuple(str(part) for part in error.absolute_path),
+    )
+    if errors:
+        error = errors[0]
+        location = "/" + "/".join(str(part) for part in error.absolute_path)
+        raise ValueError(f"policy-decision record schema violation at {location}: {error.message}")
+    return record
 
 
 def _record(planning: str, context_depth: str, verification_depth: str,
@@ -322,12 +366,12 @@ def policy_record_for_contract(contract: dict, signals: dict) -> dict:
         key: contract.get("policy", {}).get(key) if isinstance(contract.get("policy"), dict) else None
         for key in ("action_risk", "reversibility", "uncertainty", "blast_radius", "verification_depth")
     }
-    return record
+    return validate_decision_record(record)
 
 
 __all__ = [
     "MODES", "READ_ONLY_MODES", "MODE_ALIASES", "FAIL_CLOSED_MODE", "normalize_mode",
     "action_fingerprint", "target_in_scope", "evaluate_action",
-    "decide", "policy_record_for_contract", "normalize", "workspace_roots",
+    "decide", "policy_record_for_contract", "validate_decision_record", "normalize", "workspace_roots",
     "Action", "HostEnvelope",
 ]

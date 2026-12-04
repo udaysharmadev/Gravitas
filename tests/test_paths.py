@@ -176,6 +176,15 @@ class ScopeMatrixTests(unittest.TestCase):
         symlink_or_skip(self, self.base / "outside.txt", self.base / "src" / "evil")
         self.assertFalse(target_in_scope("src/evil", ["src"], [self.base], case_insensitive=True))
 
+    def test_symlink_parent_traversal_cannot_escape_scope(self):
+        (self.base / "outside" / "nested").mkdir(parents=True)
+        symlink_or_skip(self, self.base / "outside" / "nested", self.base / "src" / "link")
+        target = "src/link/../escaped.py"
+        self.assertEqual(canonical_path(target, [self.base]), self.base.resolve() / "outside" / "escaped.py")
+        for fold in (True, False):
+            with self.subTest(case_insensitive=fold):
+                self.assertFalse(target_in_scope(target, ["src"], [self.base], case_insensitive=fold))
+
     @unittest.skipUnless(sys.platform == "darwin", "macOS folds Unicode normalization")
     def test_nfd_target_in_nfc_scope_on_macos(self):
         self.assertTrue(target_in_scope(f"{NFD}/a.py", [NFC], [self.base]))

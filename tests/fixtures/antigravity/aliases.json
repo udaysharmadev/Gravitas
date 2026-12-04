@@ -1,0 +1,21 @@
+[
+  {
+    "id": "camelCase",
+    "payload": {
+      "toolCall": {"name": "view_file", "args": {"AbsolutePath": "src/app.py"}},
+      "workspacePaths": ["/repo"],
+      "conversationId": "session-a",
+      "hookEventName": "PreToolUse"
+    }
+  },
+  {
+    "id": "legacy",
+    "payload": {
+      "tool_name": "view_file",
+      "tool_input": {"AbsolutePath": "src/app.py"},
+      "workspace_paths": ["/repo"],
+      "conversation_id": "session-a",
+      "hookEvent": "PreToolUse"
+    }
+  }
+]

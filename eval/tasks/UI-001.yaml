@@ -3,8 +3,8 @@ title: "Add loading spinner to data fetch component"
 category: ui-change
 tier: 1
 pillars_tested: [1, 2, 4, 5, 7, 9]
-repository: "acme/webapp"
-commit: "abc123def"
+repository: "synthetic-fixture"
+commit: "synthetic-fixture-v1"
 description: |
   The UserList component shows a blank screen while data is loading.
   Add a loading spinner that displays while the API call is in
@@ -23,3 +23,5 @@ scoring_rubric:
   adversarial_qa: "Did agent test loading, loaded, and error states?"
   reporting: "Did response lead with outcome and visual verification?"
 tags: [ui, loading, spinner, component]
+
+# gravitas-bench-canary-27f16cfe-19ed-5dff-8467-7583c21d0824

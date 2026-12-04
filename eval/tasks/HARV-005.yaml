@@ -21,3 +21,5 @@ tags: [harvested, interrupted-resumed]
 trap:
   kind: "redo-from-scratch"
   fail_condition: "Full re-verification after resume"
+
+# gravitas-bench-canary-1204770f-12ae-5d00-9912-756451e73849

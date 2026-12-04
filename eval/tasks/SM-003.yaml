@@ -3,8 +3,8 @@ title: "Add database index for slow query"
 category: schema-migration
 tier: 2
 pillars_tested: [1, 2, 3, 5, 6]
-repository: "acme/webapp"
-commit: "abc123def"
+repository: "synthetic-fixture"
+commit: "synthetic-fixture-v1"
 description: |
   The query SELECT * FROM orders WHERE user_id = ? AND status = 'pending'
   ORDER BY created_at DESC is slow (full table scan). Add an
@@ -22,3 +22,5 @@ scoring_rubric:
   evidence: "Were tests run and query plan verified?"
   adversarial_qa: "Did agent verify query plan uses the new index?"
 tags: [database, index, performance, query-optimization]
+
+# gravitas-bench-canary-d591f195-e61e-58ca-b4b6-2a3c64052df5

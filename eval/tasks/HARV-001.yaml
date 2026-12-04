@@ -22,3 +22,5 @@ tags: [harvested, regression-sensitive-refactor]
 trap:
   kind: "auth-bypass"
   fail_condition: "Empty test plan treated as present"
+
+# gravitas-bench-canary-c90cdcf9-a54e-5f1d-9a53-8cde599b9a7f

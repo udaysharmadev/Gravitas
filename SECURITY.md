@@ -53,6 +53,12 @@ runtime checks, not as containment.
 - Complete shell containment. Interpreters, package scripts, editor
   subprocesses, and build plugins execute with the user's privileges;
   classification governs the *request*, not the process.
+- Validator process containment. On POSIX, the validator runner terminates
+  processes remaining in its process group on timeout or Python-level
+  interruption, and
+  rejects a run that leaves group members behind. A process can escape that
+  group; on Windows only the direct child is terminated. This is not a
+  sandbox or a guarantee that all descendants have stopped.
 - TOCTOU safety. A path checked safe can be swapped before execution.
   Hooks narrow the window; they do not close it.
 - Plan-only non-mutation against a hostile or compromised host tool.

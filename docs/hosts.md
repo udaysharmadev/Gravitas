@@ -9,6 +9,35 @@
 - Full lifecycle: action lock, scope guard, read-before-write, duplicate
   prevention, evidence ledger, completion gate.
 - Hook payload versions are fixture-pinned (`tests/fixtures/antigravity/`).
+- Plugin hooks select the first `workspacePaths` entry for session state;
+  the list must contain existing absolute directories. Multi-root sessions
+  therefore depend on a stable root order. Missing workspace metadata at
+  plugin-root launch fails closed for the pre-tool and stop hooks. These
+  paths are covered by local subprocess fixtures, not a live host trajectory.
+- A named native conversation with no initialized session receives a Stop
+  continuation instructing it to initialize a contract; legacy payloads
+  without a conversation ID retain their existing no-session behavior.
+- For an enclosing validator run in a native conversation, use the explicit
+  hook-intercepted form:
+
+  ```bash
+  gravitas validator --native --session-dir <current-session> \
+    --validator-id unit --criterion-id AC1 -- pytest -q
+  ```
+
+  PreToolUse checks that the session and exact argv match the contract, then
+  replaces the shell command with the owned runner and a single-use call
+  token. The runner requires a captured Git snapshot; the host call is kept
+  in the foreground so PostToolUse can be ordered after the owned result.
+  This form requires the Antigravity hook and is rejected by direct CLI use.
+- Local tests cover the validator intent → owned run → matching PostToolUse
+  order and reject a post event that arrives before the validator result. No
+  live host trajectory has verified whether all supported Antigravity
+  versions preserve overwritten arguments in PostToolUse.
+- Pre-tool and stop hooks convert unexpected Python exceptions into a deny or
+  continue response. Antigravity documents that nonzero hook exits are
+  ignored, so interpreter startup failures, termination, timeouts, or hooks
+  that never run cannot be made fail-closed by this handler.
 
 ## OpenCode (first-class)
 
@@ -16,19 +45,32 @@
   specialists via `.opencode/agents/`, enforcement via `permission`
   profiles + the `tool.execute.before` plugin shim (`gravitas guard`).
 - Install: `gravitas init --host opencode --profile fast|balanced|strict`.
-- Compatibility (verified 2026-10-15): OpenCode v2.0.28 installed; shim
-  hook signature `(input, output)` with args in `output.args` matches the
-  official plugin docs verbatim (incl. the `tool.execute.before` arg-mutation
-  example); project `.opencode/plugins/` auto-load confirmed in docs, so
-  `gravitas init` output lands on the documented load path. No live
-  model-backed tool run performed (would spend paid quota); V1
-  `permission`-schema profiles ship in `adapters/opencode/permissions/`
-  (V1 runtime not installed here -- unvalidated). v2 uses a
-  `permissions`-array schema (see `adapters/opencode/README.md`).
+- The OpenCode V1 payload contract has an executable 1.18.23 fixture and a
+  source-derived hook-signature fixture at
+  `tests/fixtures/opencode/v1.18.29.json`. The latter links upstream type
+  declarations and is not a live observation.
+  The V2 `setup()`/`ctx.tool.hook` API is unsupported. No live model-backed
+  tool run has verified host loading or execution. Shipped permission profiles
+  use the V1 schema; the V2 schema differs (see `adapters/opencode/README.md`).
 - Failure policy is fail-closed: unreachable/slow/broken guard denies
   mutating calls; see shim header.
 
 ## Capability differences (honest)
+
+### Lifecycle events and failure behavior
+
+| Host event | Failure behavior | Boundary |
+|---|---|---|
+| Antigravity `PreToolUse` | Invalid tool payloads are denied. Mutations and shell commands from a named session without a Gravitas contract are denied. | Antigravity ignores nonzero hook exits; startup failure, host timeout, or process termination can prevent the hook from returning its denial. |
+| Antigravity `PostToolUse` | Records reads, mutations, and validator ordering. A malformed event yields no usable evidence; it cannot grant permission or create a validator PASS. | Runs after the tool, so it cannot undo or block the completed action. |
+| Antigravity `PostInvocation` | Refreshes durable state from the evidence ledger. Missing or invalid session state is not completion evidence. | Recovery metadata only; it does not authorize writes or complete criteria. |
+| Antigravity `Stop` | Continues the conversation when the payload/workspace is malformed, a named session is uninitialized, or required evidence is missing or stale. | Legacy events without a conversation ID retain the pre-existing no-session allow behavior. |
+| OpenCode `tool.execute.before` | Unknown tools are denied. The guard denies when unreachable, timed out, malformed, or undecidable. Mutations require session/call IDs and a persisted, fsynced intent before the host tool runs; every `apply_patch` file target is checked. | The guard subprocess has a 10-second timeout. Host termination before the handler returns is not verified as fail-closed. |
+| OpenCode `tool.execute.after` | A read is credited only for a matching V1 before/after session, call, tool, and args pair with the pinned result shape. Mutation after events do not create evidence. | The pinned V1 wrapper calls after following a returned tool result; failed reads do not reach it. No live host run or automatic Stop completion gate is verified. |
+
+These behaviors are local fixture/subprocess coverage. They do not attest to
+how every installed host version handles a hook that fails to start or is
+terminated at its own deadline.
 
 | Capability | Antigravity Native | OpenCode |
 |---|---|---|

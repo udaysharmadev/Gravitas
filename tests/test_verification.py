@@ -7,12 +7,14 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 ROOT = Path(__file__).parents[1]
 SCRIPTS = ROOT / "plugins/gravitas-antigravity/scripts"
 sys.path.insert(0, str(SCRIPTS))
 
 import test_runtime
+from evidence_chain import sha256
 from gravitas_evidence import (
     UNKNOWN_WRITE_TIME,
     criterion_states,
@@ -130,6 +132,22 @@ class EscalationTests(unittest.TestCase):
         self.assertTrue(plan["rungs"]["full"]["validators"])
         self.assertEqual(plan["rungs"]["full"]["ci"], ["ci.yml"])
 
+    def test_uncertain_graph_expands_to_suite_even_at_targeted_depth(self):
+        uncertainty = [{"reason": "target-not-indexed", "target": "deleted.py"}]
+        plan = escalation_plan(self.catalog(), verification_depth="targeted",
+                               changed=["deleted.py"], related={}, graph_uncertainty=uncertainty)
+        self.assertEqual(plan["graph_uncertainty"], uncertainty)
+        self.assertIn("dependency-graph-uncertain", plan["reasons"])
+        self.assertEqual(plan["rungs"]["suite"]["validators"], ["pytest", "ruff"])
+        self.assertFalse(plan["rungs"]["full"]["validators"])
+
+    def test_uncertain_graph_reports_when_no_test_suite_is_available(self):
+        plan = escalation_plan({"validators": [], "ci": []}, verification_depth="targeted",
+                               changed=["deleted.py"], related={},
+                               graph_uncertainty=[{"reason": "index-unavailable"}])
+        self.assertEqual(plan["rungs"]["suite"]["validators"], [])
+        self.assertIn("no dedicated test validators discovered", plan["rungs"]["suite"]["note"])
+
 
 class EvidenceStateTests(unittest.TestCase):
     def contract(self):
@@ -140,7 +158,11 @@ class EvidenceStateTests(unittest.TestCase):
 
     def owned_pass(self, ts):
         return {"source": "validator", "validator_id": "v", "criterion_ids": ["AC-1"],
-                "verdict": "PASS", "exit_code": 0, "event_hash": "h1", "timestamp": ts}
+                "verdict": "PASS", "exit_code": 0, "event_hash": "h1", "timestamp": ts,
+                "contract_sha256": sha256(self.contract()), "contract_changed": False,
+                "timed_out": False, "leftover_processes": False, "validation_start_head": None,
+                "git_snapshot_status": "not_git", "working_tree_sha256": None,
+                "source_snapshot_changed": None, "source_snapshot_incomplete": False}
 
     def test_pass_pending_supported(self):
         states = criterion_states(self.contract(), [
@@ -153,6 +175,47 @@ class EvidenceStateTests(unittest.TestCase):
         deficit = evidence_deficit(self.contract(), states)
         self.assertEqual([d["criterion"] for d in deficit], ["AC-2"])
         self.assertIn("Gravitas-owned validator", deficit[0]["needed"])
+
+    def test_unbound_or_mismatched_validator_evidence_is_not_pass(self):
+        for fields in ({"contract_sha256": None}, {"contract_sha256": "bad"},
+                       {"contract_changed": True}, {"contract_changed": None},
+                       {"timed_out": True}, {"timed_out": None},
+                       {"leftover_processes": True}, {"leftover_processes": None},
+                       {"exit_code": False}, {"source_snapshot_incomplete": True},
+                       {"source_snapshot_changed": True}, {"git_snapshot_status": "unavailable"}):
+            with self.subTest(fields=fields):
+                entry = {**self.owned_pass("2026-10-07T10:00:00+00:00"), **fields}
+                self.assertEqual(criterion_states(self.contract(), [entry])["AC-1"]["status"], "PENDING")
+
+    def test_missing_or_unresolvable_start_boundary_is_not_fresh(self):
+        for boundary in ("missing", "not-a-ledger-head", 7):
+            with self.subTest(boundary=boundary):
+                entry = self.owned_pass("2026-10-07T10:00:00+00:00")
+                if boundary == "missing":
+                    entry.pop("validation_start_head")
+                else:
+                    entry["validation_start_head"] = boundary
+                self.assertFalse(is_fresh(entry, [entry]))
+
+    def test_captured_snapshot_cannot_scan_outside_workspace(self):
+        outside = Path.cwd().parent
+        if outside == Path.cwd():
+            self.skipTest("workspace is filesystem root")
+        entry = {**self.owned_pass("2026-10-07T10:00:00+00:00"),
+                 "git_snapshot_status": "captured", "working_tree_sha256": "a" * 64,
+                 "source_snapshot_changed": False, "working_directory": str(outside), "git_head": None}
+        with patch("validator_runner.git_snapshot") as snapshot:
+            self.assertFalse(is_fresh(entry, [entry]))
+            snapshot.assert_not_called()
+
+    def test_current_snapshot_is_reused_within_reduction(self):
+        entry = {**self.owned_pass("2026-10-07T10:00:00+00:00"),
+                 "git_snapshot_status": "captured", "working_tree_sha256": "a" * 64,
+                 "source_snapshot_changed": False, "working_directory": str(Path.cwd()), "git_head": None}
+        current = {"git_snapshot_status": "captured", "working_tree_sha256": "a" * 64, "git_head": None}
+        with patch("validator_runner.git_snapshot", return_value=current) as snapshot:
+            self.assertEqual(criterion_states(self.contract(), [entry])["AC-1"]["status"], "PASS")
+            self.assertEqual(snapshot.call_count, 1)
 
     def test_stale_pass_blocks(self):
         states = criterion_states(self.contract(), [
@@ -186,8 +249,9 @@ class EvidenceStateTests(unittest.TestCase):
 
     def test_pre_pass_write_leaves_pass_fresh(self):
         ev = [
-            {"source": "write", "file": "a.py", "timestamp": "2026-10-07T09:00:00+00:00"},
-            self.owned_pass("2026-10-07T10:00:00+00:00"),
+            {"source": "write", "file": "a.py", "event_hash": "before-write",
+             "timestamp": "2099-10-07T09:00:00+00:00"},
+            {**self.owned_pass("2026-10-07T10:00:00+00:00"), "validation_start_head": "before-write"},
         ]
         self.assertTrue(is_fresh(ev[1], ev))
         states = criterion_states(self.contract(), ev)
@@ -203,6 +267,31 @@ class EvidenceStateTests(unittest.TestCase):
         states = criterion_states(self.contract(), ev)
         self.assertEqual(states["AC-1"]["status"], "PENDING")
         self.assertEqual(states["AC-1"]["stale_owned"], 1)
+
+    def test_later_ledger_write_invalidates_despite_clock_rollback(self):
+        ev = [
+            self.owned_pass("2026-10-07T10:00:00+00:00"),
+            {"source": "write", "file": "a.py", "event_hash": "later-write",
+             "timestamp": "2026-10-07T09:00:00+00:00"},
+        ]
+        self.assertFalse(is_fresh(ev[0], ev))
+        self.assertEqual(criterion_states(self.contract(), ev)["AC-1"]["status"], "PENDING")
+
+    def test_separately_collected_opencode_write_uses_its_timestamp(self):
+        ev = [
+            self.owned_pass("2026-10-07T10:00:00+00:00"),
+            {"source": "write", "opencode_session_id": "session-a",
+             "timestamp": "2026-10-07T09:00:00+00:00"},
+        ]
+        self.assertTrue(is_fresh(ev[0], ev))
+
+    def test_separately_collected_opencode_write_after_validator_stales_it(self):
+        ev = [
+            self.owned_pass("2026-10-07T10:00:00+00:00"),
+            {"source": "write", "opencode_session_id": "session-a",
+             "timestamp": "2026-10-07T11:00:00+00:00"},
+        ]
+        self.assertFalse(is_fresh(ev[0], ev))
 
     def test_latest_fail_wins_over_older_pass(self):
         states = criterion_states(self.contract(), [

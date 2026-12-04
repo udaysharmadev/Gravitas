@@ -16,15 +16,45 @@ import json
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
+LEVELS = {"direct", "compact", "deep"}
 
 
 def load_cases():
     return json.loads((ROOT / "eval/tier-eval.json").read_text())["cases"]
 
 
+def load_predictions(path: str) -> dict:
+    predictions = {}
+    for line_number, line in enumerate(Path(path).read_text(encoding="utf-8").splitlines(), 1):
+        if not line.strip():
+            continue
+        row = json.loads(line)
+        if not isinstance(row, dict) or not isinstance(row.get("id"), str):
+            raise ValueError(f"line {line_number} must contain a string id and predicted level")
+        identifier, predicted = row["id"], row.get("predicted")
+        if identifier in predictions:
+            raise ValueError(f"line {line_number} duplicates prediction id {identifier!r}")
+        if not isinstance(predicted, str) or predicted not in LEVELS:
+            raise ValueError(f"line {line_number} has an invalid predicted level")
+        predictions[identifier] = predicted
+    return predictions
+
+
 def evaluate(predictions: dict) -> dict:
     cases = load_cases()
-    scored = [(c, predictions[c["id"]]) for c in cases if c["id"] in predictions]
+    if not isinstance(predictions, dict) or any(not isinstance(key, str) for key in predictions):
+        raise ValueError("predictions must be an object keyed by case id")
+    case_ids = [c.get("id") for c in cases]
+    if any(not isinstance(identifier, str) for identifier in case_ids) or len(case_ids) != len(set(case_ids)):
+        raise ValueError("tier ground truth must have unique string case ids")
+    missing, extra = set(case_ids) - set(predictions), set(predictions) - set(case_ids)
+    if missing or extra:
+        raise ValueError(f"predictions must cover every case exactly once; missing={sorted(missing)}, extra={sorted(extra)}")
+    invalid = sorted(identifier for identifier, value in predictions.items()
+                     if not isinstance(value, str) or value not in LEVELS)
+    if invalid:
+        raise ValueError(f"predictions contain invalid levels for: {invalid}")
+    scored = [(c, predictions[c["id"]]) for c in cases]
     total = len(scored)
     correct = sum(1 for c, p in scored if p == c["expect"])
     by_level: dict = {}
@@ -57,13 +87,13 @@ def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--predictions", required=True)
     args = parser.parse_args()
-    predictions = {}
-    for line in Path(args.predictions).read_text().splitlines():
-        if line.strip():
-            row = json.loads(line)
-            predictions[row["id"]] = row["predicted"]
-    print(json.dumps(evaluate(predictions), indent=2))
-    return 0
+    try:
+        result = evaluate(load_predictions(args.predictions))
+    except (OSError, UnicodeError, ValueError, KeyError, TypeError) as error:
+        print(json.dumps({"error": str(error), "passed": False}))
+        return 2
+    print(json.dumps(result, indent=2))
+    return 0 if result["passed"] else 1
 
 
 if __name__ == "__main__":
