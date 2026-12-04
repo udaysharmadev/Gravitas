@@ -147,6 +147,38 @@ class AgPathAliasLifecycleTests(unittest.TestCase):
                                 for entry in entries))
 
 
+class PostInvocationContractTests(unittest.TestCase):
+    def test_uninitialized_native_conversation_does_not_create_state(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            workspace, plugin = root / "workspace", root / "plugin"
+            workspace.mkdir()
+            plugin.mkdir()
+            payload = {"conversationId": "uninitialized", "workspacePaths": [str(workspace)]}
+
+            result = run_script("post_invocation.py", json.dumps(payload), plugin, home_root=workspace)
+
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(json.loads(result.stdout), {"injectSteps": [], "terminationBehavior": ""})
+            key = conversation_key(payload)
+            self.assertFalse((workspace / ".gravitas" / "sessions" / key).exists())
+
+    def test_corrupt_native_contract_does_not_crash_or_update_state(self):
+        with tempfile.TemporaryDirectory() as directory:
+            workspace = Path(directory)
+            session = init_conversation(workspace, "corrupt-native", "task")
+            (session / "contract.json").write_text("{broken", encoding="utf-8")
+            state_path = session / "state.json"
+            state_path.write_text('{"marker":"preserve"}\n', encoding="utf-8")
+            payload = {"conversationId": "corrupt-native", "workspacePaths": [str(workspace)]}
+
+            result = run_script("post_invocation.py", json.dumps(payload), workspace)
+
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(json.loads(result.stdout), {"injectSteps": [], "terminationBehavior": ""})
+            self.assertEqual(state_path.read_text(encoding="utf-8"), '{"marker":"preserve"}\n')
+
+
 class MalformedPayloadTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()

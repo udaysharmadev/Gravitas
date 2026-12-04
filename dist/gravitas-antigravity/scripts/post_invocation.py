@@ -15,7 +15,7 @@ from datetime import datetime, timezone
 from impact_graph import build_impact_graph
 from child_session import claim_pending_child, save_state, state_lock
 from evidence_chain import resolution_matches, verified_resolution_records, verify_with_anchor
-from session_context import enter_workspace, session_dir_for_payload
+from session_context import conversation_key, enter_workspace, session_dir_for_payload
 from gravitas_evidence import criterion_states
 
 
@@ -35,7 +35,9 @@ def load_state(session_dir: Path) -> dict:
     }
 
 
-def update_state_from_evidence(state: dict, session_dir: Path) -> dict:
+def update_state_from_evidence(
+    state: dict, session_dir: Path, contract: dict | None = None
+) -> dict:
     """Update state by reading the evidence ledger."""
     evidence_path = session_dir / "evidence.jsonl"
     entries = []
@@ -64,8 +66,15 @@ def update_state_from_evidence(state: dict, session_dir: Path) -> dict:
     state["files_touched"] = sorted(files_touched)
     state["read_files"] = sorted(read_files)
 
-    contract_path = session_dir / "contract.json"
-    contract = json.loads(contract_path.read_text()) if contract_path.exists() else {}
+    if contract is None:
+        contract_path = session_dir / "contract.json"
+        try:
+            contract = json.loads(contract_path.read_text(encoding="utf-8")) if contract_path.is_file() else {}
+        except (OSError, ValueError):
+            contract = {}
+        if not isinstance(contract, dict):
+            contract = {}
+
     valid = (evidence_path.is_file() and not session_dir.name.startswith("opencode-")
              and verify_with_anchor(session_dir)[0])
     states = criterion_states(contract, entries if valid else [])
@@ -125,10 +134,30 @@ def main():
         print(json.dumps({"injectSteps": [], "terminationBehavior": ""}))
         return
 
-    session_dir = claim_pending_child(payload) or session_dir_for_payload(payload, create=True)
+    has_conversation = bool(conversation_key(payload))
+    session_dir = claim_pending_child(payload) or session_dir_for_payload(
+        payload, create=not has_conversation
+    )
+    if session_dir is None:
+        print(json.dumps({"injectSteps": [], "terminationBehavior": ""}))
+        return
+
+    contract_path = session_dir / "contract.json"
+    if has_conversation and not contract_path.is_file():
+        print(json.dumps({"injectSteps": [], "terminationBehavior": ""}))
+        return
+    try:
+        contract = json.loads(contract_path.read_text(encoding="utf-8")) if contract_path.is_file() else {}
+    except (OSError, ValueError):
+        print(json.dumps({"injectSteps": [], "terminationBehavior": ""}))
+        return
+    if not isinstance(contract, dict):
+        print(json.dumps({"injectSteps": [], "terminationBehavior": ""}))
+        return
+
     with state_lock(session_dir):
         state = load_state(session_dir)
-        state = update_state_from_evidence(state, session_dir)
+        state = update_state_from_evidence(state, session_dir, contract)
         state["last_updated"] = datetime.now(timezone.utc).isoformat()
         save_state(session_dir, state)
     print(json.dumps({"injectSteps": [], "terminationBehavior": ""}))
