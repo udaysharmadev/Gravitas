@@ -161,14 +161,14 @@ def fallback_command(language: str, cwd: Path | None = None) -> str | list[str] 
     if language == "kotlin":
         if (cwd / "gradlew").exists():
             wrapper = "./gradlew"
-        elif shutil.which("gradle"):
-            wrapper = "gradle"
         elif (cwd / "pom.xml").exists():
             if (cwd / "mvnw").exists():
                 return "./mvnw test"
             if shutil.which("mvn"):
                 return "mvn test"
             return None
+        elif shutil.which("gradle"):
+            wrapper = "gradle"
         else:
             return None
         if _is_android_project(cwd):

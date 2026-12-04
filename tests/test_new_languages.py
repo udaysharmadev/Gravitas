@@ -10,17 +10,20 @@ exercised with mocks plus fixtures, never with a real toolchain.
 import importlib.util
 import json
 import os
+import shutil
 import stat
 import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 ROOT = Path(__file__).parents[1]
 SCRIPTS = ROOT / "plugins" / "gravitas-antigravity" / "scripts"
 sys.path.insert(0, str(SCRIPTS))
 
+import gravitas_verify  # noqa: E402
 from gravitas_verify import discover_validators  # noqa: E402
 
 
@@ -108,8 +111,17 @@ class NewLanguagesTestCase(unittest.TestCase):
         env = dict(os.environ)
         env["PATH"] = str(self.bin) + os.pathsep + self.old_path
         env["MOCK_LOG"] = str(self.log)
+        bash = shutil.which("bash")
+        if os.name == "nt":
+            git = shutil.which("git")
+            if git:
+                git_bash = Path(git).resolve().parents[1] / "bin" / "bash.exe"
+                if git_bash.is_file():
+                    bash = str(git_bash)
+        if not bash:
+            self.skipTest("Bash is unavailable")
         return subprocess.run(
-            ["bash", str(script), *[str(a) for a in args]],
+            [bash, str(script), *[str(a) for a in args]],
             cwd=cwd, env=env, capture_output=True, text=True, timeout=120,
         )
 
@@ -245,9 +257,13 @@ class VerifyRunnerTests(NewLanguagesTestCase):
     def test_fallback_swift_xcode_discovers_test_scheme(self):
         proj = self.fixture()
         (proj / "App.xcodeproj").mkdir()
-        make_bin(self.bin, "xcodebuild", XCODEBUILD_MOCK)
-        self.assertEqual(verify.fallback_command("swift", proj),
-                         ["xcodebuild", "test", "-scheme", "AppTests"])
+        listing = subprocess.CompletedProcess(
+            ["xcodebuild", "-list", "-json"], 0,
+            stdout='{"project": {"schemes": ["App", "AppTests"]}}', stderr="")
+        with patch.object(verify.shutil, "which", return_value="xcodebuild"), \
+             patch.object(verify.subprocess, "run", return_value=listing):
+            self.assertEqual(verify.fallback_command("swift", proj),
+                             ["xcodebuild", "test", "-scheme", "AppTests"])
 
     def test_xcode_fallback_preserves_scheme_as_one_argv_value(self):
         proj = self.fixture()
@@ -262,14 +278,19 @@ class VerifyRunnerTests(NewLanguagesTestCase):
             "printf '[%s]\\n' \"$@\" >> \"$MOCK_LOG\"\n"
             "exit 0\n"
         )
-        make_bin(self.bin, "xcodebuild", mock)
-
-        command = verify.fallback_command("swift", proj)
-        success, output = verify.run_verification(command)
+        listing = subprocess.CompletedProcess(
+            ["xcodebuild", "-list", "-json"], 0,
+            stdout=json.dumps({"project": {"schemes": [scheme]}}), stderr="")
+        execution = subprocess.CompletedProcess(
+            ["xcodebuild", "test", "-scheme", scheme], 0, stdout="", stderr="")
+        with patch.object(verify.shutil, "which", return_value="xcodebuild"), \
+             patch.object(verify.subprocess, "run", side_effect=[listing, execution]) as run:
+            command = verify.fallback_command("swift", proj)
+            success, output = verify.run_verification(command)
 
         self.assertTrue(success, output)
-        self.assertEqual(self.log.read_text().splitlines(),
-                         ["[test]", "[-scheme]", f"[{scheme}]"])
+        self.assertEqual(run.call_args_list[1].args[0],
+                         ["xcodebuild", "test", "-scheme", scheme])
 
     def test_discovered_xcode_scheme_reaches_runner_as_argv(self):
         proj = self.fixture()
@@ -284,19 +305,25 @@ class VerifyRunnerTests(NewLanguagesTestCase):
             "printf '[%s]\\n' \"$@\" >> \"$MOCK_LOG\"\n"
             "exit 0\n"
         )
-        make_bin(self.bin, "xcodebuild", mock)
+        listing = subprocess.CompletedProcess(
+            ["xcodebuild", "-list", "-json"], 0,
+            stdout=json.dumps({"project": {"schemes": [scheme]}}), stderr="")
+        execution = subprocess.CompletedProcess(
+            ["xcodebuild", "test", "-scheme", scheme], 0, stdout="", stderr="")
         os.chdir(proj)
         old_argv = sys.argv
         sys.argv = ["verify.py"]
         try:
-            with self.assertRaises(SystemExit) as exit_call:
-                verify.main()
+            with patch.object(verify.shutil, "which", return_value="xcodebuild"), \
+                 patch.object(verify.subprocess, "run", side_effect=[listing, execution]) as run:
+                with self.assertRaises(SystemExit) as exit_call:
+                    verify.main()
         finally:
             sys.argv = old_argv
 
         self.assertEqual(exit_call.exception.code, 0)
-        self.assertEqual(self.log.read_text().splitlines(),
-                         ["[test]", "[-scheme]", f"[{scheme}]"])
+        self.assertEqual(run.call_args_list[1].args[0],
+                         ["xcodebuild", "test", "-scheme", scheme])
 
     def test_fallback_swift_xcode_without_toolchain_returns_none(self):
         proj = self.fixture()
@@ -341,8 +368,9 @@ class DiscoveryTests(NewLanguagesTestCase):
     def test_swift_test_discovered(self):
         proj = self.fixture()
         self.write(proj, "Package.swift", "// swift-tools-version:5.9\n")
-        make_bin(self.bin, "swift")
-        catalog = discover_validators(proj)
+        with patch.object(gravitas_verify.shutil, "which",
+                          side_effect=lambda name: name if name == "swift" else None):
+            catalog = discover_validators(proj)
         entry = next(v for v in catalog["validators"] if v["id"] == "swift-test")
         self.assertEqual(entry["command"], ["swift", "test"])
         self.assertIn("config:Package.swift", entry["provenance"])
@@ -350,12 +378,13 @@ class DiscoveryTests(NewLanguagesTestCase):
     def test_swiftlint_only_when_configured(self):
         proj = self.fixture()
         self.write(proj, "Package.swift", "// swift-tools-version:5.9\n")
-        make_bin(self.bin, "swift")
-        make_bin(self.bin, "swiftlint")
-        self.assertNotIn("swiftlint",
-                         [v["id"] for v in discover_validators(proj)["validators"]])
-        self.write(proj, ".swiftlint.yml", "disabled_rules:\n  - todo\n")
-        catalog = discover_validators(proj)
+        def which(name):
+            return name if name in {"swift", "swiftlint"} else None
+        with patch.object(gravitas_verify.shutil, "which", side_effect=which):
+            self.assertNotIn("swiftlint",
+                             [v["id"] for v in discover_validators(proj)["validators"]])
+            self.write(proj, ".swiftlint.yml", "disabled_rules:\n  - todo\n")
+            catalog = discover_validators(proj)
         entry = next(v for v in catalog["validators"] if v["id"] == "swiftlint")
         self.assertEqual(entry["command"], ["swiftlint", "lint", "--strict"])
 
@@ -363,8 +392,9 @@ class DiscoveryTests(NewLanguagesTestCase):
         proj = self.fixture()
         self.write(proj, "pubspec.yaml", FLUTTER_PUBSPEC)
         self.write(proj, "test/widget_test.dart", "void main() {}\n")
-        make_bin(self.bin, "flutter")
-        ids = [v["id"] for v in discover_validators(proj)["validators"]]
+        with patch.object(gravitas_verify.shutil, "which",
+                          side_effect=lambda name: name if name == "flutter" else None):
+            ids = [v["id"] for v in discover_validators(proj)["validators"]]
         self.assertIn("flutter-test", ids)
         self.assertIn("flutter-analyze", ids)
         self.assertNotIn("dart-test", ids)
@@ -374,8 +404,9 @@ class DiscoveryTests(NewLanguagesTestCase):
         proj = self.fixture()
         self.write(proj, "pubspec.yaml", DART_PUBSPEC)
         self.write(proj, "test/main_test.dart", "void main() {}\n")
-        make_bin(self.bin, "dart")
-        ids = [v["id"] for v in discover_validators(proj)["validators"]]
+        with patch.object(gravitas_verify.shutil, "which",
+                          side_effect=lambda name: name if name == "dart" else None):
+            ids = [v["id"] for v in discover_validators(proj)["validators"]]
         self.assertIn("dart-test", ids)
         self.assertIn("dart-analyze", ids)
         self.assertNotIn("flutter-test", ids)
@@ -383,8 +414,12 @@ class DiscoveryTests(NewLanguagesTestCase):
     def test_xcode_scheme_discovery_prefers_test_scheme(self):
         proj = self.fixture()
         (proj / "App.xcodeproj").mkdir()
-        make_bin(self.bin, "xcodebuild", XCODEBUILD_MOCK)
-        catalog = discover_validators(proj)
+        listing = subprocess.CompletedProcess(
+            ["xcodebuild", "-list", "-json"], 0,
+            stdout=json.dumps({"project": {"schemes": ["App", "AppTests"]}}), stderr="")
+        with patch.object(gravitas_verify.shutil, "which", return_value="xcodebuild"), \
+             patch.object(subprocess, "run", return_value=listing):
+            catalog = discover_validators(proj)
         entry = next(v for v in catalog["validators"] if v["id"] == "xcode-test")
         self.assertEqual(entry["command"],
                          ["xcodebuild", "test", "-scheme", "AppTests"])
