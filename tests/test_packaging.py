@@ -39,6 +39,7 @@ class PackagingTests(unittest.TestCase):
             "plugins/gravitas-antigravity/scripts/validator_runner.py",
             "plugins/gravitas-antigravity/scripts/gravitas_action.py",
             "plugins/gravitas-antigravity/scripts/gravitas_policy.py",
+            "plugins/gravitas-antigravity/scripts/recovery_loop.py",
             "skills/gravitas/SKILL.md",
             "skills/gravitas/SESSION_FAILURES.md",
             "skills/gravitas-highstakes/SKILL.md",

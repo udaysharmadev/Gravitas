@@ -60,8 +60,10 @@ is complete.
 
 ## P2 — Experimental (feature-flagged)
 - [ ] #60 Task-conditioned context scout (deterministic retrieval, token budgets).
-- [ ] #61 Failure-guided debugging protocol (repro → hypotheses → discriminating
-  experiments → minimal fix).
+- [ ] #61 Failure-guided debugging protocol — the deterministic recovery CLI
+  records hypotheses, linked reproducer outcomes, failure classes, and bounded
+  diagnosis/sample caps. Keep open until a seeded control/treatment evaluation
+  measures convergence and tool-call overhead; no live-model result is claimed.
 - [ ] #62 Adversarial verifier (boundary/property/differential checks in sandbox).
 - [ ] #67 Bounded patch tournament for hard bugs (2–3 candidates, isolated worktrees).
 - [ ] #63 Trace linter — partial `gravitas trace-lint` support covers repeated

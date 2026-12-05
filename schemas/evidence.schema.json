@@ -35,6 +35,8 @@
     "fingerprint": {"type": "string"},
     "phase": {"type": "string", "description": "Reproduction phase: before (failing evidence) or after (fix verification)."},
     "reproducer_id": {"type": "string", "description": "Contract-declared reproducer associated with this execution."},
+    "hypothesis_id": {"type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$", "description": "Recovery diagnosis whose discriminator this reproducer evaluates."},
+    "recovery_sample_id": {"type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$", "description": "Bounded patch sample evaluated by an after-phase recovery reproducer."},
     "working_directory": {"type": "string", "description": "Resolved working directory used by an owned execution."},
     "sensitive": {"type": "boolean", "description": "Read touched a likely secret-bearing file; treat retained content accordingly."},
     "anchor_pending": {"type": "boolean", "description": "Ledger entry written while the user-local anchor store was unavailable; verification treats it as a fail-closed deficit until a later anchor covers it."},
@@ -87,6 +89,14 @@
     {
       "if": {"properties": {"source": {"const": "validator"}}, "required": ["source"]},
       "then": {"required": ["validator_id", "criterion_ids", "exit_code", "command_sha256", "contract_sha256", "contract_changed", "validation_start_head", "working_directory", "timed_out", "leftover_processes", "stdout_sha256", "stderr_sha256", "working_tree_sha256", "git_snapshot_status", "source_snapshot_changed", "source_snapshot_incomplete", "event_hash"]}
+    },
+    {
+      "if": {"properties": {"recovery_sample_id": {"type": "string"}}, "required": ["recovery_sample_id"]},
+      "then": {"required": ["hypothesis_id", "phase"]}
+    },
+    {
+      "if": {"properties": {"source": {"const": "reproducer"}, "phase": {"const": "after"}, "hypothesis_id": {"type": "string"}}, "required": ["source", "phase", "hypothesis_id"]},
+      "then": {"required": ["recovery_sample_id"]}
     },
     {
       "if": {"properties": {"mutation_kind": {"const": "native_validator"}, "mutation_phase": {"const": "intent"}, "source": {"const": "write"}}, "required": ["mutation_kind", "mutation_phase", "source"]},

@@ -528,12 +528,38 @@ def cmd_repro(args: argparse.Namespace) -> int:
                "--phase", args.phase, "--cwd", args.cwd]
     if args.reproducer_id:
         command.extend(["--reproducer-id", args.reproducer_id])
+    if args.hypothesis_id:
+        command.extend(["--hypothesis-id", args.hypothesis_id])
+    if args.sample_id:
+        command.extend(["--sample-id", args.sample_id])
     if args.unreproducible:
         command.extend(["--unreproducible", "--reason", args.reason])
         return subprocess.run(command, check=False).returncode
     user_command = args.command[1:] if args.command[:1] == ["--"] else args.command
     command.extend(["--", *user_command])
     return subprocess.run(command, check=False).returncode
+
+
+def cmd_recovery(args: argparse.Namespace) -> int:
+    """Record a bounded recovery hypothesis, patch sample, or failure class."""
+    from recovery_loop import add_hypothesis, add_sample, classify_sample, status
+    try:
+        if args.recovery_action == "hypothesis":
+            result = add_hypothesis(
+                args.session_dir, hypothesis_id=args.hypothesis_id, claim=args.claim,
+                discriminator=args.discriminator, criterion_id=args.criterion_id,
+                reproducer_id=args.reproducer_id, failure_class=args.failure_class)
+        elif args.recovery_action == "sample":
+            result = add_sample(args.session_dir, args.hypothesis_id)
+        elif args.recovery_action == "classify":
+            result = classify_sample(args.session_dir, args.hypothesis_id,
+                                     args.sample_id, args.failure_class)
+        else:
+            result = status(args.session_dir)
+    except (OSError, ValueError) as error:
+        result = {"ok": False, "error": str(error)}
+    print(json.dumps(result, indent=2))
+    return 0 if result.get("ok") else 1
 
 
 def cmd_resolve_failure(args: argparse.Namespace) -> int:
@@ -1133,6 +1159,8 @@ def main() -> int:
     repro.add_argument("--criterion-id", required=True)
     repro.add_argument("--reproducer-id", help="Declared reproducer ID from the task contract")
     repro.add_argument("--phase", default="before", choices=["before", "after"])
+    repro.add_argument("--hypothesis-id", help="Recovery hypothesis to bind this reproducer run to")
+    repro.add_argument("--sample-id", help="Pending recovery patch sample for an after run")
     repro.add_argument("--unreproducible", action="store_true")
     repro.add_argument("--reason", default="")
     repro.add_argument("--cwd", default=".")
@@ -1147,6 +1175,28 @@ def main() -> int:
     resolve.add_argument("--criterion-id", action="append", default=[],
                          help="Criterion requiring a fresh validator PASS (repeatable)")
     resolve.set_defaults(func=cmd_resolve_failure)
+    recovery = sub.add_parser("recovery", help="Manage the bounded, evidence-linked failure-recovery loop")
+    recovery.add_argument("--session-dir", required=True)
+    recovery_commands = recovery.add_subparsers(dest="recovery_action", required=True)
+    hypothesis = recovery_commands.add_parser("hypothesis", help="Start a diagnosis cycle with one discriminator")
+    hypothesis.add_argument("--hypothesis-id", required=True)
+    hypothesis.add_argument("--claim", required=True)
+    hypothesis.add_argument("--discriminator", required=True, help="Why the declared reproducer distinguishes this hypothesis")
+    hypothesis.add_argument("--criterion-id", required=True)
+    hypothesis.add_argument("--reproducer-id", required=True)
+    hypothesis.add_argument("--failure-class", required=True, choices=[
+        "model_error", "wrong_context", "wrong_tool", "bad_hypothesis", "environment",
+        "rate_limit", "flaky", "regression", "incomplete_requirements"])
+    sample = recovery_commands.add_parser("sample", help="Begin one bounded patch sample")
+    sample.add_argument("--hypothesis-id", required=True)
+    classify = recovery_commands.add_parser("classify", help="Classify a failed patch sample and record its next action")
+    classify.add_argument("--hypothesis-id", required=True)
+    classify.add_argument("--sample-id", required=True)
+    classify.add_argument("--failure-class", required=True, choices=[
+        "model_error", "wrong_context", "wrong_tool", "bad_hypothesis", "environment",
+        "rate_limit", "flaky", "regression", "incomplete_requirements"])
+    recovery_commands.add_parser("status", help="Show loop counters, evidence, and the next bounded action")
+    recovery.set_defaults(func=cmd_recovery)
     edge = sub.add_parser("edge-cases", help="Expand seed values into deterministic boundary variants")
     edge.add_argument("--seeds", default="[]", help="JSON array of seed values")
     edge.set_defaults(func=cmd_edge_cases)

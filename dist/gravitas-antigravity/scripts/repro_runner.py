@@ -93,7 +93,8 @@ def configured_reproducers(contract: dict, criteria: set[str]) -> dict[str, dict
     return configured
 
 
-def latest_before(session_dir: Path, criterion_id: str, reproducer_id: str | None) -> dict | None:
+def latest_before(session_dir: Path, criterion_id: str, reproducer_id: str | None,
+                  hypothesis_id: str | None = None) -> dict | None:
     path = session_dir / "evidence.jsonl"
     if not path.exists():
         return None
@@ -117,7 +118,8 @@ def latest_before(session_dir: Path, criterion_id: str, reproducer_id: str | Non
             not isinstance(identifier, str) for identifier in linked_criteria
         ):
             raise ValueError("evidence ledger contains invalid reproducer criterion links")
-        if criterion_id in linked_criteria and entry.get("reproducer_id") == reproducer_id:
+        if (criterion_id in linked_criteria and entry.get("reproducer_id") == reproducer_id
+                and entry.get("hypothesis_id") == hypothesis_id):
             match = entry
     return match
 
@@ -127,6 +129,8 @@ def main() -> int:
     parser.add_argument("--session-dir", required=True)
     parser.add_argument("--criterion-id", required=True)
     parser.add_argument("--reproducer-id")
+    parser.add_argument("--hypothesis-id", help="Bind this run to a registered recovery hypothesis")
+    parser.add_argument("--sample-id", help="Pending recovery patch sample (after phase only)")
     parser.add_argument("--phase", choices=["before", "after"], default="before")
     parser.add_argument("--unreproducible", action="store_true")
     parser.add_argument("--reason", default="")
@@ -154,6 +158,23 @@ def main() -> int:
     definition = reproducers.get(args.reproducer_id) if args.reproducer_id else None
     if definition and args.criterion_id not in definition["criterion_ids"]:
         parser.error(f"reproducer {args.reproducer_id!r} is not linked to criterion {args.criterion_id!r}")
+
+    recovery_hypothesis = None
+    if args.hypothesis_id or args.sample_id:
+        if not args.hypothesis_id or not args.reproducer_id:
+            parser.error("recovery reproductions require both --hypothesis-id and a declared --reproducer-id")
+        if args.unreproducible:
+            parser.error("an unreproducible entry cannot advance a recovery hypothesis")
+        try:
+            from recovery_loop import prepare_reproducer
+            recovery_hypothesis = prepare_reproducer(
+                session_dir, hypothesis_id=args.hypothesis_id,
+                sample_id=args.sample_id, phase=args.phase,
+                criterion_id=args.criterion_id, reproducer_id=args.reproducer_id)
+        except (OSError, ValueError) as error:
+            parser.error(str(error))
+    elif args.sample_id:
+        parser.error("--sample-id requires --hypothesis-id")
 
     if args.unreproducible:
         if not args.reason:
@@ -190,13 +211,16 @@ def main() -> int:
         parser.error(str(error))
     if args.phase == "after":
         try:
-            before = latest_before(session_dir, args.criterion_id, args.reproducer_id)
+            before = latest_before(session_dir, args.criterion_id, args.reproducer_id,
+                                   args.hypothesis_id)
         except (OSError, ValueError) as error:
             parser.error(str(error))
         if not before:
             parser.error("an after reproducer requires a matching before run")
         if not isinstance(before.get("event_hash"), str):
             parser.error("the matching before reproducer is not hash-linked evidence")
+        if recovery_hypothesis and before.get("event_hash") != recovery_hypothesis["baseline"]["event_hash"]:
+            parser.error("after reproducer does not match the hypothesis's linked baseline")
         if before.get("verdict") != "FAIL":
             parser.error("the matching before reproducer must have a FAIL verdict")
         before_command = before.get("command")
@@ -231,6 +255,8 @@ def main() -> int:
         "source": "reproducer",
         "criterion_ids": [args.criterion_id],
         **({"reproducer_id": args.reproducer_id} if args.reproducer_id else {}),
+        **({"hypothesis_id": args.hypothesis_id} if args.hypothesis_id else {}),
+        **({"recovery_sample_id": args.sample_id} if args.sample_id else {}),
         "phase": args.phase,
         "command": command,
         "command_sha256": command_hash,
@@ -251,8 +277,19 @@ def main() -> int:
                           "timed_out": timed_out,
                           "evidence_error": f"evidence append failed: {error}"}))
         return 1
+    recovery_result = None
+    if recovery_hypothesis:
+        try:
+            from recovery_loop import record_reproducer
+            recovery_result = record_reproducer(session_dir, saved)
+        except (OSError, ValueError) as error:
+            print(json.dumps({"verdict": saved["verdict"], "exit_code": rc,
+                              "timed_out": timed_out, "event_hash": saved["event_hash"],
+                              "recovery_error": f"recovery state update failed; evidence remains recorded: {error}"}))
+            return 1
     print(json.dumps({"verdict": saved["verdict"], "exit_code": rc,
-                      "timed_out": timed_out, "event_hash": saved["event_hash"]}))
+                      "timed_out": timed_out, "event_hash": saved["event_hash"],
+                      **({"recovery": recovery_result} if recovery_result else {})}))
     return rc if not timed_out else 124
 
 
