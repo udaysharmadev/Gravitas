@@ -76,8 +76,11 @@ is complete.
 - [ ] #81 Weak-model progressive disclosure — evaluated on weak backends or dropped.
 
 ## Research / replication tasks
-- [ ] #64 Harness-engineering literature verification pass (full-text reviews
-  for 5/8 papers are recorded; three remain abstract-level).
+- [x] #64 Harness-engineering literature verification pass: full-text
+  reviews for all 8 papers are recorded in
+  [research notes](../research/gravitas-next-generation.md). This closes only
+  the literature pass; competitor teardown #72 and developer-report corpus
+  #73 remain separate open tasks.
 - [ ] #72 Competitor teardown with pinned commits (reuse arXiv:2609.00006 taxonomy).
 - [ ] #73 Developer-report corpus (anecdotal/reproduced/corroborated).
 
