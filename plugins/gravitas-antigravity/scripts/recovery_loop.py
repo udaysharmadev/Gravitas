@@ -233,6 +233,11 @@ def add_hypothesis(session_dir: str | Path, *, hypothesis_id: str, claim: str,
         raise ValueError("diagnosis-cycle limit reached; stop and report the unresolved failure")
     if any(item["id"] == hypothesis_id for item in state["hypotheses"]):
         raise ValueError(f"hypothesis {hypothesis_id!r} already exists")
+    discriminator_key = discriminator.strip().casefold()
+    if any(item["reproducer_id"] == reproducer_id
+           and item["discriminator"].strip().casefold() == discriminator_key
+           for item in state["hypotheses"]):
+        raise ValueError("competing hypothesis must change its discriminator or declared reproducer")
     if any(sample["status"] == "PASS" for item in state["hypotheses"] for sample in item["samples"]):
         raise ValueError("a passing patch sample already confirmed the reproducer; run required validators")
     for item in state["hypotheses"]:
@@ -349,7 +354,12 @@ def record_reproducer(session_dir: str | Path, entry: dict) -> dict:
         if item["baseline"] is not None:
             raise ValueError("baseline evidence was already recorded for this hypothesis")
         item["baseline"] = {"event_hash": event_hash, "verdict": verdict}
-        next_action = "Start one bounded patch sample." if verdict == "FAIL" else "The discriminator did not reproduce the reported failure; revise the hypothesis or stop."
+        if verdict == "FAIL" and item["failure_class"] == "bad_hypothesis":
+            next_action = "Register a competing hypothesis with a different discriminator or declared reproducer."
+        elif verdict == "FAIL":
+            next_action = "Start one bounded patch sample."
+        else:
+            next_action = "The discriminator did not reproduce the reported failure; revise the hypothesis or stop."
     else:
         sample_id = entry.get("recovery_sample_id")
         sample = next((row for row in item["samples"] if row["id"] == sample_id), None)
@@ -382,7 +392,9 @@ def status(session_dir: str | Path) -> dict:
             phase, action = "baseline", f"Run the declared failing reproducer with `--phase before --hypothesis-id {item['id']}`."
         elif item["baseline"]["verdict"] != "FAIL":
             phase = "replan" if cycles < MAX_DIAGNOSIS_CYCLES else "stopped"
-            action = "Register a second hypothesis with a different discriminator." if cycles < MAX_DIAGNOSIS_CYCLES else "Stop: the diagnosis-cycle cap is reached and the failure is unresolved."
+            action = ("Register a second hypothesis with a different discriminator or declared reproducer."
+                      if cycles < MAX_DIAGNOSIS_CYCLES else
+                      "Stop: the diagnosis-cycle cap is reached and the failure is unresolved.")
         elif item["samples"] and item["samples"][-1]["status"] == "pending":
             phase, action = "verify_sample", f"Run the same reproducer with `--phase after --sample-id {item['samples'][-1]['id']}`."
         elif item["samples"] and item["samples"][-1]["status"] == "FAIL" and item["samples"][-1]["failure_class"] is None:
@@ -391,7 +403,7 @@ def status(session_dir: str | Path) -> dict:
             phase, action = "stopped", "Stop: the patch-sample cap is reached and no discriminator passed."
         elif item["samples"] and item["samples"][-1]["status"] == "FAIL" and item["samples"][-1]["failure_class"] == "bad_hypothesis":
             phase = "replan" if cycles < MAX_DIAGNOSIS_CYCLES else "stopped"
-            action = ("Register a competing hypothesis with a different discriminator."
+            action = ("Register a competing hypothesis with a different discriminator or declared reproducer."
                       if cycles < MAX_DIAGNOSIS_CYCLES else
                       "Stop: the diagnosis-cycle cap is reached and the failure is unresolved.")
         elif item["samples"] and item["samples"][-1]["status"] == "FAIL":
@@ -399,7 +411,7 @@ def status(session_dir: str | Path) -> dict:
                                          + " Then register another changed patch sample.")
         elif not item["samples"] and item["failure_class"] == "bad_hypothesis":
             phase = "replan" if cycles < MAX_DIAGNOSIS_CYCLES else "stopped"
-            action = ("Register a competing hypothesis with a different discriminator."
+            action = ("Register a competing hypothesis with a different discriminator or declared reproducer."
                       if cycles < MAX_DIAGNOSIS_CYCLES else
                       "Stop: the diagnosis-cycle cap is reached and the failure is unresolved.")
         else:

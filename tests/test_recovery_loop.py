@@ -36,12 +36,13 @@ class RecoveryLoopTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.session = self.cwd / ".gravitas/sessions/recovery"
 
-    def hypothesis(self, identifier="H1"):
+    def hypothesis(self, identifier="H1", *, failure_class="wrong_context",
+                   discriminator="the declared seeded behavior test"):
         return add_hypothesis(
             self.session, hypothesis_id=identifier,
             claim="the missing guard causes the failing behavior",
-            discriminator="the declared seeded behavior test",
-            criterion_id="AC-001", reproducer_id="seeded", failure_class="wrong_context")
+            discriminator=discriminator,
+            criterion_id="AC-001", reproducer_id="seeded", failure_class=failure_class)
 
     def repro(self, phase, hypothesis_id="H1", sample_id=None):
         args = ["--session-dir", str(self.session), "--criterion-id", "AC-001",
@@ -124,7 +125,7 @@ class RecoveryLoopTests(unittest.TestCase):
             add_sample(self.session, "H1")
         self.assertEqual(status(self.session)["phase"], "stopped")
 
-        self.hypothesis("H2")
+        self.hypothesis("H2", discriminator="the regression points to a different cause")
         self.record("H2", "before", "FAIL")
         with self.assertRaisesRegex(ValueError, "diagnosis-cycle limit"):
             self.hypothesis("H3")
@@ -139,6 +140,20 @@ class RecoveryLoopTests(unittest.TestCase):
         result = self.cli("recovery", "--session-dir", str(self.session), "status")
         self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
         self.assertEqual(json.loads(result.stdout)["phase"], "baseline")
+
+    def test_bad_hypothesis_requires_a_changed_discriminator(self):
+        self.hypothesis(failure_class="bad_hypothesis")
+        before = self.repro("before")
+        self.assertNotEqual(before.returncode, 0, before.stderr)
+        result = json.loads(before.stdout)
+        expected = "Register a competing hypothesis with a different discriminator or declared reproducer."
+        self.assertEqual(result["recovery"]["next_action"], expected)
+        self.assertEqual(status(self.session)["phase"], "replan")
+
+        with self.assertRaisesRegex(ValueError, "must change its discriminator"):
+            self.hypothesis("H2", failure_class="wrong_context")
+        self.hypothesis("H2", failure_class="wrong_context", discriminator="a different behavior check")
+        self.assertEqual(status(self.session)["phase"], "baseline")
 
     def test_issue_control_and_treatment_signals_select_direct_and_replan(self):
         control = decide({"files": 1})
