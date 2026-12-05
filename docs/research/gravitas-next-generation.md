@@ -1,14 +1,15 @@
 # Gravitas Next-Generation Research Notes
 
-Status: updated 2026-12-04. This file records historical local findings,
-literature reviews, and a focused source-level audit of the 11 system targets
-in the Gravitas 5.0 brief. Ten public repositories are pinned below; Claude
-Code is covered through its public documentation snapshot accessed on
-2026-12-01. Only selected interfaces and documentation were inspected. No
-competitor was installed or run, so this is not a complete feature-by-feature
-comparison or a performance study. Full-text reviews now cover 5/8 listed
-papers; three papers remain abstract-level. The developer-report corpus remains
-uncollected. Research coverage is still partial.
+Status: updated 2026-12-05. This file records historical local findings,
+full-text reviews of the eight papers in issue #64, and a focused source-level
+audit of the 11 system targets in the Gravitas 5.0 brief. Ten public
+repositories are pinned below; Claude Code is covered through its public
+documentation snapshot accessed on 2026-12-01. Only selected interfaces and
+documentation were inspected. No competitor was installed or run, so this is
+not a complete feature-by-feature comparison or a performance study. The
+literature review requested in issue #64 is complete; the separate competitor
+teardown (#72) and developer-report corpus (#73) remain open, so broader
+research coverage is still partial.
 
 ## 1. Historical local findings (code + tests, snapshot `9fe0839`)
 
@@ -23,13 +24,15 @@ the [production-readiness board](../production-readiness.md).
 | 3 | Aggregate-skip in compare/metrics **[verified local]** | Raw glob + `KeyError` on stored aggregates. Fixed + tested | Bench robustness |
 | 4 | Empty-report guard **[verified local]** | Empty input exited 0 with empty table. Now exit 1 | Anti-gaming |
 
-## 2. Paper inventory (5/8 full-text reviewed)
+## 2. Paper inventory (8/8 full-text reviewed)
 
-The full-text reviews below cite the arXiv versions used for each review.
-The remaining three papers have abstract-level notes only; their
-methods and experiment sections have not been reviewed.
+The reviews below cite the exact arXiv versions examined. All eight papers
+listed in issue #64 now have full-text reviews; completing this inventory does
+not imply that the separate source-level teardown or developer-report corpus
+is complete.
 
-**Status: full-text reviewed (5/8); three papers remain abstract-level.**
+**Status: full-text reviewed (8/8); broader research tasks #72 and #73 remain
+open.**
 
 - **Meta-Harness** (arXiv:2603.28052, Lee et al., v1, 30 Mar 2026):
   **full text reviewed**. Its online text-classification result is +7.7 points
@@ -40,16 +43,17 @@ methods and experiment sections have not been reviewed.
   pass@1 from 69.7% to 77.0%; component ablations and weak regression
   prediction are detailed below.
 - **Adaptive Auto-Harness** (arXiv:2606.01770, Liu et al., v2 3 Jun 2026):
-  **abstract-level only**: evolution vs adaptation loss, harness tree,
-  solve-time routing, and human steering; a single densely updated harness
-  degrades on shifting streams.
+  **full-text reviewed**. The multi-agent evolver, harness-tree routing, and
+  human steering are evaluated on three non-coding task streams; setup and
+  limits are detailed below.
 - **Source-code study** (arXiv:2609.00006, Barbaste et al., 15 Jul 2026):
-  **abstract-level only**: 11 harnesses/~4M LOC including OpenCode; reports no
-  general agentic frameworks or vector embeddings, and policies migrating
-  from prose to config.
+  **full-text reviewed**. The July 2026 source audit maps 11 coding-harness
+  systems and a meta-harness contrast; it is architectural analysis, not a
+  runtime benchmark.
 - **Scaffold Effect** (arXiv:2607.22585, Vats & Golev, 8 Jun 2026,
-  preliminary): **abstract-level only**; reports up to 40x tokens/solved-task
-  and paired pass-rate differences of 0–8pp.
+  **full-text reviewed**. Its 300 paired task runs report harness-level
+  pass-rate and token-cost differences; the small task sample and asymmetric
+  accounting are discussed below.
 - **Harness-Bench** (arXiv:2605.27922, Yao et al., v2, 15 Oct 2026):
   **full text reviewed**. The current v2 describes 300 tasks and one run per
   task/model/harness combination; its evaluation and sampling limits are
@@ -272,8 +276,158 @@ reduce omissions without introducing false rejections.
 requirements. Do not build a general instruction-precedence layer or add
 model rankings from this paper.
 
-Full-text review coverage is 5/8. The remaining three papers above remain
-abstract-level. Further unread research topics include the scaling agentic
+#### Adaptive Auto-Harness v2 — Liu et al., 3 Jun 2026
+
+Authors: Zewen Liu, Zhan Shi, Yisi Sang, Bing He, Minhua Lin, Tianxin Wei,
+Dakuo Wang, Benoit Dumoulin, Wei Jin, and Hanqing Lu.
+
+Source: [arXiv:2606.01770 v2, full text](https://arxiv.org/html/2606.01770v2).
+
+**Research question.** Can an agent harness keep improving over open-ended,
+changing task streams, and can a tree of specialized harnesses route each new
+task to a suitable branch?
+
+**Setup.** The study uses PolyBench prediction markets (5,075 tasks),
+CTF-Dojo security challenges (261), and FutureX event forecasts (503).
+Its full system uses Sonnet 4.6 for solving and routing and Opus 4.6 for
+evolution, at temperature 0; solver calls allow up to 80 turns. The paper
+compares a stateful four-role evolver, solve-time routing, and a human-steering
+channel. Metrics differ by stream: accuracy/return for PolyBench and Pass@1
+for the other two.
+
+**Findings.** The full system reports 80.9% PolyBench accuracy, +330% return,
+50.2% CTF-Dojo Pass@1, and 47.3% FutureX Pass@1; the best variant differs by
+metric and stream. In the multi-agent ablation, the full system improves over
+the single-agent evolver from 20.3 to 44.3 CWR on PolyBench, 38% to 43% on
+CTF-Dojo, and 38% to 44% on FutureX. Removing cross-cycle memory causes the
+broadest degradation. The routing analysis finds weaker results on FutureX,
+where source acquisition is the bottleneck.
+
+**Limitations and confounders.** The three streams are prediction, security,
+and forecasting tasks, not software-engineering tasks. The paper describes
+evolution and adaptation losses as analytical quantities rather than directly
+measured oracle losses. Results are tied to its model versions, task streams,
+and metric definitions; the paper does not report a comparable exact API
+invoice. They do not establish that harness evolution or routing improves
+Gravitas.
+
+**Gravitas equivalent and cost.** Gravitas has a deterministic context scout
+and direct/compact/deep/replan decisions, but it does not evolve harness code
+or route tasks through a learned harness tree. The reported full-system runs alone contain 5,839 solver trajectories;
+running the evolver and router adds model calls. The paper does not provide
+an exact API invoice or transferable USD cost for reproducing them.
+
+**Falsifiable experiment.** On a licensed, held-out coding-task set, compare
+the existing fixed workflow with a deterministic task-family route. Hold the
+model, task, and token budget constant; report paired validator pass rates and
+tokens per task across repeated runs. Drop the route if it fails to improve
+held-out completion per token or if family routing regresses any declared
+critical category.
+
+**Build/drop verdict.** Keep the existing deterministic planner and scout.
+Do not add self-modifying harness evolution from evidence gathered on
+non-coding streams; test only a small, deterministic routing candidate if an
+independent held-out experiment supports it.
+
+#### Harness Engineering source-code study v1 — Barbaste et al., 15 Jul 2026
+
+Authors: Paul Barbaste, Tristan Darrigol, Germain Vu, and Tom Wiltberger.
+
+Source: [arXiv:2609.00006 v1, full text](https://arxiv.org/html/2609.00006v1).
+
+**Research question.** What design patterns appear in current coding-agent
+harnesses, and which architectural choices recur across implementations?
+
+**Setup.** The authors inspect source snapshots pinned to July 2026 for 11
+systems (10 coding-agent harnesses and OpenClaw as a gateway contrast), with
+Omnigent as a meta-harness contrast. The corpus covers roughly four million
+lines across Python, TypeScript, and Rust. The paper organizes its source
+analysis around seven subsystems and catalogs 29 patterns. Claude Code is
+analyzed from a March 2026 source snapshot; its July binary is not treated as
+equivalent source evidence.
+
+**Findings.** The audit reports no general-purpose agentic framework imports
+in the 11-system corpus and no vector-embedding retrieval over code. The
+systems instead use deterministic tools such as ripgrep, syntax-aware
+parsers, globbing, and discovered Markdown context. The paper reports 13
+cross-cutting observations and does not benchmark or rank the systems.
+
+**Limitations and confounders.** This is source reading, not runtime
+measurement; architectural comparisons involve qualitative judgment, and
+reported benchmark figures are taken from system documentation. The systems
+are changing quickly, one vendor source surface is an unofficial snapshot,
+and the findings describe this pinned corpus rather than proving that
+frameworks or embeddings never help.
+
+**Gravitas equivalent and cost.** Gravitas already uses a deterministic
+repository index, context scout, and portable skills. It has no code-vector
+retrieval or general-purpose agent-framework dependency. The study uses
+source access and manual analysis; it reports no runtime experiment or model
+API cost.
+
+**Falsifiable experiment.** On licensed repositories with held-out bug-fix
+tasks, compare the existing deterministic scout with a vector-retrieval
+candidate at the same context-token budget. Measure top-k relevant-file
+recall, independent validator pass rate, index size, and retrieval latency.
+Keep the candidate only if it produces a repeatable held-out improvement that
+justifies its indexing, operational, and privacy costs.
+
+**Build/drop verdict.** Retain deterministic retrieval as the default and do
+not add a generic agent framework or code embeddings on the strength of a
+source inventory alone. Revisit only after the stated equal-budget experiment
+shows a material benefit.
+
+#### The Scaffold Effect v1 — Vats & Golev, 8 Jun 2026
+
+Authors: Naman Vats and Oleg Golev.
+
+Source: [arXiv:2607.22585 v1, full text](https://arxiv.org/html/2607.22585v1).
+
+**Research question.** When the model and tasks are held fixed, how much do
+coding-agent harnesses change delivery quality, token use, and human oversight?
+
+**Setup.** The study runs three harnesses (Goose, OpenCode, and
+OpenHands-SDK) with two models (Qwen 3.6 Plus and MiniMax M2.5) across 50
+stratified tasks drawn from the public 200-task Terminal-Bench Pro set: 300
+trials total. Each task has deterministic pytest evaluation; pass-rate
+comparisons use paired-task bootstrap intervals.
+
+**Findings.** Paired pass-rate differences range from 0 to 8 percentage
+points, with intervals including zero for all but the largest pairwise gap.
+Token cost per solved task varies much more: OpenCode uses 40.8 times
+Goose tokens with Qwen and 41.9 times with MiniMax. The study also reports
+harness-specific failure fingerprints and no-action turns, arguing that
+pass-rate-only model comparisons omit operational costs.
+
+**Limitations and confounders.** Fifty tasks make each task worth 2 percentage
+points, so the pass-rate results are descriptive. Goose token totals lack an
+input/output split; Goose and OpenHands-SDK use 40-turn caps while OpenCode
+uses a wall-time cap, and a “turn” may represent different numbers of model
+calls. The study covers only three harnesses and two models, and provider
+defaults can change.
+
+**Gravitas equivalent and cost.** Gravitas instruments solved-token cost,
+time to first validator PASS, and episode-level failure fingerprints, but
+does not have this paired multi-harness comparison. The paper reports token
+counts rather than a transferable USD bill. A Gravitas replication would
+require 300 or more controlled model runs and an independently maintained
+task evaluator; no paid runs are included here.
+
+**Falsifiable experiment.** If a model budget is authorized, run the same
+licensed tasks through pinned Gravitas and reference harness configurations
+with identical model routes, turn/token limits, and independent evaluators.
+Repeat paired runs and report pass rate, tokens per solved task, latency, and
+no-action turns. Reject any cost-efficiency claim whose paired intervals do
+not support it.
+
+**Build/drop verdict.** Keep the existing cost and failure metrics, but do
+not transfer the paper's token ratios or pass rates to Gravitas. Defer live
+comparison until a model budget, pinned provider routes, and independent
+evaluation are available.
+
+
+Full-text review coverage is 8/8. Further unread research topics include
+the scaling agentic
 verifier (PMLR v306), tool-augmented reasoning, search-based repair,
 test-time compute allocation, differential/metamorphic testing, hierarchical
 retrieval, memory compression, planning under uncertainty, model-router
