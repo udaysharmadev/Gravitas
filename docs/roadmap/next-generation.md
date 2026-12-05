@@ -60,6 +60,10 @@ is complete.
 
 ## P2 — Experimental (feature-flagged)
 - [ ] #60 Task-conditioned context scout (deterministic retrieval, token budgets).
+  The offline retrieval fixture covers ten pinned-repository tasks and reports
+  precision/recall; synthetic symptom-ranking tests cover thirteen seeded
+  scenarios. Keep open until a controlled scout-vs-baseline task run measures
+  solve@12 and token use; neither outcome is claimed.
 - [ ] #61 Failure-guided debugging protocol — the deterministic recovery CLI
   records hypotheses, linked reproducer outcomes, failure classes, and bounded
   diagnosis/sample caps. Keep open until a seeded control/treatment evaluation

@@ -75,6 +75,7 @@ def evaluate(root: Path, cases: list[dict], limit: int) -> list[dict]:
         def result(predicted):
             hits = sorted(gold.intersection(predicted))
             return {"selected": predicted, "hits": hits, "relevant_count": len(gold),
+                    "precision": len(hits) / len(predicted) if predicted else 0.0,
                     "recall": len(hits) / len(gold),
                     "source_bytes": sum(local_file(root, path).stat().st_size for path in predicted)}
         rows.append({"id": identifier, "target": target, "relevant": relevant,
@@ -106,7 +107,11 @@ def main() -> int:
         for method in ("ranked", "same_directory"):
             hits = sum(len(row[method]["hits"]) for row in rows)
             total = sum(row[method]["relevant_count"] for row in rows)
-            summary[method] = {"hits": hits, "labels": total, "micro_recall": hits / total,
+            retrieved = sum(len(row[method]["selected"]) for row in rows)
+            summary[method] = {"cases": len(rows), "hits": hits, "retrieved": retrieved,
+                               "labels": total,
+                               "micro_precision": hits / retrieved if retrieved else 0.0,
+                               "micro_recall": hits / total,
                                "source_bytes": sum(row[method]["source_bytes"] for row in rows)}
         git_version = subprocess.run(["git", "--version"], capture_output=True, text=True,
                                      timeout=10, check=False)
@@ -121,6 +126,7 @@ def main() -> int:
                   "python_version": sys.version.split()[0], "git_version": git_version.stdout.strip(),
                   "limit": args.limit, "summary": summary,
                   "limitations": ["Public, non-exhaustive direct-import labels from one repository; not a holdout or model comparison.",
+                                  "Direct-import retrieval metrics do not measure symptom-conditioned task success or solve rate.",
                                   "Archived checkout has no Git history, so co-change ranking is unavailable.",
                                   "Selectors use equal file counts, not equal token budgets; bytes are reported separately."],
                   "cases": rows}

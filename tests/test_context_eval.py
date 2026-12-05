@@ -21,11 +21,20 @@ class ContextEvaluationTests(unittest.TestCase):
         self.assertEqual(report["dataset_sha256"], hashlib.sha256(dataset.read_bytes()).hexdigest())
         self.assertFalse(report["publication_eligible"])
         self.assertEqual(report["evidence_kind"], "development_diagnostic")
+        cases = json.loads(dataset.read_text())["cases"]
+        self.assertGreaterEqual(len(cases), 10)
+        self.assertEqual(report["summary"]["ranked"]["cases"], len(cases))
         for method in ("ranked", "same_directory"):
             self.assertEqual(report["summary"][method]["hits"],
                              sum(len(row[method]["hits"]) for row in report["cases"]))
             self.assertEqual(report["summary"][method]["labels"],
                              sum(row[method]["relevant_count"] for row in report["cases"]))
+            self.assertAlmostEqual(report["summary"][method]["micro_precision"],
+                                   report["summary"][method]["hits"] /
+                                   report["summary"][method]["retrieved"])
+            self.assertAlmostEqual(report["summary"][method]["micro_recall"],
+                                   report["summary"][method]["hits"] /
+                                   report["summary"][method]["labels"])
 
     def test_labels_must_be_real_direct_imports_and_paths_stay_inside_root(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -37,6 +46,8 @@ class ContextEvaluationTests(unittest.TestCase):
             row = evaluate(root, [case], 2)[0]
             self.assertIn("caller.py", row["ranked"]["hits"])
             self.assertEqual(row["ranked"]["relevant_count"], 1)
+            self.assertGreater(row["ranked"]["precision"], 0)
+            self.assertEqual(row["ranked"]["recall"], 1.0)
             self.assertGreater(row["ranked"]["source_bytes"], 0)
             with self.assertRaisesRegex(ValueError, "not a direct import"):
                 evaluate(root, [{**case, "relevant": ["unrelated.py"]}], 2)
@@ -65,6 +76,10 @@ class ContextEvaluationTests(unittest.TestCase):
                 self.assertLessEqual(len(selected), report["limit"])
                 self.assertEqual(len(selected), len(set(selected)))
                 self.assertEqual(set(row[name]["hits"]), set(selected) & set(row["relevant"]))
+                self.assertAlmostEqual(row[name]["precision"],
+                                       len(row[name]["hits"]) / len(selected))
+                self.assertAlmostEqual(row[name]["recall"],
+                                       len(row[name]["hits"]) / len(row["relevant"]))
 
 
 if __name__ == "__main__":
