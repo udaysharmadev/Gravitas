@@ -64,7 +64,11 @@ def iter_source_files(root: Path, *, status: dict | None = None):
     for path in sorted(root.rglob("*")):
         if not path.is_file() or path.suffix not in SOURCE_SUFFIXES:
             continue
-        if any(part in SKIP_PARTS for part in path.parts):
+        try:
+            relative_parts = path.relative_to(root).parts
+        except ValueError:
+            continue
+        if any(part in SKIP_PARTS for part in relative_parts):
             continue
         try:
             if not path.resolve().is_relative_to(root):

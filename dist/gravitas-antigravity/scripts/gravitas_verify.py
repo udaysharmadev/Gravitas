@@ -66,7 +66,11 @@ def _has_marker(root: Path, marker: str) -> bool:
         return True
     if "/" not in marker and marker not in (".github",):
         for path in root.rglob(marker):
-            if ".git" in path.parts or "node_modules" in path.parts:
+            try:
+                relative_parts = path.relative_to(root).parts
+            except ValueError:
+                continue
+            if ".git" in relative_parts or "node_modules" in relative_parts:
                 continue
             return True
     return False

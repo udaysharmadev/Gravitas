@@ -202,6 +202,20 @@ class DetectionTests(NewLanguagesTestCase):
         self.write(proj, ".gradle/Fake.kt", "fun fake() {}\n")
         self.assertEqual(detect.count_source_files(proj, "kotlin"), 2)
 
+    def test_kotlin_detection_and_count_ignore_excluded_ancestor_dirs(self):
+        proj = self.fixture("build/kotlin-app")
+        self.write(proj, "build.gradle", "plugins { id 'java' }\n")
+        self.write(proj, "src/main/kotlin/App.kt", "fun main() {}\n")
+        self.write(proj, "src/test/kotlin/AppTest.kt", "fun testApp() {}\n")
+        self.write(proj, "build/Generated.kt", "fun generated() {}\n")
+        self.assertEqual(detect.detect_language(proj), "kotlin")
+        self.assertEqual(detect.count_source_files(proj, "kotlin"), 2)
+        self.assertTrue(verify._has_kotlin_sources(proj))
+        only_build = self.fixture("build/java-app")
+        self.write(only_build, "build.gradle", "plugins { id 'java' }\n")
+        self.write(only_build, "build/Generated.kt", "fun generated() {}\n")
+        self.assertFalse(verify._has_kotlin_sources(only_build))
+
 
 class VerifyRunnerTests(NewLanguagesTestCase):
     def test_verify_detects_kotlin_before_java(self):
@@ -437,6 +451,21 @@ class DiscoveryTests(NewLanguagesTestCase):
         catalog = discover_validators(proj)
         entry = next(v for v in catalog["validators"] if v["id"] == "gradle-detekt")
         self.assertEqual(entry["command"], ["./gradlew", "detekt"])
+
+    def test_nested_marker_ignores_excluded_ancestor_but_skips_inner_node_modules(self):
+        proj = self.fixture("node_modules/my-pkg")
+        self.write(proj, "sub/pyproject.toml", "[tool.pytest.ini_options]\n")
+        with patch.object(gravitas_verify.shutil, "which",
+                          side_effect=lambda name: name if name == "pytest" else None):
+            ids = [v["id"] for v in discover_validators(proj)["validators"]]
+        self.assertIn("pytest", ids)
+
+        inner_only = self.fixture("clean-pkg")
+        self.write(inner_only, "node_modules/dep/pyproject.toml", "[tool.pytest.ini_options]\n")
+        with patch.object(gravitas_verify.shutil, "which",
+                          side_effect=lambda name: name if name == "pytest" else None):
+            ids = [v["id"] for v in discover_validators(inner_only)["validators"]]
+        self.assertNotIn("pytest", ids)
 
 
 class BashSmokeTests(NewLanguagesTestCase):

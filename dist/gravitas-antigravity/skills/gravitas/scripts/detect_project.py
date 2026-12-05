@@ -60,11 +60,20 @@ EXCLUDE_DIRS = {
 }
 
 
+def _is_excluded(path: Path, root: Path) -> bool:
+    """True when ``path`` sits under an excluded directory inside ``root``."""
+    try:
+        relative_parts = path.relative_to(root).parts
+    except ValueError:
+        return True
+    return any(ex in relative_parts for ex in EXCLUDE_DIRS)
+
+
 def _has_kotlin_sources(root: Path) -> bool:
     """True when .kt/.kts sources exist outside excluded build dirs."""
     for ext in (".kt", ".kts"):
         for path in root.rglob(f"*{ext}"):
-            if not any(ex in path.parts for ex in EXCLUDE_DIRS):
+            if not _is_excluded(path, root):
                 return True
     return False
 
@@ -141,10 +150,9 @@ def count_source_files(root: Path, language: str) -> int:
     }.get(language, [])
 
     count = 0
-    exclude = EXCLUDE_DIRS
     for ext in extensions:
         for path in root.rglob(f"*{ext}"):
-            if not any(ex in path.parts for ex in exclude):
+            if not _is_excluded(path, root):
                 count += 1
     return count
 

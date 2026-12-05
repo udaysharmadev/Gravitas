@@ -232,6 +232,19 @@ class RepoGraphTests(unittest.TestCase):
         index = get_index(root, refresh=False)
         self.assertIn("consumer.py", index["files"]["module.py"]["co_changed"])
 
+    def test_repo_under_excluded_ancestor_dir_still_indexes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp) / "build" / "my-repo"
+            (repo / "src").mkdir(parents=True)
+            write_lf(repo / "src" / "module.py", MODULE)
+            (repo / "build").mkdir()
+            write_lf(repo / "build" / "generated.py", "def generated():\n    return 0\n")
+            index = get_index(repo, refresh=False)
+            self.assertIn("src/module.py", index["files"])
+            self.assertNotIn("build/generated.py", index["files"])
+            scout = gravitas_repo.scout_context(repo, ["src/module.py"])
+            self.assertEqual(scout["status"], "ok")
+
 
 class ElisionTests(unittest.TestCase):
     def test_short_text_untouched(self):
