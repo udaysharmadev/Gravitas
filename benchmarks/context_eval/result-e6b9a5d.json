@@ -7,29 +7,36 @@
   "license": "MIT",
   "license_sha256": "83669cc544d8b59d2887bf41df9b57fd118381a154a4c4b6969d7bf9c7e0e589",
   "archive_sha256": "021054b751549b619cf6aa496abc929767588fed260871b241c2e26649b89d6c",
-  "dataset_sha256": "96932585807bb6b01419c6a6baa5c544c0fae8c910f6e3d077ecaae3c22afe34",
-  "evaluator_sha256": "9a67e69a79fee3ccdb97760ad055f782d78e571b82d16ad7a36a0d171d5383d6",
-  "archive_helper_sha256": "f8b2e9dbadbd5b36d9c558f71c73c734b9e2e45b494f23855ede1e3f7da39714",
-  "retriever_sha256": "9979fb8e43887c7c6bff0462f3826c527b64f2be3defaa281ac522df1f2e8739",
+  "dataset_sha256": "d5ab20824a6b275f185053920b49bd917d6aa3cff6edfdfe233e89840b8914a3",
+  "evaluator_sha256": "b412c24097faf4ab710a0f8b9c377c3445c125fcf68a46bad32a81b5dfb3b2d6",
+  "archive_helper_sha256": "f1680d94d4037244719306f7f86f813a5a25cc1bd07420247f767e0fa61691ef",
+  "retriever_sha256": "7e87366eb5d485458d56a3ecdbcb88eefc8b1fb400a3db867cbc259d0aa6ee3a",
   "python_version": "3.14.6",
   "git_version": "git version 2.50.1 (Apple Git-155)",
   "limit": 5,
   "summary": {
     "ranked": {
-      "hits": 8,
-      "labels": 19,
-      "micro_recall": 0.42105263157894735,
-      "source_bytes": 541900
+      "cases": 10,
+      "hits": 21,
+      "retrieved": 50,
+      "labels": 32,
+      "micro_precision": 0.42,
+      "micro_recall": 0.65625,
+      "source_bytes": 860679
     },
     "same_directory": {
-      "hits": 2,
-      "labels": 19,
-      "micro_recall": 0.10526315789473684,
-      "source_bytes": 651466
+      "cases": 10,
+      "hits": 4,
+      "retrieved": 50,
+      "labels": 32,
+      "micro_precision": 0.08,
+      "micro_recall": 0.125,
+      "source_bytes": 851770
     }
   },
   "limitations": [
     "Public, non-exhaustive direct-import labels from one repository; not a holdout or model comparison.",
+    "Direct-import retrieval metrics do not measure symptom-conditioned task success or solve rate.",
     "Archived checkout has no Git history, so co-change ranking is unavailable.",
     "Selectors use equal file counts, not equal token budgets; bytes are reported separately."
   ],
@@ -55,6 +62,7 @@
           "tests/test_verification.py"
         ],
         "relevant_count": 4,
+        "precision": 0.2,
         "recall": 0.25,
         "source_bytes": 173616
       },
@@ -70,6 +78,7 @@
           "plugins/gravitas-antigravity/scripts/child_session.py"
         ],
         "relevant_count": 4,
+        "precision": 0.2,
         "recall": 0.25,
         "source_bytes": 130604
       }
@@ -97,6 +106,7 @@
           "plugins/gravitas-antigravity/scripts/session_start.py"
         ],
         "relevant_count": 4,
+        "precision": 0.6,
         "recall": 0.75,
         "source_bytes": 60767
       },
@@ -110,6 +120,7 @@
         ],
         "hits": [],
         "relevant_count": 4,
+        "precision": 0.0,
         "recall": 0.0,
         "source_bytes": 113153
       }
@@ -136,6 +147,7 @@
           "plugins/gravitas-antigravity/scripts/post_tool.py"
         ],
         "relevant_count": 4,
+        "precision": 0.4,
         "recall": 0.5,
         "source_bytes": 79736
       },
@@ -149,6 +161,7 @@
         ],
         "hits": [],
         "relevant_count": 4,
+        "precision": 0.0,
         "recall": 0.0,
         "source_bytes": 137213
       }
@@ -172,6 +185,7 @@
         ],
         "hits": [],
         "relevant_count": 4,
+        "precision": 0.0,
         "recall": 0.0,
         "source_bytes": 180712
       },
@@ -187,6 +201,7 @@
           "plugins/gravitas-antigravity/scripts/child_session.py"
         ],
         "relevant_count": 4,
+        "precision": 0.2,
         "recall": 0.25,
         "source_bytes": 133283
       }
@@ -212,6 +227,7 @@
           "tests/test_context.py"
         ],
         "relevant_count": 3,
+        "precision": 0.4,
         "recall": 0.6666666666666666,
         "source_bytes": 47069
       },
@@ -225,8 +241,214 @@
         ],
         "hits": [],
         "relevant_count": 3,
+        "precision": 0.0,
         "recall": 0.0,
         "source_bytes": 137213
+      }
+    },
+    {
+      "id": "CTX-006",
+      "target": "benchmarks/runner/fixtures.py",
+      "relevant": [
+        "benchmarks/cli.py",
+        "benchmarks/runner/implementation.py"
+      ],
+      "ranked": {
+        "selected": [
+          "benchmarks/runner/implementation.py",
+          "benchmarks/cli.py",
+          "tests/test_benchmark_runner.py",
+          "benchmarks/runner/antigravity.py",
+          "benchmarks/runner/audit.py"
+        ],
+        "hits": [
+          "benchmarks/cli.py",
+          "benchmarks/runner/implementation.py"
+        ],
+        "relevant_count": 2,
+        "precision": 0.4,
+        "recall": 1.0,
+        "source_bytes": 57334
+      },
+      "same_directory": {
+        "selected": [
+          "benchmarks/runner/antigravity.py",
+          "benchmarks/runner/audit.py",
+          "benchmarks/runner/benchstats.py",
+          "benchmarks/runner/compare.py",
+          "benchmarks/runner/harvest.py"
+        ],
+        "hits": [],
+        "relevant_count": 2,
+        "precision": 0.0,
+        "recall": 0.0,
+        "source_bytes": 35422
+      }
+    },
+    {
+      "id": "CTX-007",
+      "target": "benchmarks/runner/outcome.py",
+      "relevant": [
+        "benchmarks/runner/implementation.py",
+        "benchmarks/runner/run.py",
+        "benchmarks/runner/validate.py"
+      ],
+      "ranked": {
+        "selected": [
+          "benchmarks/runner/implementation.py",
+          "benchmarks/runner/run.py",
+          "benchmarks/runner/validate.py",
+          "tests/test_bench_infra.py",
+          "tests/test_benchmark_runner.py"
+        ],
+        "hits": [
+          "benchmarks/runner/implementation.py",
+          "benchmarks/runner/run.py",
+          "benchmarks/runner/validate.py"
+        ],
+        "relevant_count": 3,
+        "precision": 0.6,
+        "recall": 1.0,
+        "source_bytes": 64946
+      },
+      "same_directory": {
+        "selected": [
+          "benchmarks/runner/antigravity.py",
+          "benchmarks/runner/audit.py",
+          "benchmarks/runner/benchstats.py",
+          "benchmarks/runner/compare.py",
+          "benchmarks/runner/fixtures.py"
+        ],
+        "hits": [],
+        "relevant_count": 3,
+        "precision": 0.0,
+        "recall": 0.0,
+        "source_bytes": 33389
+      }
+    },
+    {
+      "id": "CTX-008",
+      "target": "benchmarks/runner/run.py",
+      "relevant": [
+        "benchmarks/cli.py",
+        "benchmarks/runner/implementation.py"
+      ],
+      "ranked": {
+        "selected": [
+          "benchmarks/runner/implementation.py",
+          "benchmarks/cli.py",
+          "tests/test_action_cargo.py",
+          "tests/test_action_lock_corpus.py",
+          "tests/test_action_security.py"
+        ],
+        "hits": [
+          "benchmarks/cli.py",
+          "benchmarks/runner/implementation.py"
+        ],
+        "relevant_count": 2,
+        "precision": 0.4,
+        "recall": 1.0,
+        "source_bytes": 42426
+      },
+      "same_directory": {
+        "selected": [
+          "benchmarks/runner/antigravity.py",
+          "benchmarks/runner/audit.py",
+          "benchmarks/runner/benchstats.py",
+          "benchmarks/runner/compare.py",
+          "benchmarks/runner/fixtures.py"
+        ],
+        "hits": [],
+        "relevant_count": 2,
+        "precision": 0.0,
+        "recall": 0.0,
+        "source_bytes": 33389
+      }
+    },
+    {
+      "id": "CTX-009",
+      "target": "benchmarks/runner/validate.py",
+      "relevant": [
+        "benchmarks/runner/compare.py",
+        "benchmarks/runner/report.py"
+      ],
+      "ranked": {
+        "selected": [
+          "benchmarks/runner/compare.py",
+          "benchmarks/runner/report.py",
+          "tests/test_action_cargo.py",
+          "tests/test_action_lock_corpus.py",
+          "tests/test_action_security.py"
+        ],
+        "hits": [
+          "benchmarks/runner/compare.py",
+          "benchmarks/runner/report.py"
+        ],
+        "relevant_count": 2,
+        "precision": 0.4,
+        "recall": 1.0,
+        "source_bytes": 45445
+      },
+      "same_directory": {
+        "selected": [
+          "benchmarks/runner/antigravity.py",
+          "benchmarks/runner/audit.py",
+          "benchmarks/runner/benchstats.py",
+          "benchmarks/runner/compare.py",
+          "benchmarks/runner/fixtures.py"
+        ],
+        "hits": [
+          "benchmarks/runner/compare.py"
+        ],
+        "relevant_count": 2,
+        "precision": 0.2,
+        "recall": 0.5,
+        "source_bytes": 33389
+      }
+    },
+    {
+      "id": "CTX-010",
+      "target": "gravitas_init.py",
+      "relevant": [
+        "gravitas_cli.py",
+        "tests/test_cli.py",
+        "tests/test_opencode.py",
+        "tests/test_v5_hardening.py"
+      ],
+      "ranked": {
+        "selected": [
+          "tests/test_cli.py",
+          "tests/test_opencode.py",
+          "tests/test_v5_hardening.py",
+          "gravitas_cli.py",
+          "create_repaired_canary.py"
+        ],
+        "hits": [
+          "gravitas_cli.py",
+          "tests/test_cli.py",
+          "tests/test_opencode.py",
+          "tests/test_v5_hardening.py"
+        ],
+        "relevant_count": 4,
+        "precision": 0.8,
+        "recall": 1.0,
+        "source_bytes": 108628
+      },
+      "same_directory": {
+        "selected": [
+          "create_repaired_canary.py",
+          "gravitas_bench.py",
+          "gravitas_cli.py",
+          "repair_runner_v4.py",
+          "report_v3.py"
+        ],
+        "hits": [
+          "gravitas_cli.py"
+        ],
+        "relevant_count": 4,
+        "precision": 0.2,
+        "recall": 0.25,
+        "source_bytes": 64715
       }
     }
   ]

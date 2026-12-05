@@ -30,6 +30,31 @@
       "id": "CTX-005",
       "target": "plugins/gravitas-antigravity/scripts/gravitas_repo.py",
       "relevant": ["plugins/gravitas-antigravity/scripts/impact_graph.py", "tests/test_context.py", "gravitas_cli.py"]
+    },
+    {
+      "id": "CTX-006",
+      "target": "benchmarks/runner/fixtures.py",
+      "relevant": ["benchmarks/cli.py", "benchmarks/runner/implementation.py"]
+    },
+    {
+      "id": "CTX-007",
+      "target": "benchmarks/runner/outcome.py",
+      "relevant": ["benchmarks/runner/implementation.py", "benchmarks/runner/run.py", "benchmarks/runner/validate.py"]
+    },
+    {
+      "id": "CTX-008",
+      "target": "benchmarks/runner/run.py",
+      "relevant": ["benchmarks/cli.py", "benchmarks/runner/implementation.py"]
+    },
+    {
+      "id": "CTX-009",
+      "target": "benchmarks/runner/validate.py",
+      "relevant": ["benchmarks/runner/compare.py", "benchmarks/runner/report.py"]
+    },
+    {
+      "id": "CTX-010",
+      "target": "gravitas_init.py",
+      "relevant": ["gravitas_cli.py", "tests/test_cli.py", "tests/test_opencode.py", "tests/test_v5_hardening.py"]
     }
   ]
 }
