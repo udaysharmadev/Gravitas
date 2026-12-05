@@ -542,10 +542,10 @@ from another project is attributed to Gravitas.
 The developer-report corpus (#73) is complete: 35 public reports from five
 repositories are deduplicated and organized into six failure classes. Three
 entries link local synthetic analogues to existing tests; they do not claim
-that the upstream products were reproduced. The dated
-[dated developer-report corpus](developer-reports-2026-12-05.md) records source
+that the upstream products were reproduced. The [dated developer-report corpus](developer-reports-2026-12-05.md) records source
 links, observed symptoms, trigger context, labels, and evidence boundaries.
 The collection is qualitative and is not a prevalence estimate.
+
 ## 5. What NOT to build (standing)
 
 - Vector-DB / embedding retrieval as a default dependency (privacy, cost).
