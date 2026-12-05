@@ -8,9 +8,9 @@ documentation snapshot accessed on 2026-12-01. Only selected interfaces and
 documentation were inspected. No competitor was installed or run, so this is
 not a complete feature-by-feature comparison or a performance study. The
 literature review requested in issue #64 and the developer-report corpus (#73)
-are complete. The competitor teardown (#72) is being delivered one pinned
-system at a time: the Agentless, SWE-agent, and Aider source slices are
-complete, while OpenCode remains. Comparative research is partial.
+are complete. The competitor teardown (#72) now has pinned source reviews for Agentless,
+SWE-agent, Aider, and OpenCode. All four requested source slices are complete;
+comparative runtime research remains partial.
 
 ## 1. Historical local findings (code + tests, snapshot `9fe0839`)
 
@@ -28,11 +28,12 @@ the [production-readiness board](../production-readiness.md).
 ## 2. Paper inventory (8/8 full-text reviewed)
 
 The reviews below cite the exact arXiv versions examined. All eight papers
-listed in issue #64 now have full-text reviews; completing this inventory does
-not imply that the separate source-level teardown is complete. Its first
-pinned-system review is in progress.
+listed in issue #64 now have full-text reviews. This inventory is separate from
+the pinned source teardown for issue #72; all four requested source slices are
+now complete, with no runtime comparison claimed.
 
-**Status: full-text reviewed (8/8); issue #72 teardown remains in progress.**
+**Status: full-text reviewed (8/8); issue #72 source teardown complete (4/4);
+comparative runtime evaluation remains pending.**
 
 - **Meta-Harness** (arXiv:2603.28052, Lee et al., v1, 30 Mar 2026):
   **full text reviewed**. Its online text-classification result is +7.7 points
@@ -452,9 +453,11 @@ The completed reports are pinned source reviews, not executed comparisons:
   `3ea751c087f32b16e039a2233dd6eefecef325d5`.
 - [Aider](competitor-teardown-aider-2026-12-05.md), commit
   `5dc9490bb35f9729ef2c95d00a19ccd30c26339c`.
+- [OpenCode](competitor-teardown-opencode-2026-12-05.md), commit
+  `5b2875caf8c39163786e06fdcbad434b052fed55`.
 
-OpenCode remains as a separate source-review slice. No system-wide
-ranking or runtime advantage is claimed until comparable experiments are run.
+All four requested source slices are complete. No system-wide ranking or
+runtime advantage is claimed; comparable experiments remain unrun.
 
 ## 3. System implementation audit (focused source sample, 2026-12-01)
 
