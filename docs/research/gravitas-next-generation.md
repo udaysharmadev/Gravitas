@@ -9,7 +9,8 @@ documentation were inspected. No competitor was installed or run, so this is
 not a complete feature-by-feature comparison or a performance study. The
 literature review requested in issue #64 and the developer-report corpus (#73)
 are complete. The competitor teardown (#72) is being delivered one pinned
-system at a time, so comparative research remains partial.
+system at a time: the Agentless and SWE-agent source slices are complete, while
+Aider and OpenCode remain. Comparative research is partial.
 
 ## 1. Historical local findings (code + tests, snapshot `9fe0839`)
 
@@ -441,6 +442,18 @@ empirical work.
   hierarchical fault localization. Its historical SWE-bench-Lite cost claim
   is not treated as a current price or a Gravitas result.
 
+### Issue #72 teardown progress
+
+The two completed reports are pinned source reviews, not executed comparisons:
+
+- [Agentless](competitor-teardown-2026-12-05.md), commit
+  `5ce5888b9f149beaace393957a55ea8ee46c9f71`.
+- [SWE-agent](competitor-teardown-swe-agent-2026-12-05.md), commit
+  `3ea751c087f32b16e039a2233dd6eefecef325d5`.
+
+Aider and OpenCode remain as separate source-review slices. No system-wide
+ranking or runtime advantage is claimed until comparable experiments are run.
+
 ## 3. System implementation audit (focused source sample, 2026-12-01)
 
 The pins below identify the exact repository snapshots read. Findings describe
@@ -455,7 +468,9 @@ contains the prior SWE-agent, Agentless, Aider, and OpenCode inspection notes.
   history processing, retry loops, model limits, and trajectory records; the
   prior review also read its tool configuration. This supports testing the
   action/observation interface as a runtime mechanism, not claiming that any
-  one interface wins. The system was not executed here.
+  one interface wins. The system was not executed here. The focused,
+  mechanism-by-mechanism comparison for issue #72 is in the
+  [SWE-agent teardown](competitor-teardown-swe-agent-2026-12-05.md).
 - **Mini-SWE-Agent** — commit [`04d809c`](https://github.com/SWE-agent/mini-swe-agent/tree/04d809ceab9df28f9adaed044884180159172930).
   Its pinned `DefaultAgent` keeps a message list, loops through step/query/action,
   applies configurable step, cost, wall-time, and consecutive-format-error
