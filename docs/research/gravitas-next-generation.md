@@ -7,9 +7,9 @@ repositories are pinned below; Claude Code is covered through its public
 documentation snapshot accessed on 2026-12-01. Only selected interfaces and
 documentation were inspected. No competitor was installed or run, so this is
 not a complete feature-by-feature comparison or a performance study. The
-literature review requested in issue #64 is complete; the separate competitor
-teardown (#72) and developer-report corpus (#73) remain open, so broader
-research coverage is still partial.
+literature review requested in issue #64 and the developer-report corpus (#73)
+are complete. The competitor teardown (#72) is being delivered one pinned
+system at a time, so comparative research remains partial.
 
 ## 1. Historical local findings (code + tests, snapshot `9fe0839`)
 
@@ -28,11 +28,10 @@ the [production-readiness board](../production-readiness.md).
 
 The reviews below cite the exact arXiv versions examined. All eight papers
 listed in issue #64 now have full-text reviews; completing this inventory does
-not imply that the separate source-level teardown or developer-report corpus
-is complete.
+not imply that the separate source-level teardown is complete. Its first
+pinned-system review is in progress.
 
-**Status: full-text reviewed (8/8); broader research tasks #72 and #73 remain
-open.**
+**Status: full-text reviewed (8/8); issue #72 teardown remains in progress.**
 
 - **Meta-Harness** (arXiv:2603.28052, Lee et al., v1, 30 Mar 2026):
   **full text reviewed**. Its online text-classification result is +7.7 points
@@ -538,18 +537,14 @@ contains the prior SWE-agent, Agentless, Aider, and OpenCode inspection notes.
 These checks are proposals, not completed experiments. No performance result
 from another project is attributed to Gravitas.
 
-## 4. Developer-report corpus (0/30 collected)
+## 4. Developer-report corpus (35/30 collected)
 
-The 5.0 brief requests at least 30 meaningful developer reports. None were
-collected or classified in this update. The four supplied Reddit URLs remain
-search leads, not counted reports. Future records must retain a canonical URL,
-date, affected host/model version when stated, concise failure description,
-evidence class (`anecdotal`, `corroborated`, or `locally reproduced`), and any
-reproduction/fixture link. Reports must be deduplicated by incident and must
-not be treated as prevalence estimates. Recurrent patterns to test include lost
-context, repeated failed edits, wrong-file changes, dropped requirements, tool
-loops, quota use, parallel conflicts, compaction loss, green tests with broken
-behavior, false completion, silent hooks, and overbroad policy.
+The developer-report corpus (#73) is complete: 35 public reports from five
+repositories are deduplicated and organized into six failure classes. Three
+entries link local synthetic analogues to existing tests; they do not claim
+that the upstream products were reproduced. The [dated developer-report corpus](developer-reports-2026-12-05.md) records source
+links, observed symptoms, trigger context, labels, and evidence boundaries.
+The collection is qualitative and is not a prevalence estimate.
 
 ## 5. What NOT to build (standing)
 
