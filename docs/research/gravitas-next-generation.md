@@ -9,8 +9,8 @@ documentation were inspected. No competitor was installed or run, so this is
 not a complete feature-by-feature comparison or a performance study. The
 literature review requested in issue #64 and the developer-report corpus (#73)
 are complete. The competitor teardown (#72) is being delivered one pinned
-system at a time: the Agentless and SWE-agent source slices are complete, while
-Aider and OpenCode remain. Comparative research is partial.
+system at a time: the Agentless, SWE-agent, and Aider source slices are
+complete, while OpenCode remains. Comparative research is partial.
 
 ## 1. Historical local findings (code + tests, snapshot `9fe0839`)
 
@@ -444,14 +444,16 @@ empirical work.
 
 ### Issue #72 teardown progress
 
-The two completed reports are pinned source reviews, not executed comparisons:
+The completed reports are pinned source reviews, not executed comparisons:
 
 - [Agentless](competitor-teardown-2026-12-05.md), commit
   `5ce5888b9f149beaace393957a55ea8ee46c9f71`.
 - [SWE-agent](competitor-teardown-swe-agent-2026-12-05.md), commit
   `3ea751c087f32b16e039a2233dd6eefecef325d5`.
+- [Aider](competitor-teardown-aider-2026-12-05.md), commit
+  `5dc9490bb35f9729ef2c95d00a19ccd30c26339c`.
 
-Aider and OpenCode remain as separate source-review slices. No system-wide
+OpenCode remains as a separate source-review slice. No system-wide
 ranking or runtime advantage is claimed until comparable experiments are run.
 
 ## 3. System implementation audit (focused source sample, 2026-12-01)
@@ -486,7 +488,9 @@ contains the prior SWE-agent, Agentless, Aider, and OpenCode inspection notes.
   Its pinned `RepoMap` implementation has a configurable token cap, syntax-tag
   context, and a persistent tag cache. A falsifiable follow-up is to compare
   file-localization recall per context token against a no-map baseline on
-  licensed tasks. No recall or speed advantage is claimed.
+  licensed tasks. No recall or speed advantage is claimed. The focused
+  issue #72 source comparison is in the [Aider teardown](competitor-teardown-aider-2026-12-05.md);
+  Aider was not run, and no runtime advantage is claimed.
 
 ### Host runtimes and permission surfaces
 
