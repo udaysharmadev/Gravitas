@@ -3,9 +3,9 @@
 Parent epic: this file. Child issues are created on GitHub (links below) and
 deduplicated against issue #27. Priority: P0 correctness/security/bench
 blockers, P1 high-impact, P2 experimental, plus research/host/integration.
-Checkboxes track implementation evidence from the `8b3d54a` baseline onward; they do not
-claim that every linked issue has been closed or that host/release validation
-is complete.
+Checkboxes track completed bounded implementation or research scope on main as of
+`ba2f711392fe2bfc00db67d5edc592967219431f`. Closing an issue does not imply that
+live-host behavior, controlled model evaluation, or release acceptance is complete.
 
 ## P0 — Correctness / security / benchmark blockers
 - [x] #27 Bench report pipeline never validates episodes — schema-gated
@@ -59,40 +59,62 @@ is complete.
   evidence (see F8 in the [failure atlas](../research/failure-atlas.md)).
 
 ## P2 — Experimental (feature-flagged)
-- [ ] #60 Task-conditioned context scout (deterministic retrieval, token budgets).
-  The offline retrieval fixture covers ten pinned-repository tasks and reports
-  precision/recall; synthetic symptom-ranking tests cover thirteen seeded
-  scenarios. Keep open until a controlled scout-vs-baseline task run measures
-  solve@12 and token use; neither outcome is claimed.
-- [ ] #61 Failure-guided debugging protocol — the deterministic recovery CLI
-  records hypotheses, linked reproducer outcomes, failure classes, and bounded
-  diagnosis/sample caps. Keep open until a seeded control/treatment evaluation
-  measures convergence and tool-call overhead; no live-model result is claimed.
-- [ ] #62 Adversarial verifier (boundary/property/differential checks in sandbox).
-- [ ] #67 Bounded patch tournament for hard bugs (2–3 candidates, isolated worktrees).
-- [ ] #63 Trace linter — partial `gravitas trace-lint` support covers repeated
-  unresolved failures, unchanged repeated reads, and writes after validator
-  PASSes. Keep open for patterns that current ledgers cannot observe, including
-  full tool-call volume, plan churn, and completion/output contradictions.
-- [ ] #69 Offline harness optimizer (falsifiable contracts + human gate) — do not
-  start before #63 lands.
-- [ ] #71 Canonicalize paths at record time (`good first issue`).
+- [x] #60 Task-conditioned context scout. The bounded `gravitas scout` path,
+  file hashes, content-change re-resolution, and symptom-aware ranking are
+  implemented in #156/#164. Ten seeded symptom-ranking cases score 10/10 for
+  symptom-aware ranking versus 0/10 for graph-only ranking. These are
+  deterministic development fixtures; controlled task solve-rate and token
+  comparisons remain unmeasured.
+- [x] #61 Failure-guided debugging protocol. The deterministic recovery CLI
+  records hypotheses, hash-linked reproducer outcomes, failure classes, and
+  bounded diagnosis/sample caps. Implementation scope is complete; controlled
+  convergence and tool-call overhead remain unmeasured, and no live-model
+  result is claimed.
+- [x] #62 Adversarial verifier. The opt-in property/boundary checks and seeded
+  diagnostic corpus are implemented. On 10 seeded variants, the corpus records
+  a 1.00 catch rate (95% interval 0.7225–1.00) against a 0.80 point-estimate
+  threshold and a 5,000 ms overhead cap. This small synthetic diagnostic is not
+  an agent solve-rate result and its interval is wide.
+- [x] #63 Trace linter — partial; diagnostic-only `gravitas trace-lint` covers
+  repeated unresolved failures, unchanged repeated reads, and writes after
+  validator PASSes. Current ledgers still cannot observe full tool-call volume,
+  plan churn, or every completion/output contradiction.
+- [x] #67 Bounded patch tournament implementation. PR #184 adds an opt-in,
+  isolated 2–5-candidate path with full-validator-first selection, raw
+  trajectories, and token/time accounting; the default single-run behavior
+  remains unchanged. The measured win-rate and overhead acceptance criteria
+  are still open in #67 pending paired model runs.
+- [x] #69 Offline harness optimizer research/guardrail scope. The current
+  artifact specifies falsifiable proposals, holdout separation, immutable
+  security controls, and human promotion gates. It does not execute proposals
+  or rewrite the runtime; an executable optimizer remains deferred.
+- [x] #71 Canonicalize paths at record time. Stored paths are normalized for
+  case, separators, and relative forms; cross-platform path behavior remains
+  bounded by tested fixtures.
 - [ ] #79 Ablation execution matrix: 6 flash configs x 5 runs, one licensed
   task (needs declared model budget).
-- [ ] #81 Weak-model progressive disclosure — evaluated on weak backends or dropped.
+- [x] #81 Progressive disclosure implementation. Flag-gated disclosure and
+  symptom-aware scout support are merged in #155/#164. The weak-backend A/B
+  remains unrun; matched-task solve rate, tokens per solve, and false
+  completions are pending in #81.
 
 ## Research / replication tasks
 - [x] #64 Harness-engineering literature verification pass: full-text
   reviews for all 8 papers are recorded in
-  [research notes](../research/gravitas-next-generation.md). This closes only
-  the literature pass; competitor teardown #72 and developer-report corpus
-  #73 remain separate open tasks.
-- [ ] #72 Competitor teardown with pinned commits (reuse arXiv:2609.00006 taxonomy).
-- [ ] #73 Developer-report corpus (anecdotal/reproduced/corroborated).
+  [research notes](../research/gravitas-next-generation.md). The separate
+  source-level competitor teardown (#72) and qualitative report corpus (#73)
+  are also complete; their limits are stated below.
+- [x] #72 Four pinned source-level teardowns: Agentless, SWE-agent, Aider,
+  and OpenCode. Each compares 11 subsystems and lists source pointers and
+  falsifiable follow-ups. No runtime comparison or performance ranking is
+  claimed.
+- [x] #73 Curated corpus of 35 public reports across five repositories and six
+  failure classes. It contains 32 anecdotal summaries and three deterministic
+  Gravitas tests labeled as synthetic analogues; no upstream incident was
+  reproduced and the purposive sample is not representative.
 
 ## Host integration
-- [ ] #65 OpenCode V1.18.23 fixture and V1.18.29 source-derived signature fixture are tested; live cross-version host audits remain pending.
+- [x] #65 OpenCode V1.18.23 fixtures and a V1.18.29 source-derived signature fixture are tested. Live host execution, V2 compatibility, and the automatic Stop gate remain unverified.
 
 ## Beginner-friendly
-- [ ] #66 Seeded reproducible benchmark task (offline MIT fixture and saved baseline report; hidden-evaluator custody and a raw solver episode remain pending).
-- [ ] #71 Canonicalize paths at record time (replaces the cross-platform matrix item).
+- [x] #66 BF-006 seeded reproducible development task: pinned MIT source, four named validators, hidden validator outside the solver worktree, and saved baseline episode. The public-source limit means this is not a secret holdout or comparative model evidence.

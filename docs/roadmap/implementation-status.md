@@ -1,47 +1,57 @@
-# Implementation Status
+# Gravitas 5.0 implementation status
 
-Branch work for the ascension mission. Updated per session with observed
-evidence only.
+Reviewed against `main` at `ba2f711392fe2bfc00db67d5edc592967219431f`
+(2026-12-06), before this status-document sync. This page is a concise index of
+merged scope and evidence still required; issue closure by itself is not a
+release-readiness signal.
 
-## Completed + verified (tests observed this session)
-- Benchmark honesty gate: schema-required `validate_episodes`, schema-loaded
-  `cmd_report` with exit 1 on contradiction/empty, aggregate-skip in
-  `compare`/`metrics`. Evidence: `.venv/bin/python -m unittest discover -s
-  tests` → 256 OK; 6 new tests (was 250).
-- OpenCode read parity: shim per-session read ledger + guard enforcement with
-  session isolation and corrupt-line tolerance. Evidence: same 256-test run;
-  `node --check` on the shim; new `GuardTests` (allow after read, cross-session
-  deny).
+## Implemented or documented
 
-## Implemented, needs reviewer merge decision
-- Contributor PR #56 overlaps the benchmark gate (commented with a test-purity
-  note). This branch's version additionally covers empty datasets and
-  aggregate-skip with schema-clean fixtures. Merge one, close #27 with the
-  winner.
+- **Runtime and benchmark integrity:** required-validator freshness, recovery
+  evidence, seeded hidden-validator handling, result/schema checks, and
+  deterministic bundle validation have implementation and test coverage.
+- **Context and recovery:** task-conditioned scout (#60), bounded
+  failure-guided recovery (#61), and flag-gated progressive disclosure (#81)
+  are implemented. Seeded retrieval fixtures are not controlled model
+  evaluations.
+- **Verification and diagnostics:** the opt-in adversarial verifier (#62) has
+  a 10-variant synthetic diagnostic corpus; the trace linter (#63) is
+  diagnostic-only; the offline optimizer research (#69) defines guardrails but
+  does not run proposals.
+- **Candidate selection:** the opt-in 2–5-candidate patch tournament is merged
+  in #184. It selects on full validator results first and retains candidate
+  trajectories and cost accounting. No paired model win-rate or overhead
+  result is available.
+- **Host and repository fixtures:** OpenCode V1.18.23/V1.18.29 fixtures (#65),
+  normalized path handling (#71), and the pinned MIT BF-006 development task
+  (#66) are present. Live host behavior and secret-holdout claims are not
+  established.
+- **Research:** the eight-paper full-text review (#64), four pinned
+  competitor source teardowns (#72), and 35-report qualitative corpus (#73)
+  are documented. The three linked local tests in the report corpus are
+  synthetic analogues, not upstream reproductions.
 
-## In progress
-- GitHub roadmap: 25 issues #57-#81 filed with code-level evidence, attack
-  sketches, acceptance criteria and verified references. #64 tracks the
-  full-text literature pass; #70 the lifecycle corpus; #66 the first
-  licensed-task bar; #79 the first ablation experiment (needs model budget).
-- Recovery-doc contradiction fix (F9, #57) — unassigned.
-- Full-text paper review (#64) — unassigned; contributor-ready in small batches.
+## Open evidence gates
 
-## Blocked
-- Live model-backed benchmark comparison (no quota configured; correctly not
-  attempted).
+- **#67:** paired model runs for tournament win-rate delta and overhead.
+- **#79:** 30-run ablation (six configurations × five runs), with a declared
+  model budget and retained raw trajectories.
+- **#81:** weak-backend A/B for solve rate, tokens per solve, and false
+  completions.
+- **Live host verification:** native Antigravity behavior; OpenCode V1.18.23
+  and V1.18.29 live behavior; V2 compatibility.
+- **Performance:** p50/p95 overhead for hooks, CLI startup, guard, context,
+  ledger, memory, validators, and a large repository.
+- **Release-grade benchmark:** real pinned repositories, independently held
+  validators, enough paired tasks/runs, retained artifacts, and uncertainty
+  analysis.
+- **Installation matrix:** fresh installs across declared OS/Python/host
+  combinations. Current CI coverage is evidence for its tested matrix only.
 
-## Proposed only
-- Systems 1–7, 9–10 vertical slices (context scout, spec forge, adaptive
-  controller beyond `decide`, patch tournament, adversarial verifier, decision
-  memory, offline optimizer). The bounded trace-linter slice is implemented;
-  its additional completion and churn signals remain diagnostic-only.
+## Budget and evidence boundary
 
-## Rejected
-- None yet. Vector-DB default, mandatory planning ceremony, and autonomous
-  self-modification are pre-rejected pending counter-evidence.
-
-## Next actions
-1. Create ~10 scoped GitHub issues with acceptance criteria + tests.
-2. Fix F9 doc contradiction.
-3. Rebuild `dist/` via build scripts if the shim ships there (verify, don't hand-patch).
+No provider-backed model evaluation is recorded here. Issues #67, #79, and
+#81 remain open for their model-evidence acceptance criteria; the required
+model/API budget has not been authorized. Deterministic fixtures, source
+reviews, and passing CI checks do not establish comparative model gains,
+competitor superiority, or release certification.
