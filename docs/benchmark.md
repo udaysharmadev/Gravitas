@@ -175,6 +175,14 @@ median and maximum verifier time, and token overhead. The command exits nonzero
 if the catch rate is below 80%, the time bound is exceeded, or a gold variant
 fails.
 
+Add `--tournaments` to run the optional candidate-selection fixture. It
+compares alternatives only within the same synthetic task, rejects mismatched
+hidden-validator hashes or command/time limits, and selects by hidden PASS,
+scope, fresh owned evidence, the identical task-bound check, changed-line
+count, model tokens, then stable candidate ID. This seeded diagnostic uses no
+model calls and is not a model win-rate or cost result; it does not implement
+the later real-candidate generation or paired reporting study.
+
 One recorded run on 2026-12-04 (Python 3.14.6, macOS 27 arm64) caught 10/10
 wrong patches (Wilson 95% interval: 0.7225–1.0), with a 75 ms median and
 77 ms maximum verifier time and zero token overhead. The

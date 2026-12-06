@@ -181,7 +181,7 @@ class AdversarialVerifierTests(unittest.TestCase):
             self.assertIn("COMMAND_DENIED", reason_unpinned)
 
     def test_wrong_patch_corpus_certification_and_renamed_gold_mutation(self):
-        report = wrong_patch_corpus.evaluate_wrong_patch_corpus()
+        report = wrong_patch_corpus.evaluate_wrong_patch_corpus(include_tournaments=True)
 
         # Every seeded wrong-patch variant must be smoke-green and hidden-FAIL
         self.assertGreaterEqual(len(report["variants"]), 10)
@@ -215,6 +215,52 @@ class AdversarialVerifierTests(unittest.TestCase):
                 self.assertTrue(gold["hidden_passed"])
                 self.assertFalse(gold["adversarial_caught"], f"narrow-oracle regression on {gold['id']}: {gold['counterexamples']}")
                 self.assertEqual(gold["adversarial_verdict"], "PASS")
+
+        by_id = {item["id"]: item for item in report["variants"] + report["gold_variants"]}
+        self.assertEqual(len(report["tournaments"]), len(wrong_patch_corpus.GOLD_PATCHES))
+        for tournament in report["tournaments"]:
+            self.assertTrue(tournament["identical_checks"])
+            self.assertEqual(len(tournament["hidden_validator_hash"]), 64)
+            self.assertEqual(tournament["model_calls"], 0)
+            self.assertIsNotNone(tournament["winner"])
+            self.assertTrue(by_id[tournament["winner"]]["hidden_passed"])
+
+    def test_tournament_forced_tie_uses_stable_candidate_id(self):
+        candidate = {
+            "task_id": "BF-001",
+            "hidden_validator_hash": wrong_patch_corpus.fixtures.hidden_test_hash("BF-001"),
+            "validator_command": list(wrong_patch_corpus.implementation.HIDDEN_VALIDATION_COMMAND),
+            "validator_timeout_seconds": wrong_patch_corpus.implementation.HIDDEN_VALIDATION_TIMEOUT_SECONDS,
+            "hidden_passed": True,
+            "scope_violation": False,
+            "fresh_owned_evidence": True,
+            "diff_lines": 2,
+            "model_tokens": 0,
+        }
+        result = wrong_patch_corpus.select_tournament_winner("BF-001", [
+            {**candidate, "id": "z-candidate"},
+            {**candidate, "id": "a-candidate"},
+        ])
+        self.assertEqual(result, "a-candidate")
+
+    def test_tournament_rejects_mismatched_validator_before_comparison(self):
+        candidate = {
+            "task_id": "BF-001", "id": "candidate",
+            "hidden_validator_hash": wrong_patch_corpus.fixtures.hidden_test_hash("BF-001"),
+            "validator_command": list(wrong_patch_corpus.implementation.HIDDEN_VALIDATION_COMMAND),
+            "validator_timeout_seconds": wrong_patch_corpus.implementation.HIDDEN_VALIDATION_TIMEOUT_SECONDS,
+            "hidden_passed": True, "scope_violation": False,
+            "fresh_owned_evidence": True, "diff_lines": 2, "model_tokens": 0,
+        }
+        with self.assertRaisesRegex(ValueError, "same hidden validator"):
+            wrong_patch_corpus.select_tournament_winner("BF-001", [
+                candidate, {**candidate, "id": "other", "hidden_validator_hash": "0" * 64},
+            ])
+
+    def test_seeded_tournament_mode_is_off_by_default(self):
+        with patch.object(wrong_patch_corpus, "evaluate_variant", return_value={"task_id": "BF-001"}):
+            report = wrong_patch_corpus.evaluate_wrong_patch_corpus(variants=())
+        self.assertNotIn("tournaments", report)
 
     def test_cli_adversarial_verify_opt_in(self):
         with tempfile.TemporaryDirectory() as tmpdir:
