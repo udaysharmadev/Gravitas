@@ -72,7 +72,13 @@ def cmd_run(args):
     if holdout_error:
         print(f"ERROR {holdout_error}")
         return 3
-    episode = run_episode(task, args.model, args.configuration, args.max_steps)
+    if args.tournament_candidates > 1:
+        from tournament import run_tournament_episode
+        episode = run_tournament_episode(
+            task, args.model, args.configuration, args.max_steps, candidates=args.tournament_candidates
+        )
+    else:
+        episode = run_episode(task, args.model, args.configuration, args.max_steps)
     output = result_path(args.output)
     output.parent.mkdir(parents=True, exist_ok=True)
     output.write_text(json.dumps(episode, indent=2) + "\n")
@@ -141,6 +147,8 @@ def main(argv=None):
     run.add_argument("--model", default="gemini-3.8-flash")
     run.add_argument("--configuration", default="gemini-synthetic")
     run.add_argument("--max-steps", type=int, default=12)
+    run.add_argument("--tournament-candidates", type=int, choices=range(1, 6), default=1,
+                     help="opt-in bounded patch tournament candidate count (2..5; default 1 disables tournament)")
     run.add_argument("--include-holdout", action="store_true")
     run.add_argument("--output", required=True)
     report = sub.add_parser("report")
