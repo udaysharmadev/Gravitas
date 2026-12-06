@@ -17,6 +17,7 @@ import subprocess
 import tempfile
 import time
 from pathlib import Path
+from hook_runtime import ensure_jsonschema_runtime
 
 from evidence_chain import append_evidence, last_event_hash, resolution_links, sha256, verify_with_anchor
 from gravitas_action import confine_cwd
@@ -305,4 +306,5 @@ def main() -> int:
 
 
 if __name__ == "__main__":
+    ensure_jsonschema_runtime()
     raise SystemExit(main())

@@ -18,6 +18,7 @@ import secrets
 import shlex
 import sys
 from pathlib import Path
+from hook_runtime import ensure_jsonschema_runtime
 
 from gravitas_action import antigravity_envelope, canonical_path, workspace_roots
 from child_session import (
@@ -177,8 +178,12 @@ def main():
         return
     mode = normalize_mode(raw_mode)
 
-    if (session_dir and (action.kind in ("write", "execute", "network")
-                         or action.tool == "invoke_subagent")):
+    if action.tool == "invoke_subagent" and contract.get("provisional") is True:
+        deny("Delegation is disabled for a provisional root session; create a formal task contract with acceptance criteria and child validators first.")
+        return
+
+    if (session_dir and contract and (action.kind in ("write", "execute", "network")
+                                      or action.tool == "invoke_subagent")):
         try:
             validate_child_authority(session_dir, contract)
         except (OSError, ValueError):
@@ -208,9 +213,11 @@ def main():
     # A native conversation without an initialized contract is deliberately
     # unable to mutate. This prevents one task from inheriting another task's
     # policy via a "latest session" fallback.
-    if conversation_key(payload) and not (session_dir and (session_dir / "contract.json").exists()):
-        if action.kind in ("write", "execute", "network"):
-            deny("Native session is not initialized with a Gravitas contract; mutations and shell commands fail closed.")
+    if conversation_key(payload) and not (session_dir and (session_dir / "contract.json").is_file()):
+        if (action.kind in ("write", "network")
+                or (action.kind == "execute" and action.mutation != "none")
+                or action.tool == "invoke_subagent"):
+            deny("Native session has no contract; only read-only inspection is allowed until SessionStart initializes it.")
             return
 
     if action.kind == "write" and not session_dir:
@@ -333,6 +340,7 @@ def main():
 
 
 if __name__ == "__main__":
+    ensure_jsonschema_runtime()
     try:
         main()
     except Exception as error:

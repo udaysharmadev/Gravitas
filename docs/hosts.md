@@ -14,9 +14,12 @@
   therefore depend on a stable root order. Missing workspace metadata at
   plugin-root launch fails closed for the pre-tool and stop hooks. These
   paths are covered by local subprocess fixtures, not a live host trajectory.
-- A named native conversation with no initialized session receives a Stop
-  continuation instructing it to initialize a contract; legacy payloads
-  without a conversation ID retain their existing no-session behavior.
+- At `SessionStart`, a native root conversation receives a provisional task
+  contract from `lastUserInput`, scoped to the first `workspacePaths` entry.
+  This enables ordinary work without manual session initialization. It has no
+  inferred acceptance criteria, so Stop reports `UNVERIFIED`; delegation stays
+  disabled until a formal task contract is supplied. A session that cannot be
+  initialized still denies mutations while allowing read-only inspection.
 - For an enclosing validator run in a native conversation, use the explicit
   hook-intercepted form:
 
@@ -61,10 +64,10 @@
 
 | Host event | Failure behavior | Boundary |
 |---|---|---|
-| Antigravity `PreToolUse` | Invalid tool payloads are denied. Mutations and shell commands from a named session without a Gravitas contract are denied. | Antigravity ignores nonzero hook exits; startup failure, host timeout, or process termination can prevent the hook from returning its denial. |
+| Antigravity `PreToolUse` | Invalid tool payloads are denied. Provisional root sessions allow writes only within the active workspace; native child authority still requires a registered contract. A session that failed initialization allows read-only inspection but denies mutations, network actions, and delegation. | Antigravity ignores nonzero hook exits; startup failure, host timeout, or process termination can prevent the hook from returning its denial. |
 | Antigravity `PostToolUse` | Records reads, mutations, and validator ordering. A malformed event yields no usable evidence; it cannot grant permission or create a validator PASS. | Runs after the tool, so it cannot undo or block the completed action. |
 | Antigravity `PostInvocation` | Refreshes durable state from the evidence ledger. Missing or invalid session state is not completion evidence. | Recovery metadata only; it does not authorize writes or complete criteria. |
-| Antigravity `Stop` | Continues the conversation when the payload/workspace is malformed, a named session is uninitialized, or required evidence is missing or stale. | Legacy events without a conversation ID retain the pre-existing no-session allow behavior. |
+| Antigravity `Stop` | Provisional root sessions stop as explicitly `UNVERIFIED`; formal sessions continue when required evidence is missing or stale. An uninitialized native session stops only as `UNVERIFIED`. | Legacy events without a conversation ID retain the pre-existing no-session allow behavior. |
 | OpenCode `tool.execute.before` | Unknown tools are denied. The guard denies when unreachable, timed out, malformed, or undecidable. Mutations require session/call IDs and a persisted, fsynced intent before the host tool runs; every `apply_patch` file target is checked. | The guard subprocess has a 10-second timeout. Host termination before the handler returns is not verified as fail-closed. |
 | OpenCode `tool.execute.after` | A read is credited only for a matching V1 before/after session, call, tool, and args pair with the pinned result shape. Mutation after events do not create evidence. | The pinned V1 wrapper calls after following a returned tool result; failed reads do not reach it. No live host run or automatic Stop completion gate is verified. |
 

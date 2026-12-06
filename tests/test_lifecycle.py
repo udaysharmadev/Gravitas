@@ -55,6 +55,64 @@ def init_conversation(cwd, conversation_id, task_id, contract=None):
     return Path(cwd) / json.loads(result.stdout)["session_dir"]
 
 
+class RootSessionBootstrapTests(unittest.TestCase):
+    def test_session_start_bootstraps_workspace_scoped_provisional_root(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            workspace, outside, plugin = root / "workspace", root / "outside", root / "plugin"
+            for path in (workspace, outside, plugin):
+                path.mkdir()
+            payload = {
+                "conversationId": "root-bootstrap",
+                "workspacePaths": [str(workspace)],
+                "lastUserInput": "Fix the lesson renderer and explain the validation.",
+            }
+            result = run_script("session_start.py", json.dumps(payload), plugin, home_root=workspace)
+            output = json.loads(result.stdout)
+            session = workspace / ".gravitas" / "sessions" / conversation_key(payload)
+            contract = json.loads((session / "contract.json").read_text(encoding="utf-8"))
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertTrue(contract["provisional"])
+            self.assertTrue(contract["advisory"])
+            self.assertEqual(contract["objective"], payload["lastUserInput"])
+            self.assertEqual(contract["allowed_write_scope"], [str(workspace.resolve())])
+            self.assertEqual(contract["acceptance_criteria"], [])
+            self.assertIn("UNVERIFIED", output["injectSteps"][0]["text"])
+
+            status = {**payload, "toolCall": {"name": "run_command", "args": {"CommandLine": "git status --short"}}}
+            allowed_status = json.loads(run_script("pre_tool.py", json.dumps(status), plugin, home_root=workspace).stdout)
+            self.assertEqual(allowed_status["decision"], "allow", allowed_status)
+
+            write = {**payload, "stepIdx": 1,
+                     "toolCall": {"name": "write_to_file", "args": {"TargetFile": "new.py"}}}
+            allowed = json.loads(run_script("pre_tool.py", json.dumps(write), plugin, home_root=workspace).stdout)
+            self.assertEqual(allowed["decision"], "allow", allowed)
+            completed_write = {**write, "success": True}
+            self.assertEqual(json.loads(run_script("post_tool.py", json.dumps(completed_write), plugin, home_root=workspace).stdout), {})
+            outside_write = {**payload, "toolCall": {"name": "write_to_file", "args": {"TargetFile": str(outside / "new.py")}}}
+            denied = json.loads(run_script("pre_tool.py", json.dumps(outside_write), plugin, home_root=workspace).stdout)
+            self.assertEqual(denied["decision"], "deny", denied)
+
+            delegate = {**payload, "toolCall": {"name": "invoke_subagent", "args": {"Subagents": []}}}
+            denied_delegate = json.loads(run_script("pre_tool.py", json.dumps(delegate), plugin, home_root=workspace).stdout)
+            self.assertEqual(denied_delegate["decision"], "deny", denied_delegate)
+
+            stop = json.loads(run_script("stop_gate.py", json.dumps({**payload, "fullyIdle": True}), plugin, home_root=workspace).stdout)
+            self.assertEqual(stop["decision"], "allow", stop)
+            self.assertTrue(stop["unverified"])
+
+    def test_post_tool_does_not_create_partial_native_root(self):
+        with tempfile.TemporaryDirectory() as directory:
+            workspace, plugin = Path(directory) / "workspace", Path(directory) / "plugin"
+            workspace.mkdir()
+            plugin.mkdir()
+            payload = {"conversationId": "post-before-start", "workspacePaths": [str(workspace)],
+                       "toolCall": {"name": "view_file", "args": {"AbsolutePath": "x"}}}
+            result = run_script("post_tool.py", json.dumps(payload), plugin, home_root=workspace)
+            self.assertEqual(json.loads(result.stdout), {})
+            self.assertFalse((workspace / ".gravitas" / "sessions" / conversation_key(payload)).exists())
+
+
 class AttributionTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
@@ -224,7 +282,7 @@ class MalformedPayloadTests(unittest.TestCase):
         native = run_script("pre_tool.py", json.dumps(native_payload), self.cwd)
         native_decision = json.loads(native.stdout)
         self.assertEqual(native_decision["decision"], "deny")
-        self.assertIn("not initialized", native_decision["reason"])
+        self.assertIn("no contract", native_decision["reason"])
 
         envelope = dict(fixture["opencode"])
         envelope["workspace_roots"] = [str(self.cwd)]
@@ -477,7 +535,9 @@ class PluginWorkingDirectoryTests(unittest.TestCase):
             payload = {"conversationId": "unknown", "workspacePaths": [str(workspace)]}
             result = run_script("stop_gate.py", json.dumps(payload), plugin, home_root=workspace)
             self.assertEqual(result.returncode, 0, result.stderr)
-            self.assertEqual(json.loads(result.stdout)["decision"], "continue")
+            decision = json.loads(result.stdout)
+            self.assertEqual(decision["decision"], "allow")
+            self.assertTrue(decision["unverified"])
 
     def test_corrupt_session_files_do_not_crash_guard_or_stop(self):
         for malformed in ("{broken", "[]", "null"):

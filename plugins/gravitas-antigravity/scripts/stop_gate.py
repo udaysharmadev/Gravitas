@@ -15,6 +15,7 @@ import json
 import shlex
 import sys
 from pathlib import Path
+from hook_runtime import ensure_jsonschema_runtime
 from datetime import datetime, timezone
 from session_context import conversation_key, enter_workspace, session_dir_for_payload
 from child_session import (
@@ -342,10 +343,27 @@ def main():
     # conversation, however, must not silently fall back to verified stop.
     if not session_dir:
         if conversation_key(payload):
-            print(json.dumps({"decision": "continue", "reason":
-                              "Completion gate: native session is not initialized; initialize its contract before stopping"}))
+            print(json.dumps({"decision": "allow", "unverified": True, "reason":
+                              "Completion gate: native session was never initialized; no completion was verified"}))
         else:
             print(json.dumps({"decision": "allow"}))
+        return
+
+    if conversation_key(payload) and not (session_dir / "contract.json").is_file():
+        reason = "Completion gate: native session has no contract; stopping as UNVERIFIED with no completion claim"
+        record_stop_gate_cycle(session_dir, "allow-unverified", reason)
+        print(json.dumps({"decision": "allow", "unverified": True, "reason": reason}))
+        return
+
+    if conversation_key(payload) and not (session_dir / "state.json").is_file():
+        reason = "Completion gate: native session state is missing; cannot verify completion"
+        record_stop_gate_cycle(session_dir, "continue", reason)
+        if count_stop_gate_cycles(session_dir) >= 3:
+            reason = "Completion gate circuit breaker: session state is missing; terminating as UNVERIFIED, not as completion"
+            record_stop_gate_cycle(session_dir, "allow-unverified", reason)
+            print(json.dumps({"decision": "allow", "unverified": True, "reason": reason}))
+            return
+        print(json.dumps({"decision": "continue", "reason": reason}))
         return
 
     try:
@@ -486,6 +504,12 @@ def main():
             record_stop_gate_cycle(session_dir, "continue", handoff_reason)
             print(json.dumps({"decision": "continue", "reason": handoff_reason}))
             return
+        if contract.get("provisional") is True:
+            reason = ("Provisional workspace-scoped session has no task-specific acceptance criteria; "
+                      "stopping as UNVERIFIED, not as verified completion")
+            record_stop_gate_cycle(session_dir, "allow-unverified", reason)
+            print(json.dumps({"decision": "allow", "unverified": True, "reason": reason}))
+            return
         record_stop_gate_cycle(session_dir, "allow", "advisory child complete")
         print(json.dumps({"decision": "allow"}))
         return
@@ -617,6 +641,7 @@ def main():
 
 
 if __name__ == "__main__":
+    ensure_jsonschema_runtime()
     try:
         main()
     except Exception as error:

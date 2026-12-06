@@ -48,9 +48,11 @@ bash scripts/build-native-bundle.sh
 agy plugin install "$PWD/dist/gravitas-antigravity"
 ```
 
-Native hook commands run with `python3`; install the declared JSON Schema
-runtime dependency into that same interpreter before enabling the plugin.
-The bundle carries Gravitas' evidence schema alongside the hook scripts.
+Native hooks need Python and `jsonschema`. At startup they check the active
+interpreter and re-exec with another available Python (`python` or `py -3`)
+when that interpreter has `jsonschema` installed. The bundle carries Gravitas'
+evidence schema alongside the hook scripts. Keep at least one Python with the
+declared JSON Schema dependency available on `PATH`.
 
 Validate the local bundle before installing, then confirm it is staged:
 
