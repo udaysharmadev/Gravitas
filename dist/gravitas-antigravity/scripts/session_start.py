@@ -32,15 +32,23 @@ def bootstrap_root_session(payload: dict) -> None:
     key = conversation_key(payload)
     prompt = payload.get("lastUserInput")
     raw_roots = payload.get("workspacePaths", payload.get("workspace_paths"))
-    if not key or not isinstance(prompt, str) or not prompt.strip():
+    if not key:
         return
     if not isinstance(raw_roots, list) or not raw_roots:
         return
     if not isinstance(raw_roots[0], str) or not Path(raw_roots[0]).is_dir():
         return
-    # Session state is rooted at Antigravity's first workspace path; keep
-    # provisional write scope aligned to that same active root.
-    roots = [str(Path(raw_roots[0]).resolve(strict=True))]
+    # Session state is rooted at Antigravity's first workspace path, while
+    # provisional write scope covers all valid active workspace roots.
+    roots: list[str] = []
+    for raw in raw_roots:
+        if isinstance(raw, str) and Path(raw).is_dir():
+            resolved = str(Path(raw).resolve(strict=True))
+            if resolved not in roots:
+                roots.append(resolved)
+    if not roots:
+        return
+    objective = prompt.strip()[:4000] if isinstance(prompt, str) and prompt.strip() else "Workspace session"
     session_dir = session_dir_for_payload(payload, create=True)
     if session_dir is None or (session_dir / "contract.json").exists():
         return
@@ -48,7 +56,7 @@ def bootstrap_root_session(payload: dict) -> None:
     now = datetime.now(timezone.utc).isoformat()
     contract = {
         "mode": "implement",
-        "objective": prompt.strip()[:4000],
+        "objective": objective,
         "acceptance_criteria": [],
         "allowed_write_scope": roots,
         "budget": "balanced",

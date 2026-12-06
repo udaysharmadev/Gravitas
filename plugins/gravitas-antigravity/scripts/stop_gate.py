@@ -172,7 +172,11 @@ def record_stop_gate_cycle(session_dir: Path, decision: str, reason: str):
 
 
 def criterion_id(criterion: object, index: int) -> str:
-    return criterion.get("id") if isinstance(criterion, dict) else f"AC{index}"
+    if isinstance(criterion, dict):
+        value = criterion.get("id")
+        if isinstance(value, str) and value:
+            return value
+    return f"AC{index}"
 
 
 def criterion_label(criterion: object, index: int) -> str:
@@ -275,7 +279,8 @@ def resolution_deficits(failures: list, evidence: list, contract: dict, snapshot
                 ]
                 candidates = [
                     entry for entry in candidates
-                    if parse_time(entry.get("timestamp")) > resolved_at
+                    if (entry_time := parse_time(entry.get("timestamp"))) is not None
+                    and entry_time > resolved_at
                     and is_fresh(entry, evidence, snapshot_cache)
                     and owned_validator_pass(entry)
                     and matches_contract(entry, contract)
@@ -473,12 +478,17 @@ def main():
                                           "mutation_kind": "native_host", "mutation_phase": "reconciliation",
                                           "reconciled_event_hashes": [event["event_hash"] for event in pending_events]})
             valid, _ = verify_with_anchor(session_dir)
-            reason = ("Completion gate: host reports idle; reconciled uncertain native operations. "
-                      "Run the required validators again." if valid else
-                      "Completion gate: could not anchor idle reconciliation; refusing completion.")
-            record_stop_gate_cycle(session_dir, "continue", reason)
-            print(json.dumps({"decision": "continue", "reason": reason}))
-            return
+            advisory_empty = bool(contract.get("advisory")) and (
+                not isinstance(contract.get("acceptance_criteria"), list)
+                or not contract.get("acceptance_criteria")
+            )
+            if not valid or (contract.get("provisional") is not True and not advisory_empty):
+                reason = ("Completion gate: host reports idle; reconciled uncertain native operations. "
+                          "Run the required validators again." if valid else
+                          "Completion gate: could not anchor idle reconciliation; refusing completion.")
+                record_stop_gate_cycle(session_dir, "continue", reason)
+                print(json.dumps({"decision": "continue", "reason": reason}))
+                return
 
     acceptance_criteria = contract.get("acceptance_criteria")
     if contract.get("advisory") and (
@@ -586,8 +596,10 @@ def main():
                     and entry.get("source") == "validator"
                     and legacy_requirement_met(requirement, entry)]
         current = matching[-1] if matching else None
+        validator_id = current.get("validator_id") if current is not None else None
         if (current is None
-                or latest.get(current.get("validator_id")) is not current
+                or not isinstance(validator_id, str)
+                or latest.get(validator_id) is not current
                 or not owned_validator_pass(current)
                 or not matches_contract(current, contract)
                 or not is_fresh(current, evidence, snapshot_cache)):
