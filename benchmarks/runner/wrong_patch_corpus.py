@@ -19,7 +19,6 @@ import platform
 import shutil
 import subprocess
 import sys
-import tempfile
 from pathlib import Path
 from statistics import median
 from typing import Any
@@ -256,7 +255,9 @@ def evaluate_variant(
     task_id: str, code: str, property_kind: str, *, include_tournament_metadata: bool = False,
 ) -> dict[str, Any]:
     """Run smoke test, hidden acceptance, and adversarial verifier on one candidate."""
-    worktree = Path(tempfile.mkdtemp(prefix=f"gravitas-corpus-{task_id}-"))
+    worktree = implementation.create_private_worktree(
+        task_id, fallback_root=ROOT / ".gravitas" / "benchmark-worktrees"
+    )
     try:
         fixture = fixtures.materialize(task_id, worktree)
         (worktree / "src" / "target.py").write_text(code, encoding="utf-8")
@@ -305,7 +306,7 @@ def evaluate_variant(
             })
         return result
     finally:
-        shutil.rmtree(worktree, ignore_errors=True)
+        shutil.rmtree(worktree)
 
 
 def evaluate_wrong_patch_corpus(

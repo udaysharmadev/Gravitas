@@ -257,6 +257,28 @@ class AdversarialVerifierTests(unittest.TestCase):
                 candidate, {**candidate, "id": "other", "hidden_validator_hash": "0" * 64},
             ])
 
+    def test_seeded_candidate_and_validator_workspaces_are_removed(self):
+        created = []
+        create_private_worktree = wrong_patch_corpus.implementation.create_private_worktree
+
+        def track_worktree(*args, **kwargs):
+            worktree = create_private_worktree(*args, **kwargs)
+            created.append(worktree)
+            return worktree
+
+        with patch.object(
+            wrong_patch_corpus.implementation,
+            "create_private_worktree",
+            side_effect=track_worktree,
+        ):
+            result = wrong_patch_corpus.evaluate_variant(
+                "BF-001", wrong_patch_corpus.GOLD_PATCHES["BF-001"]["code"],
+                "deduplicate", include_tournament_metadata=True,
+            )
+        self.assertTrue(result["hidden_passed"])
+        self.assertEqual(len(created), 2)
+        self.assertTrue(all(not worktree.exists() for worktree in created))
+
     def test_seeded_tournament_mode_is_off_by_default(self):
         with patch.object(wrong_patch_corpus, "evaluate_variant", return_value={"task_id": "BF-001"}):
             report = wrong_patch_corpus.evaluate_wrong_patch_corpus(variants=())
