@@ -71,7 +71,7 @@ jobs:
         run: python benchmarks/runner/validate.py --episodes benchmarks/results --allow-empty
 
       - name: Compile native hook scripts
-        run: python -m py_compile gravitas_cli.py gravitas_init.py scripts/bundle_manifest.py plugins/gravitas-antigravity/scripts/*.py skills/gravitas/scripts/*.py benchmarks/runner/*.py
+        run: python -m py_compile gravitas_cli.py gravitas_init.py scripts/bundle_manifest.py plugins/gravitas-antigravity/scripts/*.py skills/gravitas/scripts/*.py benchmarks/runner/*.py benchmarks/diagnostics/*.py
 
       - name: Smoke-test installed CLI
         run: gravitas doctor
@@ -104,6 +104,12 @@ jobs:
 
       - name: Validate public README claims
         run: python scripts/check_readme_claims.py
+      - name: Record diagnostic runtime baseline
+        if: matrix.python-version == '3.12' && github.event_name == 'pull_request' && startsWith(github.head_ref, 'codex/perf-')
+        run: |
+          python benchmarks/diagnostics/runtime_overhead.py --samples 15 --warmups 2 --large-repo-samples 8 --output "$RUNNER_TEMP/runtime-overhead.json"
+          cat "$RUNNER_TEMP/runtime-overhead.json" >> "$GITHUB_STEP_SUMMARY"
+
 
       - name: Success
         run: 'echo "VERDICT: PASS — all checks clean"'
@@ -136,7 +142,7 @@ jobs:
 
       - name: Compile native hook scripts
         shell: bash
-        run: python -m py_compile gravitas_cli.py gravitas_init.py scripts/bundle_manifest.py plugins/gravitas-antigravity/scripts/*.py skills/gravitas/scripts/*.py benchmarks/runner/*.py
+        run: python -m py_compile gravitas_cli.py gravitas_init.py scripts/bundle_manifest.py plugins/gravitas-antigravity/scripts/*.py skills/gravitas/scripts/*.py benchmarks/runner/*.py benchmarks/diagnostics/*.py
 
       - name: Build and validate Native bundle
         shell: bash
