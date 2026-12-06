@@ -75,10 +75,10 @@ live-host behavior, controlled model evaluation, or release acceptance is comple
   a 1.00 catch rate (95% interval 0.7225–1.00) against a 0.80 point-estimate
   threshold and a 5,000 ms overhead cap. This small synthetic diagnostic is not
   an agent solve-rate result and its interval is wide.
-- [x] #63 Trace linter. Diagnostic-only `gravitas trace-lint` covers repeated
-  unresolved failures, unchanged repeated reads, and writes after validator
-  PASSes. Current ledgers still cannot observe full tool-call volume, plan
-  churn, or every completion/output contradiction.
+- [x] #63 Trace linter — partial; diagnostic-only `gravitas trace-lint` covers
+  repeated unresolved failures, unchanged repeated reads, and writes after
+  validator PASSes. Current ledgers still cannot observe full tool-call volume,
+  plan churn, or every completion/output contradiction.
 - [x] #67 Bounded patch tournament implementation. PR #184 adds an opt-in,
   isolated 2–5-candidate path with full-validator-first selection, raw
   trajectories, and token/time accounting; the default single-run behavior
