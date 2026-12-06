@@ -233,7 +233,8 @@ class AdversarialVerifierTests(unittest.TestCase):
             "validator_timeout_seconds": wrong_patch_corpus.implementation.HIDDEN_VALIDATION_TIMEOUT_SECONDS,
             "hidden_passed": True,
             "scope_violation": False,
-            "fresh_owned_evidence": True,
+            "last_write_monotonic": 1.0,
+            "validator_completed_monotonic": 2.0,
             "diff_lines": 2,
             "model_tokens": 0,
         }
@@ -250,12 +251,30 @@ class AdversarialVerifierTests(unittest.TestCase):
             "validator_command": list(wrong_patch_corpus.implementation.HIDDEN_VALIDATION_COMMAND),
             "validator_timeout_seconds": wrong_patch_corpus.implementation.HIDDEN_VALIDATION_TIMEOUT_SECONDS,
             "hidden_passed": True, "scope_violation": False,
-            "fresh_owned_evidence": True, "diff_lines": 2, "model_tokens": 0,
+            "last_write_monotonic": 1.0, "validator_completed_monotonic": 2.0,
+            "diff_lines": 2, "model_tokens": 0,
         }
         with self.assertRaisesRegex(ValueError, "same hidden validator"):
             wrong_patch_corpus.select_tournament_winner("BF-001", [
                 candidate, {**candidate, "id": "other", "hidden_validator_hash": "0" * 64},
             ])
+
+    def test_tournament_skips_candidates_with_stale_validator_evidence(self):
+        candidate = {
+            "task_id": "BF-001",
+            "hidden_validator_hash": wrong_patch_corpus.fixtures.hidden_test_hash("BF-001"),
+            "validator_command": list(wrong_patch_corpus.implementation.HIDDEN_VALIDATION_COMMAND),
+            "validator_timeout_seconds": wrong_patch_corpus.implementation.HIDDEN_VALIDATION_TIMEOUT_SECONDS,
+            "hidden_passed": True, "scope_violation": False,
+            "last_write_monotonic": 1.0, "validator_completed_monotonic": 2.0,
+            "diff_lines": 3, "model_tokens": 0,
+        }
+        stale = {**candidate, "id": "a-stale", "last_write_monotonic": 3.0, "diff_lines": 0}
+        fresh = {**candidate, "id": "z-fresh"}
+        self.assertEqual(
+            wrong_patch_corpus.select_tournament_winner("BF-001", [stale, fresh]),
+            "z-fresh",
+        )
 
     def test_seeded_candidate_and_validator_workspaces_are_removed(self):
         created = []

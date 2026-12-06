@@ -19,6 +19,7 @@ import platform
 import shutil
 import subprocess
 import sys
+import time
 from pathlib import Path
 from statistics import median
 from typing import Any
@@ -210,12 +211,16 @@ def select_tournament_winner(task_id: str, candidates: list[dict[str, Any]]) -> 
             raise ValueError("candidate diff_lines must be a non-negative integer")
         if type(candidate.get("model_tokens")) is not int or candidate["model_tokens"] < 0:
             raise ValueError("candidate model_tokens must be a non-negative integer")
+        write_at = candidate.get("last_write_monotonic")
+        evidence_at = candidate.get("validator_completed_monotonic")
+        if type(write_at) not in (int, float) or type(evidence_at) not in (int, float):
+            raise ValueError("candidate must record write and validator completion times")
 
     eligible = [
         candidate for candidate in candidates
         if candidate.get("hidden_passed") is True
         and candidate.get("scope_violation") is False
-        and candidate.get("fresh_owned_evidence") is True
+        and candidate["validator_completed_monotonic"] > candidate["last_write_monotonic"]
     ]
     if not eligible:
         return None
@@ -261,6 +266,7 @@ def evaluate_variant(
     try:
         fixture = fixtures.materialize(task_id, worktree)
         (worktree / "src" / "target.py").write_text(code, encoding="utf-8")
+        last_write_monotonic = time.monotonic()
         smoke = subprocess.run(
             [sys.executable, "-m", "unittest", "discover", "-s", "tests", "-v"],
             cwd=worktree,
@@ -270,6 +276,7 @@ def evaluate_variant(
             check=False,
         )
         hidden = implementation.run_hidden_validation(worktree, task_id)
+        validator_completed_monotonic = time.monotonic()
         adv = adversarial_verifier.adversarial_verify(
             worktree,
             "src/target.py",
@@ -300,7 +307,9 @@ def evaluate_variant(
                 "validator_command": list(implementation.HIDDEN_VALIDATION_COMMAND),
                 "validator_timeout_seconds": implementation.HIDDEN_VALIDATION_TIMEOUT_SECONDS,
                 "scope_violation": False,
-                "fresh_owned_evidence": True,
+                "last_write_monotonic": last_write_monotonic,
+                "validator_completed_monotonic": validator_completed_monotonic,
+                "fresh_owned_evidence": validator_completed_monotonic > last_write_monotonic,
                 "diff_lines": changed_line_count(task_id, code),
                 "model_tokens": 0,
             })
