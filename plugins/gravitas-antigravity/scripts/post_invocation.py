@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 import sys
 from pathlib import Path
+from hook_runtime import ensure_jsonschema_runtime
 from datetime import datetime, timezone
 from impact_graph import build_impact_graph
 from child_session import claim_pending_child, save_state, state_lock
@@ -164,4 +165,5 @@ def main():
 
 
 if __name__ == "__main__":
+    ensure_jsonschema_runtime()
     main()
