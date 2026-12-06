@@ -17,7 +17,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from hook_runtime import ensure_jsonschema_runtime
 
-from child_session import claim_pending_child
+from child_session import claim_pending_child, has_child_marker
 from session_context import conversation_key, enter_workspace, session_dir_for_payload
 
 
@@ -91,7 +91,7 @@ def main():
     try:
         enter_workspace(payload)
         claimed = claim_pending_child(payload)
-        if claimed is None and isinstance(payload, dict):
+        if claimed is None and isinstance(payload, dict) and not has_child_marker(payload):
             bootstrap_root_session(payload)
     except (OSError, ValueError):
         # A host hook must not crash the session. A failed claim leaves the

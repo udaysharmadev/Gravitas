@@ -316,6 +316,27 @@ class MalformedPayloadTests(unittest.TestCase):
         self.assertEqual(action.mutation, "none")
 
 
+    def test_session_start_keeps_unregistered_child_marker_uninitialized(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            workspace, plugin = root / "workspace", root / "plugin"
+            workspace.mkdir()
+            plugin.mkdir()
+            payload = {
+                "conversationId": "unregistered-child",
+                "workspacePaths": [str(workspace)],
+                "lastUserInput": "Resume delegated work [GRAVITAS-CHILD:child-revoked]",
+            }
+
+            result = run_script(
+                "session_start.py", json.dumps(payload), plugin, home_root=workspace,
+            )
+
+            self.assertEqual(result.returncode, 0, result.stderr)
+            session = workspace / ".gravitas" / "sessions" / conversation_key(payload)
+            self.assertFalse((session / "contract.json").exists())
+
+
 class PluginWorkingDirectoryTests(unittest.TestCase):
     def test_active_host_work_and_children_precede_stop_circuit_breaker(self):
         cases = ("host", "background", "child")

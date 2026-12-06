@@ -1,0 +1,66 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "Offline harness optimizer experiment record",
+  "description": "Development-only evidence record. It contains no automatic promotion state and must not include holdout task IDs or results.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "experiment_id",
+    "created_at",
+    "base_revision",
+    "proposal",
+    "evaluation",
+    "disposition"
+  ],
+  "properties": {
+    "schema_version": { "const": 1 },
+    "experiment_id": { "type": "string", "pattern": "^HOPT-[A-Z0-9-]+$" },
+    "created_at": { "type": "string", "format": "date-time" },
+    "base_revision": { "$ref": "#/definitions/revision" },
+    "proposal": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["candidate_count", "patch_sha256", "changed_paths", "trace_pattern", "summary", "prediction"],
+      "properties": {
+        "candidate_count": { "type": "integer", "const": 1 },
+        "patch_sha256": { "$ref": "#/definitions/sha256" },
+        "changed_paths": { "type": "array", "minItems": 1, "uniqueItems": true, "items": { "type": "string", "minLength": 1 } },
+        "trace_pattern": { "type": "string", "minLength": 1 },
+        "summary": { "type": "string", "minLength": 1 },
+        "prediction": { "type": "string", "minLength": 1 }
+      }
+    },
+    "evaluation": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["split", "development_manifest_sha256", "task_ids", "evaluator_revision", "baseline", "candidate", "overhead_percent", "overhead_budget_percent", "regressions"],
+      "properties": {
+        "split": { "const": "development" },
+        "development_manifest_sha256": { "$ref": "#/definitions/sha256" },
+        "task_ids": { "type": "array", "minItems": 1, "uniqueItems": true, "items": { "type": "string", "minLength": 1 } },
+        "evaluator_revision": { "$ref": "#/definitions/revision" },
+        "baseline": { "$ref": "#/definitions/measurement" },
+        "candidate": { "$ref": "#/definitions/measurement" },
+        "overhead_percent": { "type": "number" },
+        "overhead_budget_percent": { "type": "number", "minimum": 0 },
+        "regressions": { "type": "array", "items": { "type": "string" } }
+      }
+    },
+    "disposition": { "enum": ["rejected", "review_required"] }
+  },
+  "definitions": {
+    "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+    "revision": { "type": "string", "pattern": "^[0-9a-f]{7,40}$" },
+    "measurement": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["runs", "target_failures", "tokens"],
+      "properties": {
+        "runs": { "type": "integer", "minimum": 1 },
+        "target_failures": { "type": "integer", "minimum": 0 },
+        "tokens": { "type": "integer", "minimum": 0 }
+      }
+    }
+  }
+}

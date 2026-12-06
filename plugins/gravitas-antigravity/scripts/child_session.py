@@ -699,6 +699,13 @@ def _prompt_candidates(payload: dict) -> list[str]:
     return unique
 
 
+def has_child_marker(payload: object) -> bool:
+    """Detect a child marker even when its grant is missing, expired, or revoked."""
+    if not isinstance(payload, dict):
+        return False
+    return any("[GRAVITAS-CHILD" in text for text in _prompt_candidates(payload))
+
+
 def find_pending_child(payload: object) -> tuple[dict, Path] | None:
     """Find the pending child matching a hook payload, marker first."""
     if not isinstance(payload, dict):
