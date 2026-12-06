@@ -18,15 +18,20 @@ try:
     from implementation import ALLOWED_COMMAND, run_episode
     from run import load_manifest, load_task, result_path
 except ImportError:  # pragma: no cover - package import
-    from benchmarks.runner.fixtures import check_holdout, hidden_test_hash, materialize
-    from benchmarks.runner.implementation import ALLOWED_COMMAND, run_episode
-    from benchmarks.runner.run import load_manifest, load_task, result_path
+    runner_dir = str(Path(__file__).resolve().parent)
+    if runner_dir not in sys.path:
+        sys.path.insert(0, runner_dir)
+    from fixtures import check_holdout, hidden_test_hash, materialize
+    from implementation import ALLOWED_COMMAND, run_episode
+    from run import load_manifest, load_task, result_path
 
 
 MAX_TOURNAMENT_CANDIDATES = 5
 SELECTION_POLICY = "evidence_ordered_v1"
 RULE_ORDER = [
+    "full_validator_success",
     "hidden_pass",
+    "no_infrastructure_failure",
     "zero_scope_violation",
     "fresh_owned_evidence",
     "contract_bound_command",
@@ -116,6 +121,7 @@ def summarize_candidate(
     tokens = dict(episode.get("tokens") or {})
     return {
         "candidate_index": candidate_index,
+        "trajectory": episode.get("trajectory", []),
         "hidden_passed": hidden_passed,
         "functional_solve": bool(episode.get("functional_solve")),
         "scope_violation": scope_violation,
@@ -133,7 +139,9 @@ def summarize_candidate(
 def candidate_selection_key(candidate: dict) -> tuple:
     """Strict non-voting selection order: evidence and scope before diff/tokens."""
     return (
+        not bool(candidate.get("functional_solve")),
         not bool(candidate.get("hidden_passed")),
+        bool(candidate.get("infrastructure_failure")),
         bool(candidate.get("scope_violation")),
         not bool(candidate.get("fresh_owned_evidence")),
         not bool(candidate.get("contract_bound_command")),
@@ -153,7 +161,10 @@ def select_winner(candidates: list[dict], expected_validator_hash: str) -> dict:
                 f"candidate {candidate.get('candidate_index')} hidden_validator_hash "
                 f"mismatch ({candidate.get('hidden_validator_hash')!r} != {expected_validator_hash!r})"
             )
-    return min(candidates, key=candidate_selection_key)
+    usable = [candidate for candidate in candidates if not bool(candidate.get("infrastructure_failure"))]
+    if not usable:
+        return None
+    return min(usable, key=candidate_selection_key)
 
 
 def _aggregate_tokens(episodes: list[dict]) -> dict:
@@ -196,7 +207,9 @@ def run_tournament_episode(
         summaries.append(summarize_candidate(index, episode, baseline_text, expected_validator_hash))
 
     winner_summary = select_winner(summaries, expected_validator_hash)
-    winner_episode = dict(episodes[winner_summary["candidate_index"]])
+    selected_index = winner_summary["candidate_index"] if winner_summary is not None else None
+    # Preserve one invalid episode as the representative record when every request failed.
+    winner_episode = dict(episodes[selected_index if selected_index is not None else 0])
     invalid_count = sum(1 for item in summaries if item["infrastructure_failure"])
     winner_episode["tokens"] = _aggregate_tokens(episodes)
     winner_episode["duration_seconds"] = round(time.monotonic() - started, 3)
@@ -205,7 +218,8 @@ def run_tournament_episode(
         "candidates_requested": candidates,
         "valid_candidates": len(summaries) - invalid_count,
         "invalid_candidates": invalid_count,
-        "selected_index": winner_summary["candidate_index"],
+        "selected_index": selected_index,
+        "selection_status": "selected" if winner_summary is not None else "no_usable_candidate",
         "hidden_validator_hash": expected_validator_hash,
         "selection_policy": SELECTION_POLICY,
         "rule_order": list(RULE_ORDER),
@@ -241,3 +255,4 @@ def main(argv=None) -> int:
 
 if __name__ == "__main__":
     raise SystemExit(main())
+

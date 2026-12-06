@@ -1,7 +1,8 @@
 # GRAVITAS production-readiness gates
 
-Last reviewed: **2026-12-05** (research coverage row). This board distinguishes
-locally verified properties from release readiness. Its main baseline is
+Last reviewed: **2026-12-06** (research coverage and candidate-tournament
+rows). This board distinguishes locally verified properties from release
+readiness. Its main baseline is
 `8b3d54a`; F10's trace-linter capability is assessed separately as a bounded
 partial feature.
 It includes PRs
@@ -24,6 +25,7 @@ research includes [the project review](project-review-2026-11-03.md), the
 | Native generated bundle | TESTED | Canonical-source and deterministic SHA-256 manifest parity checks pass; strict agy 1.4.9 loads 2 skills and 3 agents without warnings. |
 | Runtime evidence reduction | TESTED | Latest required-validator failures block completion; assigned coverage and saved recovery state share the reducer. |
 | Failure-guided recovery | TESTED / PARTIAL | Hypotheses link to hash-chained reproducer outcomes; the CLI caps two diagnosis cycles and three patch samples. Treatment-vs-control convergence and tool-call overhead remain unmeasured. |
+| Candidate tournament | TESTED / PARTIAL | The seeded `wrong_patch_corpus.py --tournaments` diagnostic compares synthetic alternatives without model calls. The opt-in `gravitas bench run --tournament-candidates 2..5` path runs isolated model candidates, retains each trajectory, and aggregates token/time costs; it selects by complete validator outcome before patch size. No model win-rate or paired comparative result has been measured; follow-up evidence remains open in #67/#79. |
 | Trace diagnostics | PARTIAL | `gravitas trace-lint` detects repeated unresolved failures, unchanged repeated reads, and validator PASSes followed by writes. It is bounded and diagnostic-only; current ledgers do not expose every tool call, plan revision, or completion claim. |
 | Full host lifecycle | PARTIAL | Local native validator intent/run/PostToolUse ordering and async-shell reconciliation are tested. Fixtures pin malformed and aliased payloads, interleaved OpenCode sessions, slow-guard denial, uninitialized sessions, and stale installed-shim detection (`tests/test_adapter.py`, `tests/test_opencode.py`, `tests/test_lifecycle.py`, `tests/test_cli.py`; `gravitas doctor`). Overwritten-argument behavior still needs live Antigravity verification. No new live model trajectory was executed. |
 | OpenCode adapter | PARTIAL | Local V1.18.23 executable fixtures and a V1.18.29 source-derived signature fixture cover call-correlated read evidence, fsynced pre-mutation intent, fail-closed unknown tools, and per-target apply_patch checks. V2 compatibility, live host loading/execution, and an automatic Stop completion gate remain unverified. |

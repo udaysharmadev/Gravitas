@@ -1,6 +1,10 @@
 """Tests for opt-in bounded patch tournament (#67)."""
 import importlib.util
+import contextlib
+import io
 import json
+import os
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -92,6 +96,55 @@ class TournamentSelectionTests(unittest.TestCase):
         tie_b = {**base, "candidate_index": 1, "diff_lines": 2, "total_tokens": 100}
         self.assertEqual(tournament.select_winner([tie_b, tie_a], expected_hash)["candidate_index"], 0)
 
+    def test_full_validator_success_and_usable_candidates_beat_size(self):
+        expected_hash = "d" * 64
+        base = {
+            "hidden_validator_hash": expected_hash,
+            "hidden_passed": True,
+            "scope_violation": False,
+            "fresh_owned_evidence": True,
+            "contract_bound_command": True,
+            "diff_lines": 0,
+            "total_tokens": 1,
+            "infrastructure_failure": False,
+        }
+        incomplete = {**base, "candidate_index": 0, "functional_solve": False}
+        complete = {**base, "candidate_index": 1, "functional_solve": True, "diff_lines": 20}
+        self.assertEqual(
+            tournament.select_winner([incomplete, complete], expected_hash)["candidate_index"],
+            1,
+        )
+
+        failed_request = {
+            **base, "candidate_index": 0, "functional_solve": False,
+            "hidden_passed": False, "infrastructure_failure": True,
+        }
+        usable = {
+            **base, "candidate_index": 1, "functional_solve": False,
+            "hidden_passed": False, "infrastructure_failure": False,
+        }
+        self.assertEqual(
+            tournament.select_winner([failed_request, usable], expected_hash)["candidate_index"],
+            1,
+        )
+        self.assertIsNone(
+            tournament.select_winner(
+                [{**failed_request, "candidate_index": 0}, {**failed_request, "candidate_index": 1}],
+                expected_hash,
+            )
+        )
+
+    def test_package_import_works_without_runner_on_sys_path(self):
+        result = subprocess.run(
+            [sys.executable, "-c", "import benchmarks.runner.tournament"],
+            cwd=ROOT,
+            env={key: value for key, value in os.environ.items() if key != "PYTHONPATH"},
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+
     def test_bounds_reject_invalid_candidate_counts(self):
         task = {"task_id": "BF-001", "commit": "synthetic-fixture-v1", "description": "Fix."}
         for bad in (0, 1, tournament.MAX_TOURNAMENT_CANDIDATES + 1, True):
@@ -130,6 +183,10 @@ class TournamentEndToEndTests(unittest.TestCase):
         self.assertEqual(episode["hidden_validator_hash"], fixtures.hidden_test_hash("BF-001"))
         # Total tokens must sum across all 3 candidates (30 + 90 + 40 = 160).
         self.assertEqual(episode["tokens"]["total"], 160)
+        self.assertEqual(
+            episode["tournament"]["candidates"][2]["trajectory"],
+            episode["trajectory"],
+        )
         self.assertEqual(validate.episode_errors(episode, schema, Draft7Validator), [])
         scrubbed = report.scrub_episode(episode)
         self.assertNotIn("AssertionError", json.dumps(scrubbed))
@@ -166,6 +223,8 @@ class TournamentEndToEndTests(unittest.TestCase):
         self.assertTrue(all_invalid["infrastructure_failure"])
         self.assertEqual(all_invalid["tournament"]["valid_candidates"], 0)
         self.assertEqual(all_invalid["tournament"]["invalid_candidates"], 2)
+        self.assertIsNone(all_invalid["tournament"]["selected_index"])
+        self.assertEqual(all_invalid["tournament"]["selection_status"], "no_usable_candidate")
         self.assertEqual(validate.episode_errors(all_invalid, schema, Draft7Validator), [])
 
     def test_cli_run_gates_tournament_behind_flag(self):
@@ -191,6 +250,21 @@ class TournamentEndToEndTests(unittest.TestCase):
             single_mock.assert_called_once()
             tourney_mock.assert_called_once()
 
+        for bad_count in ("0", "6"):
+            with self.subTest(bad_count=bad_count), contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                benchmark_cli.main([
+                    "run", "--task-file", str(ROOT / "eval/tasks/BF-001.yaml"),
+                    "--tournament-candidates", bad_count,
+                    "--output", str(out_tourney),
+                ])
+
+        with patch.object(sys, "argv", [
+            "implementation", "--task-file", "ignored.yaml", "--output", "ignored.json",
+            "--tournament-candidates", "6",
+        ]), contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            implementation.main()
+
 
 if __name__ == "__main__":
     unittest.main()
+
