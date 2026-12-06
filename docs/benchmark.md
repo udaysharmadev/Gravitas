@@ -180,8 +180,14 @@ compares alternatives only within the same synthetic task, rejects mismatched
 hidden-validator hashes or command/time limits, and selects by hidden PASS,
 scope, fresh owned evidence, the identical task-bound check, changed-line
 count, model tokens, then stable candidate ID. This seeded diagnostic uses no
-model calls and is not a model win-rate or cost result; it does not implement
-the later real-candidate generation or paired reporting study.
+model calls and is not a model win-rate or cost result. For an opt-in live
+candidate tournament, pass `--tournament-candidates 2..5` to
+`gravitas bench run`. Each candidate runs in a fresh fixture worktree; the
+episode records aggregate token and elapsed-time costs, each candidate's
+validator summary, and its raw trajectory. The selector prioritizes complete
+validator success, then hidden acceptance, usable evidence, scope, and
+contract-bound execution before diff size and tokens. It makes real provider
+requests and does not by itself establish a comparative model result.
 
 One recorded run on 2026-12-04 (Python 3.14.6, macOS 27 arm64) caught 10/10
 wrong patches (Wilson 95% interval: 0.7225–1.0), with a 75 ms median and

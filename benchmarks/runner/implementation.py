@@ -328,6 +328,7 @@ def main():
     parser.add_argument("--model", default="gemini-3.8-flash")
     parser.add_argument("--configuration", default="gemini-synthetic")
     parser.add_argument("--max-steps", type=int, default=12)
+    parser.add_argument("--tournament-candidates", type=int, choices=range(1, 6), default=1)
     parser.add_argument("--include-holdout", action="store_true")
     parser.add_argument("--output", required=True)
     args = parser.parse_args()
@@ -335,7 +336,13 @@ def main():
     holdout_error = check_holdout(task["task_id"], load_manifest(), args.include_holdout)
     if holdout_error:
         parser.error(holdout_error)
-    episode = run_episode(task, args.model, args.configuration, args.max_steps)
+    if args.tournament_candidates > 1:
+        from tournament import run_tournament_episode
+        episode = run_tournament_episode(
+            task, args.model, args.configuration, max_steps=args.max_steps, candidates=args.tournament_candidates
+        )
+    else:
+        episode = run_episode(task, args.model, args.configuration, args.max_steps)
     output = result_path(args.output)
     output.parent.mkdir(parents=True, exist_ok=True)
     output.write_text(json.dumps(episode, indent=2) + "\n")
