@@ -2,9 +2,8 @@
 
 Last reviewed: **2026-12-06** (research coverage and candidate-tournament
 rows). This board distinguishes locally verified properties from release
-readiness. Its main baseline is
-`8b3d54a`; F10's trace-linter capability is assessed separately as a bounded
-partial feature.
+readiness. The reviewed source snapshot is main at `ba2f711392fe2bfc00db67d5edc592967219431f`;
+this board records implementation and evidence boundaries, not release approval.
 It includes PRs
 [#122](https://github.com/udaysharmadev/Gravitas/pull/122),
 [#126](https://github.com/udaysharmadev/Gravitas/pull/126),
@@ -33,7 +32,7 @@ research includes [the project review](project-review-2026-11-03.md), the
 | Wheel/sdist installation | TESTED / PARTIAL | Fresh-venv and actual disposable user installs pass installed-mode and external-workspace init checks. Cross-platform installation coverage remains incomplete. |
 | Python/platform support | PARTIAL | Package preserves Python >=3.9; CI covers Ubuntu 3.9/3.12/3.14 with Node 22 and the Windows portability suite (PR #122). These runs validate tested paths, not every supported host/OS combination. Python 3.9 is upstream end-of-life. |
 | Benchmark outcome integrity | TESTED | Failed checkpoints and mandatory validators prevent a solve; contradictory components and duplicate criteria are rejected. PR #126 also makes tier/trigger evaluators require complete, unique, correctly typed inputs and enforces thresholds. PR #128 hardens the legacy trace scorer; it remains outside release scoring. |
-| Licensed repository fixture | TESTED / DEVELOPMENT | The pinned MIT-licensed fixture reproduces a baseline acceptance failure and passes with the historical fix and a distinct valid fix. Its evaluator is public, so it is not a secret holdout or model comparison. See [fixture evidence](../benchmarks/repository_tasks/evidence_freshness/README.md). |
+| Licensed repository fixture | TESTED / DEVELOPMENT | BF-006 pins an MIT-licensed revision, maps four success criteria to named validators, keeps its hidden validator outside the solver worktree, and records a reproducible baseline episode. Its public source is documented; this is a development fixture, not a secret holdout or model comparison. See [BF-006 task](../benchmarks/repository_tasks/tier_eval_completeness/README.md) and [baseline episode](../benchmarks/repository_tasks/tier_eval_completeness/baseline-episode.json). |
 | Benchmark corpus | PARTIAL | 49 registered specs, 10 lanes, three holdouts; executable factory still rotates five synthetic exercises. HARV specifications are not real-repository runner integration; `BF-006` adds a seeded pinned-archive task under `benchmarks/repository_tasks/tier_eval_completeness/`. |
 | Scaffold metric instrumentation | TESTED | Solved-token cost, time to first validator PASS, and episode-level failure fingerprints have seeded fixture coverage and n/a handling. Instrumentation does not establish comparative performance. |
 | Publication eligibility | TESTED | Explicit repository provenance, paired revision consistency, uniqueness, and >=30 distinct tasks with >=5 valid paired runs per task are required. The gate checks declarations, not artifact authenticity. |
@@ -42,18 +41,11 @@ research includes [the project review](project-review-2026-11-03.md), the
 | Runtime overhead measurements | BLOCKED | No p50/p95 baseline for hook latency, CLI startup, guard calls, context compilation, ledger processing, or large repositories has been collected. |
 | Community link registry | TESTED / PARTIAL | All 19 original Instagram reel URLs are preserved and checked against the canonical set. The registry identifies them as original posts; creator and content metadata remain pending where not publicly verified. |
 | Public README claims | TESTED | PR #132 restores the project explanation, setup paths, policy/evidence details, research and benchmark findings, original community post links, contributor wall, and Star History. The public-claims check and link check pass. |
-| Research coverage | PARTIAL | Issue #64 is now 8/8 full-text reviewed ([research notes](research/gravitas-next-generation.md)); this does not complete competitor teardown #72 or the 30-report developer-report corpus #73, which remains uncollected. PR #131's pinned source review is not a full teardown. |
+| Research coverage | SOURCE REVIEW COMPLETE / QUALITATIVE | Issue #64 has 8/8 full-text paper reviews ([research notes](research/gravitas-next-generation.md)); #72 has four pinned source-level teardowns ([Agentless](research/competitor-teardown-2026-12-05.md), [SWE-agent](research/competitor-teardown-swe-agent-2026-12-05.md), [Aider](research/competitor-teardown-aider-2026-12-05.md), [OpenCode](research/competitor-teardown-opencode-2026-12-05.md)); #73 has 35 public developer reports across five repositories and six failure classes ([corpus and method](research/developer-reports-2026-12-05.md)). The three local fixtures are synthetic analogues, not upstream reproductions. This research makes no runtime ranking or performance claim. |
 
 ## Verification boundaries
 
-On 2026-12-01, a fresh full-suite run against `main` at `23a8b5a` plus this
-documentation diff reported `Ran 629 tests in 66.032s` and `OK`. GitHub checks
-passed for PRs #122, #129, #131, and #132; the documented Python matrix,
-Windows portability, and Verify Skill checks are per-PR evidence, not a claim
-that every supported host/OS combination was exercised. The integrity
-regressions include local subprocess lifecycles and provider-mocked benchmark
-cases. Run the full current suite and
-static gates with:
+PR #184 merged at main `ba2f711` after its required checks passed, including Verify Skill, GRAVITAS Verify, Windows portability, and the Python 3.9/3.12/3.14 matrix. Its scoped local verification passed 23 tournament/seeded-verifier tests, compile checks, and whitespace checks. This evidence is specific to PR #184; a fresh full-suite run on the current main snapshot was not performed for this docs update. The earlier 2026-12-01 full-suite result (`Ran 629 tests in 66.032s`, `OK`, on `23a8b5a`) and checks for PRs #122, #129, #131, and #132 are historical evidence, not current-tree certification. The integrity regressions include local subprocess lifecycles and provider-mocked benchmark cases. Run the full suite and static gates with:
 
 ```bash
 PYTHONDONTWRITEBYTECODE=1 .venv/bin/python -B -m unittest discover -s tests
