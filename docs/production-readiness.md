@@ -1,8 +1,7 @@
 # GRAVITAS production-readiness gates
 
-Last reviewed: **2026-12-06** (research coverage and candidate-tournament
-rows). This board distinguishes locally verified properties from release
-readiness. The reviewed source snapshot is main at `ba2f711392fe2bfc00db67d5edc592967219431f`;
+Last reviewed: **2026-12-06** (runtime overhead baseline and release evidence). This board distinguishes locally verified properties from release
+readiness. The reviewed source snapshot is main at `553f468ef99844dee35953c4b2b543110a92d984`;
 this board records implementation and evidence boundaries, not release approval.
 It includes PRs
 [#122](https://github.com/udaysharmadev/Gravitas/pull/122),
@@ -12,7 +11,9 @@ It includes PRs
 [#130](https://github.com/udaysharmadev/Gravitas/pull/130),
 [#131](https://github.com/udaysharmadev/Gravitas/pull/131),
 [#132](https://github.com/udaysharmadev/Gravitas/pull/132), and
-[#133](https://github.com/udaysharmadev/Gravitas/pull/133). The source-linked
+[#133](https://github.com/udaysharmadev/Gravitas/pull/133),
+[#185](https://github.com/udaysharmadev/Gravitas/pull/185), and
+[#186](https://github.com/udaysharmadev/Gravitas/pull/186). The source-linked
 research includes [the project review](project-review-2026-11-03.md), the
 [5.0 system audit](research/gravitas-next-generation.md), and the
 [pre-push validation](prepush-validation-2026-11-03.md).
@@ -38,14 +39,14 @@ research includes [the project review](project-review-2026-11-03.md), the
 | Publication eligibility | TESTED | Explicit repository provenance, paired revision consistency, uniqueness, and >=30 distinct tasks with >=5 valid paired runs per task are required. The gate checks declarations, not artifact authenticity. |
 | Comparative results | BLOCKED | No eligible licensed repository experiment or published paired dataset is established. |
 | Measured performance claims | BLOCKED | No model gains, cost reduction, or competitor superiority were measured by this upgrade. |
-| Runtime overhead measurements | BLOCKED | No p50/p95 baseline for hook latency, CLI startup, guard calls, context compilation, ledger processing, or large repositories has been collected. |
+| Runtime overhead measurements | MEASURED / PARTIAL | PR #186's [Ubuntu 24.04 x86_64 / Python 3.12.16 Actions run](https://github.com/udaysharmadev/Gravitas/actions/runs/47677617381) records p50/p95 milliseconds (15 samples; full repository index: 8): CLI startup 68.258/70.783; read-only PreToolUse 120.771/122.067; warm context compilation 19.364/19.768; 1,000-event ledger verification 7.992/8.075; cold full-repository index 4118.055/4123.281. One context compile peaked at 4,011,559 traced bytes. This is one hosted-runner baseline, not live host, direct guard/validator, cross-run, or paired-task overhead evidence. |
 | Community link registry | TESTED / PARTIAL | All 19 original Instagram reel URLs are preserved and checked against the canonical set. The registry identifies them as original posts; creator and content metadata remain pending where not publicly verified. |
 | Public README claims | TESTED | PR #132 restores the project explanation, setup paths, policy/evidence details, research and benchmark findings, original community post links, contributor wall, and Star History. The public-claims check and link check pass. |
 | Research coverage | SOURCE REVIEW COMPLETE / QUALITATIVE | Issue #64 has 8/8 full-text paper reviews ([research notes](research/gravitas-next-generation.md)); #72 has four pinned source-level teardowns ([Agentless](research/competitor-teardown-2026-12-05.md), [SWE-agent](research/competitor-teardown-swe-agent-2026-12-05.md), [Aider](research/competitor-teardown-aider-2026-12-05.md), [OpenCode](research/competitor-teardown-opencode-2026-12-05.md)); #73 has 35 public developer reports across five repositories and six failure classes ([corpus and method](research/developer-reports-2026-12-05.md)). The three local fixtures are synthetic analogues, not upstream reproductions. This research makes no runtime ranking or performance claim. |
 
 ## Verification boundaries
 
-PR #184 merged at main `ba2f711` after its required checks passed, including Verify Skill, GRAVITAS Verify, Windows portability, and the Python 3.9/3.12/3.14 matrix. Its scoped local verification passed 23 tournament/seeded-verifier tests, compile checks, and whitespace checks. This evidence is specific to PR #184; a fresh full-suite run on the current main snapshot was not performed for this docs update. The earlier 2026-12-01 full-suite result (`Ran 629 tests in 66.032s`, `OK`, on `23a8b5a`) and checks for PRs #122, #129, #131, and #132 are historical evidence, not current-tree certification. The integrity regressions include local subprocess lifecycles and provider-mocked benchmark cases. Run the full suite and static gates with:
+PR #186 merged at main `553f468` after Verify Skill, the full Python 3.9/3.12/3.14 matrix, Windows portability, and the GRAVITAS Verify workflow passed. Each runtime/platform job reported 810 passing unit/runtime tests; Linux matrix jobs also passed 40 offline benchmark tests. Its provider-free diagnostic ran on PR merge-ref revision `31784b9` in the Python 3.12 job and recorded the p50/p95 results linked above (15 samples per metric, 8 for full indexing). This is hosted-runner evidence only; no live host or comparative model run is implied. PR #184's 23 scoped tournament/seeded-verifier tests, compile checks, and whitespace checks remain evidence for that separate slice. The earlier 2026-12-01 full-suite result (`Ran 629 tests in 66.032s`, `OK`, on `23a8b5a`) and checks for PRs #122, #129, #131, and #132 are historical. The integrity regressions include local subprocess lifecycles and provider-mocked benchmark cases. Run the full suite and static gates with:
 
 ```bash
 PYTHONDONTWRITEBYTECODE=1 .venv/bin/python -B -m unittest discover -s tests
