@@ -18,6 +18,8 @@ from run import GeminiRequestError, api_key, generate_content, load_manifest, lo
 
 ROOT = Path(__file__).resolve().parents[2]
 ALLOWED_COMMAND = "python -m unittest discover -s tests -v"
+HIDDEN_VALIDATION_COMMAND = (sys.executable, "-m", "unittest", "test_hidden_acceptance", "-v")
+HIDDEN_VALIDATION_TIMEOUT_SECONDS = 30
 LANE_BY_TASK = {
     **{f"BF-00{number}": "isolated-bug-fix" for number in range(1, 4)},
     "BF-006": "isolated-bug-fix",
@@ -157,8 +159,9 @@ def run_hidden_validation(worktree, task_id):
             hidden_test_source(task_id), encoding="utf-8"
         )
         result = subprocess.run(
-            [sys.executable, "-m", "unittest", "test_hidden_acceptance", "-v"],
-            cwd=validator_tests, capture_output=True, text=True, timeout=30, check=False)
+            list(HIDDEN_VALIDATION_COMMAND),
+            cwd=validator_tests, capture_output=True, text=True,
+            timeout=HIDDEN_VALIDATION_TIMEOUT_SECONDS, check=False)
     finally:
         shutil.rmtree(validator_root)
     output = (result.stdout + result.stderr)[-4000:]
