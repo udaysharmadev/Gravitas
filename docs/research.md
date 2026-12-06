@@ -17,6 +17,9 @@ requires the paired, release-gated GravitasBench study described in
 
 ## What remains a GRAVITAS hypothesis
 
+- The offline harness-optimizer design is a proposal with synthetic fixtures,
+  not a measured GRAVITAS result; see the [loop specification and worked
+  example](research/offline-harness-optimizer.md).
 - That the combined protocol improves coding reliability for a given model.
 - That Native enforcement improves outcomes more than Core instructions alone.
 - That the budget profiles improve cost/reliability trade-offs.

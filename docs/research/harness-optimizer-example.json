@@ -1,0 +1,26 @@
+{
+  "schema_version": 1,
+  "experiment_id": "HOPT-EXAMPLE-001",
+  "created_at": "2026-12-05T00:00:00Z",
+  "base_revision": "1234567890abcdef1234567890abcdef12345678",
+  "proposal": {
+    "candidate_count": 1,
+    "patch_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "changed_paths": ["skills/gravitas/references/recovery.md"],
+    "trace_pattern": "repeated_failed_action",
+    "summary": "Add a branch that requests a changed diagnosis after the same failed action recurs.",
+    "prediction": "The repeat-action failure count falls on the fixed development trace set without changing policy controls."
+  },
+  "evaluation": {
+    "split": "development",
+    "development_manifest_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "task_ids": ["DEV-001", "DEV-002", "DEV-003", "DEV-004", "DEV-005"],
+    "evaluator_revision": "abcdef1234567890abcdef1234567890abcdef12",
+    "baseline": {"runs": 5, "target_failures": 3, "tokens": 10000},
+    "candidate": {"runs": 5, "target_failures": 1, "tokens": 11400},
+    "overhead_percent": 14.0,
+    "overhead_budget_percent": 10.0,
+    "regressions": []
+  },
+  "disposition": "rejected"
+}
