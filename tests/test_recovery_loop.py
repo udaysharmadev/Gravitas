@@ -183,5 +183,165 @@ class RecoveryLoopTests(unittest.TestCase):
             status(self.session)
 
 
+    def test_treatment_converges_in_fewer_tool_calls_on_seeded_bugs(self):
+        """Scripted offline traces check action accounting, not model performance."""
+        seeds = [
+            {"id": "context-a", "distractors": 6, "symptom": "missing permission check",
+             "failure_class": "wrong_context"},
+            {"id": "tool-b", "distractors": 7, "symptom": "unsupported host tool",
+             "failure_class": "wrong_tool"},
+            {"id": "requirements-c", "distractors": 8, "symptom": "missing boundary guard",
+             "failure_class": "incomplete_requirements"},
+        ]
+        measurements = []
+
+        def make_case(seed):
+            temporary = tempfile.TemporaryDirectory()
+            self.addCleanup(temporary.cleanup)
+            root = Path(temporary.name)
+            expected = f"fixed-{seed['id']}"
+            command = [sys.executable, "-c",
+                       f"from pathlib import Path; raise SystemExit(0 if Path({expected!r}).exists() else 1)"]
+            contract = {
+                "mode": "debug", "objective": f"repair {seed['id']}",
+                "acceptance_criteria": [{"id": "AC-001", "statement": f"{expected} exists"}],
+                "reproducers": [{"id": "seeded", "command": command,
+                                 "criterion_ids": ["AC-001"]}],
+            }
+            result = test_runtime.run_script(
+                "init_session.py", None, "--task-id", seed["id"],
+                "--contract-json", json.dumps(contract), cwd=root)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            (root / "seeded.py").write_text(
+                f"# Seeded failure: {seed['symptom']}\n", encoding="utf-8")
+            return root, root / ".gravitas" / "sessions" / seed["id"], expected, command
+
+        def cli(root, *args):
+            env = os.environ.copy()
+            env["HOME"] = str(root / ".test-user-home")
+            return subprocess.run(
+                [sys.executable, str(ROOT / "gravitas_cli.py"), *args],
+                text=True, capture_output=True, cwd=root, env=env, check=False)
+
+        def repro(root, session, command, phase, sample_id=None):
+            args = ["--session-dir", str(session), "--criterion-id", "AC-001",
+                    "--reproducer-id", "seeded", "--phase", phase,
+                    "--hypothesis-id", "H1"]
+            if sample_id:
+                args += ["--sample-id", sample_id]
+            return test_runtime.run_script(
+                "repro_runner.py", None, *args, "--", *command, cwd=root)
+
+        def run_control(seed):
+            root, _session, expected, command = make_case(seed)
+            calls = []
+            decision = cli(root, "decide", "--signals", json.dumps({"files": 1}))
+            calls.append("decide")
+            self.assertEqual(decision.returncode, 0, decision.stderr)
+            self.assertEqual(json.loads(decision.stdout)["planning"], "direct")
+            context = cli(root, "scout", "--root", str(root), "--changed", "seeded.py",
+                          "--symptom", seed["symptom"], "--budget-lines", "40")
+            calls.append("scout")
+            self.assertEqual(context.returncode, 0, context.stderr)
+            for attempt in range(seed["distractors"] + 1):
+                calls.append("patch")
+                if attempt == seed["distractors"]:
+                    (root / expected).write_text("fixed\n", encoding="utf-8")
+                else:
+                    (root / f"candidate-{attempt}").write_text("unrelated\n", encoding="utf-8")
+                calls.append("test")
+                result = subprocess.run(command, text=True, capture_output=True,
+                                        cwd=root, check=False)
+                self.assertEqual(result.returncode == 0,
+                                 attempt == seed["distractors"], result.stderr)
+            return calls
+
+        def run_treatment(seed):
+            root, session, expected, command = make_case(seed)
+            calls = []
+            direct = cli(root, "decide", "--signals", json.dumps({"files": 1}))
+            calls.append("decide")
+            self.assertEqual(direct.returncode, 0, direct.stderr)
+            self.assertEqual(json.loads(direct.stdout)["planning"], "direct")
+            for attempt in range(2):
+                calls.append("patch")
+                (root / f"candidate-{attempt}").write_text("unrelated\n", encoding="utf-8")
+                calls.append("test")
+                result = subprocess.run(command, text=True, capture_output=True,
+                                        cwd=root, check=False)
+                self.assertNotEqual(result.returncode, 0)
+
+            treatment_signals = {
+                "repeated_failures": 2, "localization_uncertain": True,
+                "validator_failure": "diagnosis-changed",
+            }
+            replanned = cli(root, "decide", "--signals", json.dumps(treatment_signals))
+            calls.append("decide")
+            self.assertEqual(replanned.returncode, 0, replanned.stderr)
+            self.assertEqual(json.loads(replanned.stdout)["planning"], "replan")
+
+            hypothesis = cli(
+                root, "recovery", "--session-dir", str(session), "hypothesis",
+                "--hypothesis-id", "H1", "--claim", seed["symptom"],
+                "--discriminator", f"seeded reproducer for {seed['id']}",
+                "--criterion-id", "AC-001", "--reproducer-id", "seeded",
+                "--failure-class", seed["failure_class"])
+            calls.append("hypothesis")
+            self.assertEqual(hypothesis.returncode, 0, hypothesis.stderr + hypothesis.stdout)
+
+            calls.append("repro")
+            before = repro(root, session, command, "before")
+            self.assertNotEqual(before.returncode, 0, before.stderr)
+
+            sample = cli(root, "recovery", "--session-dir", str(session),
+                         "sample", "--hypothesis-id", "H1")
+            calls.append("sample")
+            self.assertEqual(sample.returncode, 0, sample.stderr + sample.stdout)
+            sample_result = json.loads(sample.stdout)
+            expected_actions = {
+                "wrong_context": "gravitas scout",
+                "wrong_tool": "host tool contract",
+                "incomplete_requirements": "acceptance criterion",
+            }
+            self.assertIn(expected_actions[seed["failure_class"]], sample_result["next_action"])
+            sample_id = sample_result["sample_id"]
+
+            if seed["failure_class"] == "wrong_context":
+                action = cli(root, "scout", "--root", str(root), "--changed", "seeded.py",
+                             "--symptom", seed["symptom"], "--budget-lines", "40")
+                calls.append("scout")
+                self.assertEqual(action.returncode, 0, action.stderr)
+            elif seed["failure_class"] == "wrong_tool":
+                calls.append("host-contract")
+                self.assertTrue((ROOT / "docs" / "hosts.md").read_text(encoding="utf-8"))
+            else:
+                calls.append("task-contract")
+                contract = json.loads((session / "contract.json").read_text(encoding="utf-8"))
+                self.assertEqual(contract["acceptance_criteria"][0]["id"], "AC-001")
+
+            calls.append("patch")
+            (root / expected).write_text("fixed\n", encoding="utf-8")
+            calls.append("repro")
+            after = repro(root, session, command, "after", sample_id)
+            self.assertEqual(after.returncode, 0, after.stderr)
+            self.assertEqual(status(session)["phase"], "confirmed")
+            return calls
+
+        for seed in seeds:
+            control = run_control(seed)
+            treatment = run_treatment(seed)
+            measurements.append({
+                "seed": seed["id"], "control_calls": len(control),
+                "treatment_calls": len(treatment),
+            })
+            self.assertLess(len(treatment), len(control),
+                            f"{seed['id']}: control={len(control)} treatment={len(treatment)}")
+        self.assertEqual(
+            (sum(item["control_calls"] for item in measurements),
+             sum(item["treatment_calls"] for item in measurements)),
+            (54, 36))
+        print("RECOVERY_SCRIPTED_FIXTURE (no model inference): " + json.dumps(measurements))
+
+
 if __name__ == "__main__":
     unittest.main()
