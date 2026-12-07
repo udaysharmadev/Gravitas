@@ -1078,8 +1078,31 @@ def cmd_proof(args: argparse.Namespace) -> int:
     return proof_main(args)
 
 
+def _legacy_validator_argv(command: str) -> tuple[list[str] | None, str | None]:
+    """Convert a shell-free legacy validator command to direct argv safely."""
+    if not command.strip():
+        return None, "command is empty"
+    if any(char in command for char in ("$", "`", "*", "?", "[", "]", "{", "}", "~", "#", "\\", "\n", "\r")):
+        return None, "command uses shell expansion, escaping, or multiline syntax; convert it manually"
+    lexer = shlex.shlex(command, posix=True, punctuation_chars=";&|<>();")
+    lexer.whitespace_split = True
+    lexer.commenters = ""
+    try:
+        argv = list(lexer)
+    except ValueError as error:
+        return None, f"command quoting is invalid: {error}"
+    if not argv:
+        return None, "command is empty"
+    shell_punctuation = ";&|<>()"
+    if any(token and all(char in shell_punctuation for char in token) for token in argv):
+        return None, "command uses shell operators or grouping; convert it manually"
+    if argv[0].split("=", 1)[0].isidentifier() and "=" in argv[0]:
+        return None, "command uses a shell environment assignment; convert it manually"
+    return argv, None
+
+
 def cmd_migrate(args: argparse.Namespace) -> int:
-    """Normalize legacy session contracts in place (mode aliases only)."""
+    """Migrate legacy session contracts in place and report manual cases."""
     try:
         from gravitas_policy import MODE_ALIASES, MODES
     except ModuleNotFoundError:
@@ -1098,16 +1121,47 @@ def cmd_migrate(args: argparse.Namespace) -> int:
             if not isinstance(contract, dict):
                 issues.append({"contract": str(contract_path), "issue": "not an object"})
                 continue
+            changes = []
+            changed = False
             mode = contract.get("mode")
-            if mode in MODE_ALIASES:
+            if isinstance(mode, str) and mode in MODE_ALIASES:
                 contract["mode"] = MODE_ALIASES[mode]
-                contract_path.write_text(json.dumps(contract, indent=2) + "\n", encoding="utf-8")
-                migrated.append({"contract": str(contract_path),
-                                 "mode": f"{mode} -> {contract['mode']}"})
-            elif mode not in MODES:
+                changes.append({"mode": f"{mode} -> {contract['mode']}"})
+                changed = True
+            elif not isinstance(mode, str) or mode not in MODES:
                 issues.append({"contract": str(contract_path), "issue": f"unknown mode: {mode!r}"})
+
+            validators = contract.get("validators", [])
+            if not isinstance(validators, list):
+                issues.append({"contract": str(contract_path), "issue": "validators must be an array"})
+            else:
+                for index, validator in enumerate(validators):
+                    if not isinstance(validator, dict):
+                        issues.append({"contract": str(contract_path),
+                                       "issue": f"validator at index {index} is not an object"})
+                        continue
+                    command = validator.get("command")
+                    if isinstance(command, str):
+                        argv, error = _legacy_validator_argv(command)
+                        if error:
+                            label = validator.get("id", f"index {index}")
+                            issues.append({"contract": str(contract_path),
+                                           "issue": f"validator {label!r}: {error}"})
+                            continue
+                        validator["command"] = argv
+                        label = validator.get("id", f"index {index}")
+                        changes.append({"validator_command": f"{label}: string -> argv"})
+                        changed = True
+                    elif (not isinstance(command, list) or not command
+                          or not all(isinstance(part, str) for part in command)):
+                        label = validator.get("id", f"index {index}")
+                        issues.append({"contract": str(contract_path),
+                                       "issue": f"validator {label!r}: command must be a non-empty argv array"})
             if not contract.get("acceptance_criteria"):
                 issues.append({"contract": str(contract_path), "issue": "no acceptance criteria"})
+            if changed:
+                contract_path.write_text(json.dumps(contract, indent=2) + "\n", encoding="utf-8")
+                migrated.append({"contract": str(contract_path), "changes": changes})
     result = {"ok": True, "migrated": migrated, "issues": issues}
     print(json.dumps(result, indent=2))
     return 0
@@ -1268,7 +1322,7 @@ def main() -> int:
     proof.add_argument("--output", help="Write the machine-readable receipt to this file")
     proof.add_argument("--verify", nargs="?", const="", help="Verify a saved receipt (default: .gravitas/proof.json)")
     proof.set_defaults(func=cmd_proof)
-    migrate = sub.add_parser("migrate", help="Migrate legacy session contracts (mode aliases, schema hygiene)")
+    migrate = sub.add_parser("migrate", help="Migrate legacy session contracts (mode aliases and safe validator argv)")
     migrate.add_argument("--root", default=".")
     migrate.set_defaults(func=cmd_migrate)
     update = sub.add_parser("update", help="Check for a newer gravitas release (offline-tolerant)")

@@ -2,9 +2,9 @@
 
 Last reviewed: **2026-12-07** (runtime overhead baseline and release evidence). This board distinguishes locally verified properties from release
 readiness. The review base is `main` at
-`f808a98df26780a5051105c8c5c94456b5100bf1`; runtime source is unchanged from
-`11cf1376ea1e248a2c336be2c1fa2fa4bc6c702d`. This board records implementation
-and evidence boundaries, not release approval.
+`371cb94eb6ad0ae9188cfdfeefad23ab65bf6333`; the runtime baseline includes
+PR #189's changes at `11cf1376ea1e248a2c336be2c1fa2fa4bc6c702d`. This board
+records implementation and evidence boundaries, not release approval.
 It includes PRs
 [#122](https://github.com/udaysharmadev/Gravitas/pull/122),
 [#126](https://github.com/udaysharmadev/Gravitas/pull/126),
@@ -20,7 +20,8 @@ It includes PRs
 [#188](https://github.com/udaysharmadev/Gravitas/pull/188),
 [#189](https://github.com/udaysharmadev/Gravitas/pull/189),
 [#192](https://github.com/udaysharmadev/Gravitas/pull/192), and
-[#193](https://github.com/udaysharmadev/Gravitas/pull/193). The source-linked
+[#193](https://github.com/udaysharmadev/Gravitas/pull/193), and
+[#196](https://github.com/udaysharmadev/Gravitas/pull/196). The source-linked
 research includes [the project review](project-review-2026-11-03.md), the
 [5.0 system audit](research/gravitas-next-generation.md), and the
 [pre-push validation](prepush-validation-2026-11-03.md).
