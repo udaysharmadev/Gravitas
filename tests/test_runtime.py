@@ -396,6 +396,50 @@ class RuntimeTests(unittest.TestCase):
         self.assertEqual(run_validator().returncode, 0)
         self.assertEqual(json.loads(run_script("stop_gate.py", {}, cwd=self.cwd).stdout)["decision"], "allow")
 
+    def test_opencode_mutation_generation_catches_concurrent_write_despite_clock_rollback(self):
+        from gravitas_evidence import is_fresh, opencode_completion_writes
+
+        session_id = "open-code-session"
+        session_key = hashlib.sha256(session_id.encode("utf-8")).hexdigest()
+        session = self.cwd / ".gravitas" / "sessions" / f"opencode-{session_key}"
+        session.mkdir(parents=True)
+        command = [sys.executable, "-c",
+                   "import pathlib,time; pathlib.Path('validator-ready').write_text('ready'); "
+                   "deadline=time.monotonic()+10; "
+                   "exec(\"while not pathlib.Path('validator-release').exists() and time.monotonic() < deadline:\\n time.sleep(0.01)\")"]
+        contract = {
+            "mode": "implement", "objective": "x",
+            "acceptance_criteria": [{"id": "AC1", "statement": "pass", "validators": ["unit"]}],
+            "validators": [{"id": "unit", "command": command, "criterion_ids": ["AC1"]}],
+        }
+        (session / "contract.json").write_text(json.dumps(contract))
+        args = ["--session-dir", str(session), "--validator-id", "unit",
+                "--criterion-id", "AC1", "--", *command]
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            future = pool.submit(run_script, "validator_runner.py", None, *args, cwd=self.cwd)
+            try:
+                deadline = time.monotonic() + 5
+                while not (self.cwd / "validator-ready").exists() and time.monotonic() < deadline:
+                    time.sleep(0.01)
+                self.assertTrue((self.cwd / "validator-ready").exists(), "validator did not start")
+                ledger = self.cwd / ".gravitas" / "opencode-completions.jsonl"
+                ledger.write_text(json.dumps({
+                    "session_id": session_id, "tool": "edit",
+                    "args": {"filePath": "module.py"},
+                    "timestamp": "2000-01-01T00:00:00Z",
+                }) + "\n")
+            finally:
+                (self.cwd / "validator-release").write_text("go")
+            result = future.result(timeout=10)
+
+        self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
+        entry = json.loads((session / "evidence.jsonl").read_text().splitlines()[-1])
+        self.assertEqual(entry["verdict"], "PASS")
+        self.assertEqual(entry["opencode_session_key"], session_key)
+        self.assertEqual(entry["opencode_mutation_generation"], 0)
+        writes = opencode_completion_writes(self.cwd / ".gravitas" / "opencode-completions.jsonl", session_id)
+        self.assertFalse(is_fresh(entry, [entry, *writes]))
+
     @unittest.skipUnless(shutil.which("git"), "git unavailable")
     def test_validator_cannot_pass_after_changing_already_dirty_git_file(self):
         subprocess.run(["git", "init", "-q"], cwd=self.cwd, check=True)

@@ -51,10 +51,13 @@
 - The OpenCode V1 payload contract has an executable 1.18.23 fixture and a
   source-derived hook-signature fixture at
   `tests/fixtures/opencode/v1.18.29.json`. The latter links upstream type
-  declarations and is not a live observation.
-  The V2 `setup()`/`ctx.tool.hook` API is unsupported. No live model-backed
-  tool run has verified host loading or execution. Shipped permission profiles
-  use the V1 schema; the V2 schema differs (see `adapters/opencode/README.md`).
+  declarations and is not a live observation. OpenCode 2.2.5 selects the V2
+  `setup()`/`ctx.tool.hook` entrypoint, with a source-derived event fixture at
+  `tests/fixtures/opencode/v2.2.5.json`; that fixture is not a live payload
+  capture. `gravitas init` selects the entrypoint from the detected host
+  version and rejects versions outside the pinned contracts. No live host
+  loading or execution has been verified. Shipped permission profiles use
+  the V1 schema; the V2 schema differs (see `adapters/opencode/README.md`).
 - Failure policy is fail-closed: unreachable/slow/broken guard denies
   mutating calls; see shim header.
 

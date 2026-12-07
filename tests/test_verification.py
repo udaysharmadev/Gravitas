@@ -21,6 +21,7 @@ from gravitas_evidence import (
     evidence_deficit,
     is_fresh,
     last_write_time,
+    opencode_completion_writes,
 )
 from gravitas_verify import discover_validators, escalation_plan, expand_cases
 
@@ -277,13 +278,13 @@ class EvidenceStateTests(unittest.TestCase):
         self.assertFalse(is_fresh(ev[0], ev))
         self.assertEqual(criterion_states(self.contract(), ev)["AC-1"]["status"], "PENDING")
 
-    def test_separately_collected_opencode_write_uses_its_timestamp(self):
+    def test_legacy_opencode_write_without_generation_boundary_is_stale(self):
         ev = [
             self.owned_pass("2026-10-07T10:00:00+00:00"),
             {"source": "write", "opencode_session_id": "session-a",
              "timestamp": "2026-10-07T09:00:00+00:00"},
         ]
-        self.assertTrue(is_fresh(ev[0], ev))
+        self.assertFalse(is_fresh(ev[0], ev))
 
     def test_separately_collected_opencode_write_after_validator_stales_it(self):
         ev = [
@@ -292,6 +293,70 @@ class EvidenceStateTests(unittest.TestCase):
              "timestamp": "2026-10-07T11:00:00+00:00"},
         ]
         self.assertFalse(is_fresh(ev[0], ev))
+
+    def test_opencode_generation_ignores_clock_skew_before_boundary(self):
+        import hashlib
+        from gravitas_evidence import capture_opencode_mutation_cursor
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            gravitas = root / ".gravitas"
+            gravitas.mkdir()
+            ledger = gravitas / "opencode-completions.jsonl"
+            ledger.write_text(json.dumps({
+                "session_id": "session-a", "tool": "edit",
+                "args": {"filePath": "app.py"}, "timestamp": "2099-01-01T00:00:00Z",
+            }) + "\n")
+            generation, prefix = capture_opencode_mutation_cursor(ledger)
+            entry = {**self.owned_pass("2026-10-07T10:00:00+00:00"),
+                     "working_directory": str(root),
+                     "opencode_session_key": hashlib.sha256(b"session-a").hexdigest(),
+                     "opencode_mutation_generation": generation,
+                     "opencode_mutation_prefix_sha256": prefix,
+                     "opencode_mutation_ledger_incomplete": False}
+            rows = opencode_completion_writes(ledger, "session-a")
+            self.assertTrue(is_fresh(entry, [entry, *rows]))
+
+    def test_opencode_generation_rejects_later_write_despite_clock_rollback(self):
+        import hashlib
+        from gravitas_evidence import capture_opencode_mutation_cursor
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            gravitas = root / ".gravitas"
+            gravitas.mkdir()
+            ledger = gravitas / "opencode-completions.jsonl"
+            generation, prefix = capture_opencode_mutation_cursor(ledger)
+            entry = {**self.owned_pass("2026-10-07T10:00:00+00:00"),
+                     "working_directory": str(root),
+                     "opencode_session_key": hashlib.sha256(b"session-a").hexdigest(),
+                     "opencode_mutation_generation": generation,
+                     "opencode_mutation_prefix_sha256": prefix,
+                     "opencode_mutation_ledger_incomplete": False}
+            ledger.write_text(json.dumps({
+                "session_id": "session-a", "tool": "edit",
+                "args": {"filePath": "app.py"}, "timestamp": "2000-01-01T00:00:00Z",
+            }) + "\n")
+            rows = opencode_completion_writes(ledger, "session-a")
+            self.assertFalse(is_fresh(entry, [entry, *rows]))
+
+    def test_opencode_mutation_ledger_prefix_rewrite_invalidates_pass(self):
+        import hashlib
+        from gravitas_evidence import capture_opencode_mutation_cursor
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            gravitas = root / ".gravitas"
+            gravitas.mkdir()
+            ledger = gravitas / "opencode-completions.jsonl"
+            original = json.dumps({"session_id": "session-a", "tool": "edit"}) + "\n"
+            ledger.write_text(original)
+            generation, prefix = capture_opencode_mutation_cursor(ledger)
+            entry = {**self.owned_pass("2026-10-07T10:00:00+00:00"),
+                     "working_directory": str(root),
+                     "opencode_session_key": hashlib.sha256(b"session-a").hexdigest(),
+                     "opencode_mutation_generation": generation,
+                     "opencode_mutation_prefix_sha256": prefix,
+                     "opencode_mutation_ledger_incomplete": False}
+            ledger.write_text(original.replace("session-a", "session-b"))
+            self.assertFalse(is_fresh(entry, [entry]))
 
     def test_latest_fail_wins_over_older_pass(self):
         states = criterion_states(self.contract(), [
