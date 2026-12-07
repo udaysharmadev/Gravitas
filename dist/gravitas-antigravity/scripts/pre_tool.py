@@ -128,13 +128,14 @@ def native_validator_request(command: object) -> dict | None:
         raise ValueError("native validator requires -- before the command")
     boundary = args.index("--")
     options, actual = args[:boundary], args[boundary + 1:]
-    values = {"--criterion-id": []}
+    criteria: list[str] = []
+    values: dict[str, str] = {}
     if not actual or len(options) % 2:
         raise ValueError("invalid native validator arguments")
     for index in range(0, len(options), 2):
         flag, value = options[index:index + 2]
         if flag == "--criterion-id":
-            values[flag].append(value)
+            criteria.append(value)
         elif flag in ("--session-dir", "--validator-id") and flag not in values:
             values[flag] = value
         else:
@@ -142,7 +143,7 @@ def native_validator_request(command: object) -> dict | None:
     if "--session-dir" not in values or "--validator-id" not in values:
         raise ValueError("native validator requires a session and validator ID")
     return {"session": values["--session-dir"], "validator": values["--validator-id"],
-            "criteria": values["--criterion-id"], "command": actual}
+            "criteria": criteria, "command": actual}
 
 
 def main():
@@ -252,7 +253,8 @@ def main():
     )
     native_request = None
     native_intent = None
-    if decision == "allow" and envelope.tool == "run_command" and conversation_key(payload):
+    conv_key = conversation_key(payload)
+    if decision == "allow" and envelope.tool == "run_command" and conv_key:
         try:
             native_request = native_validator_request(envelope.args.get("CommandLine"))
             if native_request is not None:
@@ -295,7 +297,7 @@ def main():
                 rewritten_args = {**envelope.args, "CommandLine": rewritten,
                                   "WaitMsBeforeAsync": wait_ms, "RunPersistent": False}
                 native_intent = {"mutation_kind": "native_validator", "mutation_id": token,
-                                 "native_command_sha256": native_operation_id(conversation_key(payload), payload["stepIdx"], envelope.tool, rewritten_args),
+                                 "native_command_sha256": native_operation_id(conv_key, payload["stepIdx"], envelope.tool, rewritten_args),
                                  "native_validator_command_sha256": sha256(native_request["command"]),
                                  "contract_sha256": sha256(contract),
                                  "validator_id": native_request["validator"],
@@ -310,12 +312,13 @@ def main():
         # Intent is conservative: it invalidates prior evidence even if a
         # later hook or user approval prevents execution. It closes the gap
         # where a completed mutation has no PostToolUse event.
+        anchor_error = None
         try:
             intent = {"source": "write", "file": None, "mutation_phase": "intent"}
             if native_intent is not None:
                 intent.update(native_intent)
-            elif conversation_key(payload) and (action.kind == "write" or envelope.tool == "run_command"):
-                operation = native_operation_id(conversation_key(payload), payload.get("stepIdx"), envelope.tool, envelope.args)
+            elif conv_key and (action.kind == "write" or envelope.tool == "run_command"):
+                operation = native_operation_id(conv_key, payload.get("stepIdx"), envelope.tool, envelope.args)
                 if operation is None:
                     deny("Gravitas cannot correlate this native mutation without a valid step index; denied fail-closed.")
                     return
@@ -323,13 +326,17 @@ def main():
                 intent.update({"mutation_kind": kind, "mutation_id": operation})
             append_evidence(session_dir, intent)
             valid, _ = verify_with_anchor(session_dir)
-        except (OSError, ValueError):
+        except (OSError, ValueError) as error:
             valid = False
+            anchor_error = error
         if not valid:
-            deny("Gravitas could not anchor mutation intent; denied fail-closed.")
+            if isinstance(anchor_error, ValueError) and "jsonschema" in str(anchor_error):
+                deny("Gravitas hooks require the 'jsonschema' Python package to anchor mutation intent; install jsonschema or make a Python with it available on PATH.")
+            else:
+                deny("Gravitas could not anchor mutation intent; denied fail-closed.")
             return
     if decision == "allow":
-        result = {"decision": "allow"}
+        result: dict[str, object] = {"decision": "allow"}
         if overwrite:
             result["overwrite"] = overwrite
         print(json.dumps(result))

@@ -69,7 +69,9 @@ class RootSessionBootstrapTests(unittest.TestCase):
             }
             result = run_script("session_start.py", json.dumps(payload), plugin, home_root=workspace)
             output = json.loads(result.stdout)
-            session = workspace / ".gravitas" / "sessions" / conversation_key(payload)
+            conv_key = conversation_key(payload)
+            assert conv_key is not None
+            session = workspace / ".gravitas" / "sessions" / conv_key
             contract = json.loads((session / "contract.json").read_text(encoding="utf-8"))
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertTrue(contract["provisional"])
@@ -110,7 +112,58 @@ class RootSessionBootstrapTests(unittest.TestCase):
                        "toolCall": {"name": "view_file", "args": {"AbsolutePath": "x"}}}
             result = run_script("post_tool.py", json.dumps(payload), plugin, home_root=workspace)
             self.assertEqual(json.loads(result.stdout), {})
-            self.assertFalse((workspace / ".gravitas" / "sessions" / conversation_key(payload)).exists())
+            conv_key = conversation_key(payload)
+            assert conv_key is not None
+            self.assertFalse((workspace / ".gravitas" / "sessions" / conv_key).exists())
+
+    def test_provisional_root_stop_reconciles_unsettled_native_op_without_blocking(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            workspace, plugin = root / "workspace", root / "plugin"
+            workspace.mkdir()
+            plugin.mkdir()
+            payload = {
+                "conversationId": "provisional-idle-reconcile",
+                "workspacePaths": [str(workspace)],
+                "lastUserInput": "Inspect the repo.",
+            }
+            start = run_script("session_start.py", json.dumps(payload), plugin, home_root=workspace)
+            self.assertEqual(start.returncode, 0, start.stderr)
+
+            cmd = {**payload, "stepIdx": 1,
+                   "toolCall": {"name": "run_command", "args": {"CommandLine": "python -c \"print('hi')\""}}}
+            allowed = json.loads(run_script("pre_tool.py", json.dumps(cmd), plugin, home_root=workspace).stdout)
+            self.assertEqual(allowed["decision"], "allow", allowed)
+
+            stop = json.loads(run_script("stop_gate.py", json.dumps({**payload, "fullyIdle": True}), plugin, home_root=workspace).stdout)
+            self.assertEqual(stop["decision"], "allow", stop)
+            self.assertTrue(stop["unverified"])
+
+            conv_key = conversation_key(payload)
+            assert conv_key is not None
+            session = workspace / ".gravitas" / "sessions" / conv_key
+            events = [json.loads(line) for line in (session / "evidence.jsonl").read_text(encoding="utf-8").splitlines() if line]
+            self.assertTrue(any(e.get("mutation_phase") == "reconciliation" for e in events))
+
+    def test_session_start_bootstraps_without_prompt_and_with_multi_root_workspace(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            workspace1, workspace2, plugin = root / "ws1", root / "ws2", root / "plugin"
+            for path in (workspace1, workspace2, plugin):
+                path.mkdir()
+            payload = {
+                "conversationId": "multi-root-no-prompt",
+                "workspacePaths": [str(workspace1), str(workspace2)],
+            }
+            result = run_script("session_start.py", json.dumps(payload), plugin, home_root=workspace1)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            conv_key = conversation_key(payload)
+            assert conv_key is not None
+            session = workspace1 / ".gravitas" / "sessions" / conv_key
+            contract = json.loads((session / "contract.json").read_text(encoding="utf-8"))
+            self.assertTrue(contract["provisional"])
+            self.assertEqual(contract["objective"], "Workspace session")
+            self.assertEqual(contract["allowed_write_scope"], [str(workspace1.resolve()), str(workspace2.resolve())])
 
 
 class AttributionTests(unittest.TestCase):
@@ -129,6 +182,7 @@ class AttributionTests(unittest.TestCase):
     def test_parallel_conversations_resolve_to_own_dirs(self):
         resolved_a = session_dir_for_payload({"conversationId": "conv-A"})
         resolved_b = session_dir_for_payload({"conversationId": "conv-B"})
+        assert resolved_a is not None and resolved_b is not None
         self.assertEqual(resolved_a.resolve(), self.dir_a.resolve())
         self.assertEqual(resolved_b.resolve(), self.dir_b.resolve())
         self.assertNotEqual(resolved_a.resolve(), resolved_b.resolve())
@@ -138,8 +192,10 @@ class AttributionTests(unittest.TestCase):
             conversation_key({"conversationId": "conv-A"}),
             conversation_key({"conversation_id": "conv-A"}),
         )
+        resolved = session_dir_for_payload({"conversation_id": "conv-A"})
+        assert resolved is not None
         self.assertEqual(
-            session_dir_for_payload({"conversation_id": "conv-A"}).resolve(),
+            resolved.resolve(),
             self.dir_a.resolve(),
         )
 
@@ -165,6 +221,7 @@ class AttributionTests(unittest.TestCase):
             {**base, "conversation_id": "conv-A"},
         ):
             envelope, action = antigravity_envelope(payload)
+            assert envelope is not None and action is not None
             self.assertEqual(envelope.conversation_id, "conv-A")
             self.assertEqual(action.kind, "read")
 
@@ -219,6 +276,7 @@ class PostInvocationContractTests(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual(json.loads(result.stdout), {"injectSteps": [], "terminationBehavior": ""})
             key = conversation_key(payload)
+            assert key is not None
             self.assertFalse((workspace / ".gravitas" / "sessions" / key).exists())
 
     def test_corrupt_native_contract_does_not_crash_or_update_state(self):
@@ -306,12 +364,14 @@ class MalformedPayloadTests(unittest.TestCase):
     def test_pre_tool_renamed_tool_stays_visible(self):
         envelope, action = antigravity_envelope(
             {"toolCall": {"name": "edit_file", "args": {"TargetFile": "a.py"}}})
+        assert envelope is not None and action is not None
         self.assertEqual(envelope.tool, "write_to_file")
         self.assertEqual(action.kind, "write")
 
     def test_unknown_tool_never_gated(self):
         envelope, action = antigravity_envelope(
             {"toolCall": {"name": "future_tool_xyz", "args": {}}})
+        assert action is not None
         self.assertEqual(action.kind, "other")
         self.assertEqual(action.mutation, "none")
 
@@ -333,7 +393,9 @@ class MalformedPayloadTests(unittest.TestCase):
             )
 
             self.assertEqual(result.returncode, 0, result.stderr)
-            session = workspace / ".gravitas" / "sessions" / conversation_key(payload)
+            conv_key = conversation_key(payload)
+            assert conv_key is not None
+            session = workspace / ".gravitas" / "sessions" / conv_key
             self.assertFalse((session / "contract.json").exists())
 
 
@@ -356,7 +418,7 @@ class PluginWorkingDirectoryTests(unittest.TestCase):
                 ))
                 state_path = session / "state.json"
                 state = json.loads(state_path.read_text())
-                payload = {"conversationId": "parent", "workspacePaths": [str(workspace)]}
+                payload: dict[str, object] = {"conversationId": "parent", "workspacePaths": [str(workspace)]}
                 if active == "host":
                     payload["fullyIdle"] = False
                 else:
@@ -427,7 +489,9 @@ class PluginWorkingDirectoryTests(unittest.TestCase):
             decision = json.loads(run_script("pre_tool.py", json.dumps(action), plugin, home_root=workspace).stdout)
             self.assertEqual(decision["decision"], "deny")
             self.assertIn("authority", decision["reason"])
-            child_dir = workspace / ".gravitas" / "sessions" / conversation_key(child)
+            child_key = conversation_key(child)
+            assert child_key is not None
+            child_dir = workspace / ".gravitas" / "sessions" / child_key
             child_contract = json.loads((child_dir / "contract.json").read_text())
             child_contract.pop("parent_session")
             (child_dir / "contract.json").write_text(json.dumps(child_contract))
@@ -454,7 +518,9 @@ class PluginWorkingDirectoryTests(unittest.TestCase):
             child = {**base, "conversationId": "child", "lastUserInput": prompt}
             result = run_script("session_start.py", json.dumps(child), plugin, home_root=workspace)
             self.assertEqual(json.loads(result.stdout), {})
-            child_dir = workspace / ".gravitas" / "sessions" / conversation_key(child)
+            child_key = conversation_key(child)
+            assert child_key is not None
+            child_dir = workspace / ".gravitas" / "sessions" / child_key
             self.assertTrue((child_dir / "contract.json").is_file())
             self.assertEqual(json.loads((child_dir / "contract.json").read_text())["mode"], "research")
             self.assertTrue(json.loads((parent / "state.json").read_text())["child_sessions"])
@@ -595,10 +661,14 @@ class EventNameTests(unittest.TestCase):
     def test_hook_event_alias_forms_preserved(self):
         payload = {"toolCall": {"name": "view_file", "args": {}},
                    "hookEventName": "PostToolUse"}
-        self.assertEqual(antigravity_envelope(payload)[0].event, "PostToolUse")
+        envelope, _ = antigravity_envelope(payload)
+        assert envelope is not None
+        self.assertEqual(envelope.event, "PostToolUse")
         payload = {"toolCall": {"name": "view_file", "args": {}},
                    "hookEvent": "PreToolUse"}
-        self.assertEqual(antigravity_envelope(payload)[0].event, "PreToolUse")
+        envelope, _ = antigravity_envelope(payload)
+        assert envelope is not None
+        self.assertEqual(envelope.event, "PreToolUse")
 
     def test_stop_payload_fully_idle_flag(self):
         payload = {"fullyIdle": True, "terminationReason": "NO_TOOL_CALL"}

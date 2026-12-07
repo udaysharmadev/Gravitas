@@ -22,13 +22,20 @@ def ensure_jsonschema_runtime() -> None:
     except ImportError:
         pass
 
-    candidates = [("python", ()), ("py", ("-3",))]
-    if os.name != "nt":
+    candidates: list[tuple[str, tuple[str, ...]]] = []
+    venv = os.environ.get("VIRTUAL_ENV")
+    if venv:
+        venv_python = Path(venv) / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+        if venv_python.is_file():
+            candidates.append((str(venv_python), ()))
+    if os.name == "nt":
+        candidates.extend((("python", ()), ("py", ("-3",))))
+    else:
         candidates.extend((("python3", ()), ("python", ())))
 
     current = Path(sys.executable).resolve()
     for name, prefix in candidates:
-        executable = shutil.which(name)
+        executable = name if Path(name).is_absolute() else shutil.which(name)
         if not executable:
             continue
         try:
