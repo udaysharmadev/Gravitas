@@ -105,7 +105,13 @@ def _opencode_mutation_prefix(path, length: int | None = None) -> tuple[int, str
             return (0, hashlib.sha256(b"").hexdigest()) if length in (None, 0) else None
         if stat.S_ISLNK(item.st_mode) or not stat.S_ISREG(item.st_mode) or item.st_nlink != 1:
             return None
-        flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+        flags = os.O_RDONLY
+        if os.name == "nt":
+            # The CRT otherwise translates CRLF and breaks byte-offset
+            # generations in a JSONL ledger.
+            flags |= getattr(os, "O_BINARY", 0)
+        else:
+            flags |= getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
         descriptor = os.open(path, flags)
         try:
             before = os.fstat(descriptor)
