@@ -38,6 +38,9 @@ python benchmarks/repository_tasks/tier_eval_completeness/reproduce.py evaluate 
 
 To replay the recorded reference-fix evaluation from the pinned archive:
 
+Run these commands from the repository root in an environment with the
+project dependencies installed (for example, `python -m pip install -e .`).
+
 ```bash
 python benchmarks/repository_tasks/tier_eval_completeness/reproduce.py prepare \
   --repo . --workspace /tmp/bf006-reference
