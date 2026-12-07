@@ -1,0 +1,51 @@
+# Gravitas 5.0 release readiness
+
+**Status: draft; no release is approved or published.** This checklist records the release gates for the 5.0 milestone and the evidence needed to close them.
+
+Reviewed against `main` at `6964ed1a798b8f06d484253a8640c3c2d32d24fb` (2026-12-07). For current evidence and limitations, see the [production-readiness board](production-readiness.md) and [implementation status](roadmap/implementation-status.md).
+
+## Version recommendation
+
+`pyproject.toml` currently declares `4.0.0`; the changelog's latest entry is also `4.0.0`. Treat “5.0” as a development milestone until compatibility review is complete. If the final audit confirms backward-compatible additions, recommend `4.1.0` under semantic versioning. Use `5.0.0` only if the release deliberately changes a supported CLI, contract, evidence, or host interface and includes the required migration path. Keep the package version unchanged until a release candidate passes the checklist.
+
+The repository currently has no GitHub Releases entry, and the `v4.0.0` tag lookup returned 404. The previous changelog entry is not, by itself, a verified rollback artifact.
+
+## Go/no-go checklist
+
+- [x] Record the current package version and an unreleased changelog summary.
+- [x] Keep comparative-performance and host-compatibility claims bounded by the evidence on the [readiness board](production-readiness.md).
+- [ ] Review and merge PR #189 only after its completion-gate behavior has passed its required review and checks.
+- [ ] Verify Native hooks, delegated sessions, and completion behavior in a live Antigravity version.
+- [ ] Verify OpenCode V1.18.23 and V1.18.29 in live hosts and determine V2 support.
+- [ ] Run fresh install, upgrade, repeat-install, and uninstall checks on the declared OS/Python/host matrix using the release candidate wheel, sdist, and generated bundle.
+- [ ] Reproduce the pinned BF-006 baseline and valid fixes from the release candidate; retain the environment and artifact hashes.
+- [ ] Complete the registered paired evaluation work (#67, #79, #81) under an explicitly declared model budget, or keep the 5.0 comparative-improvement claim and release milestone open.
+- [ ] Finish the compatibility review and write migration notes for any contract, evidence, CLI, or host-interface changes.
+- [ ] Produce and verify rollback artifacts before tagging: exact source commit, wheel/sdist, and Native bundle with hashes.
+- [ ] Obtain explicit release approval before creating a tag or publishing packages.
+
+Passing unit tests or CI alone does not satisfy the live-host, comparative-evaluation, installation-matrix, or rollback-artifact gates.
+
+## Migration notes
+
+- **Core skill:** the documented project install, update, and remove commands remain in [install.md](install.md). Keep project-specific instructions and back them up before upgrading.
+- **Native plugin:** rebuild the checked-in bundle, install that exact directory, and run `agy plugin validate` and `agy plugin list`. To remove it, run `agy plugin uninstall gravitas-native`.
+- **OpenCode:** run `gravitas init --host opencode` and follow the manual validator workflow; OpenCode does not provide an automatic Stop completion gate.
+- **Python:** the package currently supports Python `>=3.9`. Do not raise the minimum without a separately tested support-policy change.
+- **Session data:** preserve `.gravitas` contracts, evidence ledgers, and anchors when upgrading or rolling back. No release-specific on-disk schema migration is declared here; any schema change must add a tested migration before release.
+
+Use the [migration guide](migration-guide.md) and [host capability reference](hosts.md) for current setup behavior. Confirm their commands against the release candidate before publication.
+
+## Rollback procedure
+
+At release cut, archive the exact source commit, built wheel and sdist, generated Native bundle, dependency versions, and SHA-256 digests. Test reinstalling those artifacts in a clean environment. The previous `4.0.0` changelog entry does not identify a published wheel or bundle, so a release must not rely on it as a rollback target until those artifacts are verified.
+
+If a release regression occurs:
+
+1. Stop further rollout and retain the failing environment, logs, and evidence ledgers.
+2. Disable Native hooks with `agy plugin uninstall gravitas-native` if they are causing unsafe or blocking behavior.
+3. Restore the previously verified package and Native bundle artifacts; restore project configuration from the pre-release backup.
+4. Keep `.gravitas` session records unchanged. Run `gravitas doctor`, validate the restored bundle, and verify retained evidence before resuming work.
+5. Revert the release through a reviewed GitHub revert PR and rerun the release checks. Do not force-push the protected branch.
+
+Do not publish a release until a previous artifact set has been verified as restorable.

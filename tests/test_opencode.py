@@ -16,6 +16,7 @@ ROOT = Path(__file__).parents[1]
 ADAPTER = ROOT / "adapters" / "opencode"
 OPENCODE_V1_FIXTURE = ROOT / "tests" / "fixtures" / "opencode" / "v1.18.23.json"
 OPENCODE_V1_11829_FIXTURE = ROOT / "tests" / "fixtures" / "opencode" / "v1.18.29.json"
+OPENCODE_V2_FIXTURE = ROOT / "tests" / "fixtures" / "opencode" / "v2.2.5.json"
 INTERLEAVED_READS_FIXTURE = ROOT / "tests" / "fixtures" / "opencode" / "interleaved-reads.jsonl"
 MALFORMED_ENVELOPES_FIXTURE = ROOT / "tests" / "fixtures" / "opencode" / "malformed-envelopes.json"
 SLOW_GUARD_FIXTURE = ROOT / "tests" / "fixtures" / "opencode" / "slow-guard.py"
@@ -85,6 +86,29 @@ class InitTests(unittest.TestCase):
             self.assertIn("GRAVITAS-OPENCODE-START", agents_md)
             contract = json.loads((root / ".gravitas" / "opencode-contract.json").read_text())
             self.assertEqual(contract["mode"], "implement")
+
+    def test_init_opencode_selects_pinned_v2_entrypoint(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            result = init_opencode(root, profile="balanced", source_root=ROOT,
+                                   opencode_version="opencode v2.2.5")
+            self.assertTrue(result["ok"], result)
+            self.assertEqual(result["plugin_api"], "v2")
+            installed = root / ".opencode" / "plugins"
+            self.assertEqual((installed / "gravitas.js").read_bytes(),
+                             (ADAPTER / "plugin" / "gravitas-v2.js").read_bytes())
+            self.assertEqual((installed / "gravitas-core.mjs").read_bytes(),
+                             (ADAPTER / "plugin" / "gravitas-core.mjs").read_bytes())
+            self.assertFalse((installed / "gravitas-v2.js").exists())
+
+    def test_init_opencode_rejects_unpinned_v2_without_mutating_project(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            result = init_opencode(root, profile="balanced", source_root=ROOT,
+                                   opencode_version="opencode v2.2.4")
+            self.assertFalse(result["ok"])
+            self.assertIn("unsupported OpenCode version", result["error"])
+            self.assertEqual(list(root.iterdir()), [])
 
     def test_init_is_idempotent_and_non_clobbering(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -606,6 +630,71 @@ class ShimMappingTests(unittest.TestCase):
                         [(row["session"], row["call_id"], row["file"]) for row in rows],
                         [("fixture-session", fixture["before"]["input"]["callID"], "a.py")],
                     )
+
+    def test_versioned_v2_fixture_requires_correlated_completed_read(self):
+        if shutil.which("node") is None:
+            self.skipTest("node not available")
+        if os.name == "nt":
+            self.skipTest("mock executable PATH fixture is Unix-specific")
+        shim = ADAPTER / "plugin" / "gravitas-v2.js"
+        fixture = json.loads(OPENCODE_V2_FIXTURE.read_text(encoding="utf-8"))
+        self.assertEqual(fixture["version"], "2.2.5")
+        self.assertEqual(fixture["api"], "v2")
+        self.assertEqual(fixture["provenance"]["kind"], "source-derived-contract")
+        self.assertIn("packages/plugin/src/promise/tool.ts", fixture["provenance"]["source"])
+        self.assertIn("not a live", fixture["provenance"]["note"])
+        with tempfile.TemporaryDirectory() as directory:
+            (Path(directory) / "a.py").write_text("read content")
+            env, _ = self.install_mock_guard(Path(directory))
+            script = (
+                f"import({json.dumps(shim.as_uri())}).then(async m => {{"
+                f" const fixture={json.dumps(fixture)}; const hooks={{}};"
+                f" await m.default.setup({{location:{{directory:{json.dumps(directory)}}},"
+                " tool:{hook:async(name, callback)=>{hooks[name]=callback;}}});"
+                " const before=hooks['execute.before']; const after=hooks['execute.after'];"
+                " await before(fixture.before); await after(fixture.after);"
+                " await before(fixture.after_error); await after(fixture.after_error);"
+                " await before(fixture.before); await after({...fixture.after,id:'wrong-call'});"
+                " await before(fixture.before); await after({...fixture.after,input:{filePath:'b.py'}});"
+                "}).catch(error=>{console.error(error.stack);process.exitCode=1;});"
+            )
+            result = self.run_node(script, env=env)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            rows = [json.loads(line) for line in
+                    (Path(directory) / ".gravitas" / "opencode-reads.jsonl").read_text().splitlines()]
+            self.assertEqual([(row["session"], row["call_id"], row["file"]) for row in rows],
+                             [("fixture-session", "fixture-call-v225", "a.py")])
+
+    def test_v2_shell_and_patch_aliases_use_guard_and_persist_redacted_intents(self):
+        if shutil.which("node") is None:
+            self.skipTest("node not available")
+        if os.name == "nt":
+            self.skipTest("mock executable PATH fixture is Unix-specific")
+        shim = ADAPTER / "plugin" / "gravitas-v2.js"
+        with tempfile.TemporaryDirectory() as directory:
+            env, guard_log = self.install_mock_guard(Path(directory))
+            script = (
+                f"import({json.dumps(shim.as_uri())}).then(async m => {{"
+                f" const hooks={{}}; await m.default.setup({{location:{{directory:{json.dumps(directory)}}},"
+                " tool:{hook:async(name,callback)=>{hooks[name]=callback;}}});"
+                " await hooks['execute.before']({tool:'shell',sessionID:'s',id:'shell-call',input:{command:'echo token=hidden'}});"
+                " await hooks['execute.after']({tool:'shell',sessionID:'s',id:'shell-call',input:{command:'echo token=hidden'},status:'completed',result:{}});"
+                " await hooks['execute.before']({tool:'patch',sessionID:'s',id:'patch-call',input:{patchText:'*** Begin Patch\\n*** Update File: a.py\\n@@\\n-x\\n+y\\n*** End Patch'}});"
+                " try { await hooks['execute.before']({tool:'custom',sessionID:'s',id:'bad-call',input:{}});"
+                "   throw new Error('unknown V2 tool was allowed'); }"
+                " catch (error) { if (!error.message.includes('unsupported OpenCode V2 tool')) throw error; }"
+                "}).catch(error=>{console.error(error.stack);process.exitCode=1;});"
+            )
+            result = self.run_node(script, env=env)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            rows = [json.loads(line) for line in
+                    (Path(directory) / ".gravitas" / "opencode-completions.jsonl").read_text().splitlines()]
+            self.assertEqual([(row["tool"], row["call_id"]) for row in rows],
+                             [("bash", "shell-call"), ("apply_patch", "patch-call")])
+            self.assertNotIn("hidden", json.dumps(rows[0]["args"]))
+            self.assertEqual(rows[1]["args"]["paths"], ["a.py"])
+            guarded = [json.loads(line) for line in guard_log.read_text().splitlines()]
+            self.assertEqual([row["tool"] for row in guarded], ["run_command", "write_to_file"])
 
     def test_apply_patch_checks_every_add_update_delete_and_move_path(self):
         if shutil.which("node") is None:

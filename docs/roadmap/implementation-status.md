@@ -1,7 +1,7 @@
 # Gravitas 5.0 implementation status
 
-Reviewed against `main` at `ba2f711392fe2bfc00db67d5edc592967219431f`
-(2026-12-06), before this status-document sync. This page is a concise index of
+Reviewed against `main` at `118165b567060d1c1a96a404cba5a031de166ca1`
+(2026-12-07), including PR #188's runtime baseline. This page is a concise index of
 merged scope and evidence still required; issue closure by itself is not a
 release-readiness signal.
 
@@ -40,8 +40,12 @@ release-readiness signal.
   completions.
 - **Live host verification:** native Antigravity behavior; OpenCode V1.18.23
   and V1.18.29 live behavior; V2 compatibility.
-- **Performance:** p50/p95 overhead for hooks, CLI startup, guard, context,
-  ledger, memory, validators, and a large repository.
+- **Performance:** PR #188 records one hosted-runner p50/p95 baseline for CLI
+  startup, read-only guard, PreToolUse, warm context compilation, 1,000-event
+  ledger verification, a no-op validator run, and cold full-repository indexing
+  ([raw Actions run](https://github.com/udaysharmadev/Gravitas/actions/runs/47679210546)).
+  Real validator costs, live-host latency, cross-run variance, and task-level
+  overhead remain unmeasured.
 - **Release-grade benchmark:** real pinned repositories, independently held
   validators, enough paired tasks/runs, retained artifacts, and uncertainty
   analysis.

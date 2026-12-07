@@ -36,7 +36,7 @@ gravitas = "gravitas_cli:main"
 "share/gravitas/skills/gravitas/scripts" = ["skills/gravitas/scripts/*.py", "skills/gravitas/scripts/*.sh"]
 "share/gravitas/schemas" = ["schemas/*.json"]
 "share/gravitas/adapters/opencode/agents" = ["adapters/opencode/agents/*.md"]
-"share/gravitas/adapters/opencode/plugin" = ["adapters/opencode/plugin/*.js"]
+"share/gravitas/adapters/opencode/plugin" = ["adapters/opencode/plugin/*.js", "adapters/opencode/plugin/*.mjs"]
 "share/gravitas/adapters/opencode/permissions" = ["adapters/opencode/permissions/*.json"]
 "share/gravitas/adapters/opencode" = ["adapters/opencode/*.md", "adapters/opencode/*.json"]
 

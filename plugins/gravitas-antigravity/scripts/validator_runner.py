@@ -144,6 +144,21 @@ def git_snapshot(cwd: Path) -> dict:
         return unavailable
 
 
+def opencode_session_key(session_dir: Path, cwd: Path) -> str | None:
+    """Recognize only the canonical per-session OpenCode evidence directory."""
+    try:
+        resolved = Path(session_dir).resolve()
+        sessions = (Path(cwd).resolve() / ".gravitas" / "sessions").resolve()
+        name = resolved.name
+        key = name.removeprefix("opencode-")
+        if (resolved.parent != sessions or not name.startswith("opencode-")
+                or len(key) != 64 or any(char not in "0123456789abcdef" for char in key)):
+            return None
+        return key
+    except OSError:
+        return None
+
+
 def load_contract(session_dir: Path) -> dict:
     path = session_dir / "contract.json"
     if not path.exists():
@@ -242,6 +257,11 @@ def main() -> int:
     if args.native_operation_id and before_snapshot["git_snapshot_status"] != "captured":
         print(json.dumps({"verdict": "FAIL", "evidence_error": "native validation requires a captured Git snapshot"}))
         return 1
+    from gravitas_evidence import capture_opencode_mutation_cursor
+    open_code_key = opencode_session_key(session_dir, cwd)
+    open_code_cursor = (capture_opencode_mutation_cursor(cwd / ".gravitas" / "opencode-completions.jsonl")
+                        if open_code_key is not None else None)
+    open_code_ledger_incomplete = open_code_key is not None and open_code_cursor is None
     rc, out_b, err_b, timed_out, elapsed_ms, leftover_processes = run_bounded(command, cwd, args.timeout)
     after_snapshot = git_snapshot(cwd)
     snapshot_incomplete = "unavailable" in (before_snapshot["git_snapshot_status"], after_snapshot["git_snapshot_status"])
@@ -254,7 +274,7 @@ def main() -> int:
         contract_changed = True
     # Durable output is intentionally digest-only; callers can retain verbose logs elsewhere.
     verdict = "FAIL" if (timed_out or rc != 0 or leftover_processes or contract_changed
-                         or snapshot_incomplete or snapshot_changed) else "PASS"
+                         or snapshot_incomplete or snapshot_changed or open_code_ledger_incomplete) else "PASS"
     record = {
         "source": "validator",
         "validator_id": args.validator_id,
@@ -277,12 +297,18 @@ def main() -> int:
         "duration_ms": elapsed_ms,
         "timed_out": timed_out,
         "leftover_processes": leftover_processes,
+        **({"opencode_session_key": open_code_key,
+            "opencode_mutation_generation": open_code_cursor[0] if open_code_cursor else None,
+            "opencode_mutation_prefix_sha256": open_code_cursor[1] if open_code_cursor else None,
+            "opencode_mutation_ledger_incomplete": open_code_ledger_incomplete}
+           if open_code_key is not None else {}),
         "evidence": f"validator {args.validator_id} " + (
             "timed out" if timed_out else
             f"exited {rc} with background processes" if leftover_processes else f"exited {rc}"
         ) + ("; contract changed or became unreadable" if contract_changed else "")
           + ("; Git snapshot incomplete" if snapshot_incomplete else "")
-          + ("; Git snapshot changed" if snapshot_changed else ""),
+          + ("; Git snapshot changed" if snapshot_changed else "")
+          + ("; OpenCode mutation ledger incomplete" if open_code_ledger_incomplete else ""),
         "verdict": verdict,
         **after_snapshot,
     }
@@ -301,6 +327,8 @@ def main() -> int:
                       "contract_changed": contract_changed,
                       "source_snapshot_changed": snapshot_changed,
                       "source_snapshot_incomplete": snapshot_incomplete,
+                      **({"opencode_mutation_ledger_incomplete": open_code_ledger_incomplete}
+                         if open_code_key is not None else {}),
                       "event_hash": saved["event_hash"]}))
     return 1 if verdict == "FAIL" and rc == 0 else rc
 

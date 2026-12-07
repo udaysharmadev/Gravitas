@@ -22,12 +22,13 @@ disabled. OpenCode's guard is active only when the project plugin and contract
 are installed and the `gravitas` command is on PATH in OpenCode's environment.
 OpenCode has no automatic Stop completion hook, so completion remains manual.
 
-When `.opencode/plugins/gravitas.js` is present, doctor compares its bytes with
-the adapter shim in the selected Gravitas runtime and reports
-`project_opencode_plugin_matches_source`. A stale copy adds the
-`opencode_plugin_stale` action. Doctor does not overwrite project files, and
-`gravitas init` preserves existing copies; review local edits before refreshing
-the shim from the current adapter source.
+When `.opencode/plugins/gravitas.js` is present, doctor selects the V1 or V2
+entrypoint from the isolated OpenCode version probe and compares both that file
+and `gravitas-core.mjs` with the selected Gravitas runtime. It reports
+`project_opencode_plugin_matches_source` and the selected `plugin_api`. A stale
+copy adds the `opencode_plugin_stale` action. Doctor does not overwrite project
+files, and `gravitas init` preserves existing copies; review local edits before
+refreshing the shim or core from the current adapter source.
 
 Host inventory is not a live runtime attestation. An enabled plugin does not
 prove that a running host loaded its hooks or that a model followed the skill.

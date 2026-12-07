@@ -88,5 +88,6 @@ depends on repository settings and is not certified by offline tests.
 
 No Codex CLI/API, live model benchmark, release publication, production
 deployment, or repository-setting change was used. Remaining host validator
-self-staleness, OpenCode payload-version compatibility, child-handoff integrity,
-and real benchmark custody are still tracked in the project review.
+self-staleness and overwritten-argument verification, OpenCode live host
+loading/execution, child-handoff integrity, and real benchmark custody are still
+tracked in the project review.
