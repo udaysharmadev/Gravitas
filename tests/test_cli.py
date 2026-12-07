@@ -223,7 +223,8 @@ class DoctorTests(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as tmp:
             project = Path(tmp)
-            self.assertTrue(init_opencode(project, source_root=ROOT)["ok"])
+            self.assertTrue(init_opencode(project, source_root=ROOT,
+                                          opencode_version="opencode v2.2.5")["ok"])
             with redirect_stdout(io.StringIO()) as out, \
                     patch.object(gravitas_cli, "_probe_cli_version", side_effect=[
                         {"available": False, "version": None, "probe": "not_found"},
@@ -235,6 +236,7 @@ class DoctorTests(unittest.TestCase):
                     patch.object(gravitas_cli.shutil, "which", return_value="/fake/gravitas"):
                 self.assertEqual(gravitas_cli.cmd_doctor(argparse.Namespace(root=tmp)), 0)
             self.assertTrue(json.loads(out.getvalue())["project_opencode_plugin_matches_source"])
+            self.assertEqual(json.loads(out.getvalue())["project_opencode_plugin_api"], "v2")
 
             installed = project / ".opencode" / "plugins" / "gravitas.js"
             installed.write_text(installed.read_text(encoding="utf-8") + "// local copy\n",

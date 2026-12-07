@@ -8,6 +8,7 @@ overwritten (reported as skipped).
 from __future__ import annotations
 
 import json
+import re
 import shutil
 from pathlib import Path
 
@@ -95,11 +96,33 @@ def _ensure_agents_block(agents_md: Path, snippet: str, installed: list, skipped
     installed.append(str(agents_md))
 
 
-def init_opencode(root: Path, *, profile: str = "balanced", source_root: Path) -> dict:
+def opencode_plugin_api(version: str | None) -> str:
+    """Select only OpenCode hook contracts pinned by repository fixtures."""
+    if not version:
+        return "v1"
+    match = re.search(r"\bv?(\d+)\.(\d+)(?:\.(\d+))?", version)
+    if not match:
+        return "unsupported"
+    major, minor, patch = (int(part or 0) for part in match.groups())
+    if major == 1:
+        return "v1"
+    if major == 2 and (minor, patch) >= (2, 5):
+        return "v2"
+    return "unsupported"
+
+
+def init_opencode(root: Path, *, profile: str = "balanced", source_root: Path,
+                  opencode_version: str | None = None) -> dict:
     """Install OpenCode support into a project directory."""
     root = Path(root).resolve()
     source_root = Path(source_root).resolve()
     adapter = source_root / "adapters" / "opencode"
+    plugin_api = opencode_plugin_api(opencode_version)
+    if plugin_api == "unsupported":
+        return {"ok": False, "error": f"unsupported OpenCode version: {opencode_version}; supported plugin contracts are V1 and V2.2.5+",
+                "installed": [], "skipped": [], "warnings": []}
+    plugin_source = adapter / "plugin" / ("gravitas-v2.js" if plugin_api == "v2" else "gravitas.js")
+    plugin_core = adapter / "plugin" / "gravitas-core.mjs"
     installed: list[str] = []
     skipped: list[str] = []
     warnings: list[str] = []
@@ -115,7 +138,8 @@ def init_opencode(root: Path, *, profile: str = "balanced", source_root: Path) -
     except (OSError, json.JSONDecodeError) as error:
         return {"ok": False, "error": f"profile {profile} unreadable: {error}",
                 "installed": [], "skipped": [], "warnings": []}
-    for required in (adapter / "AGENTS-snippet.md", adapter / "contract-template.json"):
+    for required in (adapter / "AGENTS-snippet.md", adapter / "contract-template.json",
+                     plugin_source, plugin_core):
         if not required.exists():
             return {"ok": False, "error": f"adapter template missing: {required.name}",
                     "installed": [], "skipped": [], "warnings": []}
@@ -128,7 +152,21 @@ def init_opencode(root: Path, *, profile: str = "balanced", source_root: Path) -
         _copy_tree(skill_src, root / ".agents" / "skills" / skill,
                    installed, skipped)
     _copy_tree(adapter / "agents", root / ".opencode" / "agents", installed, skipped)
-    _copy_tree(adapter / "plugin", root / ".opencode" / "plugins", installed, skipped)
+    plugin_dir = root / ".opencode" / "plugins"
+    for source, name in ((plugin_source, "gravitas.js"), (plugin_core, "gravitas-core.mjs")):
+        target = plugin_dir / name
+        if target.exists():
+            skipped.append(str(target))
+            try:
+                if target.read_bytes() != source.read_bytes():
+                    warnings.append(f"{target} exists and differs from the selected {plugin_api} adapter; "
+                                    "left untouched. Review local edits before refreshing it.")
+            except OSError:
+                warnings.append(f"{target} could not be compared with the selected adapter; left untouched.")
+            continue
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(source, target)
+        installed.append(str(target))
 
     fragment.pop("$schema", None)
     json_target = root / "opencode.json"
@@ -168,6 +206,7 @@ def init_opencode(root: Path, *, profile: str = "balanced", source_root: Path) -
     # validator to acceptance criteria is a task decision, not scaffolding.
     ecosystem = detect_ecosystem(root)
     return {"ok": True, "host": "opencode", "profile": profile,
+            "plugin_api": plugin_api,
             "root": str(root), "installed": installed, "skipped": skipped,
             "detected_validators": [v["id"] for v in ecosystem["validators"]],
             "detected_ci": ecosystem["ci"], "warnings": warnings}

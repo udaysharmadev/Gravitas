@@ -1,0 +1,50 @@
+{
+  "version": "2.2.5",
+  "api": "v2",
+  "provenance": {
+    "kind": "source-derived-contract",
+    "source": "https://github.com/anomalyco/opencode/blob/v2.2.5/packages/plugin/src/promise/tool.ts#L33-L58",
+    "plugin_source": "https://github.com/anomalyco/opencode/blob/v2.2.5/packages/plugin/src/promise/plugin.ts#L59-L68",
+    "note": "Static API type inspection; not a live OpenCode payload observation."
+  },
+  "before": {
+    "tool": "read",
+    "sessionID": "fixture-session",
+    "agent": "build",
+    "messageID": "fixture-message-v225",
+    "id": "fixture-call-v225",
+    "input": {
+      "filePath": "a.py"
+    }
+  },
+  "after": {
+    "tool": "read",
+    "sessionID": "fixture-session",
+    "agent": "build",
+    "messageID": "fixture-message-v225",
+    "id": "fixture-call-v225",
+    "input": {
+      "filePath": "a.py"
+    },
+    "status": "completed",
+    "result": {
+      "output": "read content",
+      "content": "read content",
+      "metadata": {}
+    }
+  },
+  "after_error": {
+    "tool": "read",
+    "sessionID": "fixture-session",
+    "agent": "build",
+    "messageID": "fixture-message-v225",
+    "id": "fixture-error-v225",
+    "input": {
+      "filePath": "a.py"
+    },
+    "status": "error",
+    "error": {
+      "message": "read failed"
+    }
+  }
+}
