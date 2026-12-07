@@ -2,7 +2,7 @@
 
 **Status: draft; no release is approved or published.** This checklist records the release gates for the 5.0 milestone and the evidence needed to close them.
 
-Reviewed against `main` at `371cb94eb6ad0ae9188cfdfeefad23ab65bf6333` (2026-12-07). For current evidence and limitations, see the [production-readiness board](production-readiness.md) and [implementation status](roadmap/implementation-status.md).
+Reviewed against `main` at `561525c3a08ffadc4629d1b63a42e157b0637092` (2026-12-07). For current evidence and limitations, see the [production-readiness board](production-readiness.md) and [implementation status](roadmap/implementation-status.md).
 
 ## Version recommendation
 
@@ -17,11 +17,11 @@ The repository currently has no GitHub Releases entry or final `v4.0.0` tag; onl
 - [x] PR #189's completion-gate behavior passed review and required checks; it merged to `main` as `11cf1376ea1e248a2c336be2c1fa2fa4bc6c702d`.
 - [ ] Verify Native hooks, delegated sessions, and completion behavior in a live Antigravity version.
 - [ ] Verify OpenCode V1.18.23 and V1.18.29 in live hosts. A local OpenCode 2.2.5 CLI smoke confirmed one successful read hook through a loopback mock provider; mutation, denial, error, and real-provider behavior remain unverified.
-- [ ] Run fresh install, upgrade, repeat-install, and uninstall checks on the declared OS/Python/host matrix using the release candidate wheel, sdist, and generated bundle. A current-source bundle passed isolated install, repeat-install, and uninstall on agy 1.4.9; the release-candidate matrix remains pending.
+- [ ] Run fresh install, upgrade, repeat-install, and uninstall checks on the declared OS/Python/host matrix using the release candidate wheel, sdist, and generated bundle. A current-source bundle passed isolated install, repeat-install, and uninstall on agy 1.4.9. The current-source `4.0.0` wheel and sdist from `561525c3a08ffadc4629d1b63a42e157b0637092` also installed in separate clean Python 3.14.6 macOS arm64 virtual environments; OpenCode init and doctor passed. This does not cover an upgrade, repeat install, uninstall, or the release-candidate matrix; see the [production-readiness evidence](production-readiness.md#verification-boundaries).
 - [ ] Reproduce the pinned BF-006 baseline and known valid fix from the release candidate; retain the environment and artifact hashes. Current-source offline evaluation reproduced the baseline failures and a scoped reference fix passing all four criteria, with its episode retained under the task.
 - [ ] Complete the registered paired evaluation work (#67, #79, #81) under an explicitly declared model budget, or keep the 5.0 comparative-improvement claim and release milestone open.
 - [x] Compare the supported CLI, contract, evidence, host, and Python interfaces with `v4.0.0-rc.1`; document the evidence-format compatibility boundary and session migration path in the [migration guide](migration-guide.md).
-- [ ] Produce and verify rollback artifacts before tagging: exact source commit, wheel/sdist, and Native bundle with hashes.
+- [ ] Produce and verify rollback artifacts before tagging: exact source commit, wheel/sdist, and Native bundle with hashes. The local current-source package hashes are recorded in the readiness board, but the temporary artifacts are not archived as a restorable rollback set.
 - [ ] Obtain explicit release approval before creating a tag or publishing packages.
 
 Passing unit tests or CI alone does not satisfy the live-host, comparative-evaluation, installation-matrix, or rollback-artifact gates.
