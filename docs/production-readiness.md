@@ -1,8 +1,9 @@
 # GRAVITAS production-readiness gates
 
-Last reviewed: **2026-12-07** (runtime overhead baseline and release evidence). This board distinguishes locally verified properties from release
-readiness. The review base is `main` at
-`371cb94eb6ad0ae9188cfdfeefad23ab65bf6333`; the runtime baseline includes
+Last reviewed: **2026-12-07** (runtime overhead baseline, migration, and
+current-source package install smoke). This board distinguishes locally
+verified properties from release readiness. The review base is `main` at
+`561525c3a08ffadc4629d1b63a42e157b0637092`; the runtime baseline includes
 PR #189's changes at `11cf1376ea1e248a2c336be2c1fa2fa4bc6c702d`. This board
 records implementation and evidence boundaries, not release approval.
 It includes PRs
@@ -21,7 +22,8 @@ It includes PRs
 [#189](https://github.com/udaysharmadev/Gravitas/pull/189),
 [#192](https://github.com/udaysharmadev/Gravitas/pull/192), and
 [#193](https://github.com/udaysharmadev/Gravitas/pull/193), and
-[#196](https://github.com/udaysharmadev/Gravitas/pull/196). The source-linked
+[#196](https://github.com/udaysharmadev/Gravitas/pull/196), and
+[#197](https://github.com/udaysharmadev/Gravitas/pull/197). The source-linked
 research includes [the project review](project-review-2026-11-03.md), the
 [5.0 system audit](research/gravitas-next-generation.md), and the
 [pre-push validation](prepush-validation-2026-11-03.md).
@@ -38,7 +40,7 @@ research includes [the project review](project-review-2026-11-03.md), the
 | Full host lifecycle | PARTIAL | Local native validator intent/run/PostToolUse ordering, async-shell reconciliation, and OpenCode mutation-generation freshness are tested. Fixtures pin malformed and aliased payloads, interleaved OpenCode sessions, slow-guard denial, uninitialized sessions, and stale installed-shim detection (`tests/test_adapter.py`, `tests/test_opencode.py`, `tests/test_lifecycle.py`, `tests/test_cli.py`; `gravitas doctor`). A local OpenCode 2.2.5 mock-provider smoke completed one read call and recorded its correlated evidence; it was not a live model trajectory. Overwritten-argument behavior and delegated scheduling still need live Antigravity verification. |
 | OpenCode adapter | PARTIAL | Local V1.18.23 executable fixtures, V1.18.29 source-derived signatures, and a V2.2.5 source-derived event fixture cover call-correlated reads, mutation guards, fail-closed unknown tools, and session-scoped validator freshness ordered by a mutation-generation cursor. The installed OpenCode 2.2.5 CLI loaded the V2 shim in an isolated project and completed a `read README.md` tool call through a loopback mock provider; `.gravitas/opencode-reads.jsonl` contained the matching session/call IDs and file digest. This verifies only that successful read path, not a real model/provider, mutation/denial/error events, V1 live behavior, or an automatic Stop completion gate. |
 | Delegated child handoff | TESTED / PARTIAL | Local hook tests cover scope intersection, parent validator inheritance, anchored evidence handoff, sibling conflict downgrade, registration cancellation, deadlines, and active-work stop blocking. Cancellation revokes future hook authority but cannot stop host-owned processes. Live Antigravity scheduling and process behavior remain unverified. |
-| Wheel/sdist installation | TESTED / PARTIAL | Fresh-venv and actual disposable user installs pass installed-mode and external-workspace init checks. Cross-platform installation coverage remains incomplete. |
+| Wheel/sdist installation | TESTED / PARTIAL | At main `561525c3`, the `4.0.0` wheel and sdist were built from the same source revision, then installed separately with dependencies in clean Python 3.14.6 macOS arm64 virtual environments. Each installed CLI initialized an external OpenCode project and `doctor` reported `mode: installed`, required runtime assets present, plugin source parity, and `ready_with_limitations`. This adds one current-source install path; upgrade/repeat/uninstall and the release-candidate OS/Python/host matrix remain open. |
 | Python/platform support | PARTIAL | Package preserves Python >=3.9; CI covers Ubuntu 3.9/3.12/3.14 with Node 22 and the Windows portability suite (PR #122). These runs validate tested paths, not every supported host/OS combination. Python 3.9 is upstream end-of-life. |
 | Benchmark outcome integrity | TESTED | Failed checkpoints and mandatory validators prevent a solve; contradictory components and duplicate criteria are rejected. PR #126 also makes tier/trigger evaluators require complete, unique, correctly typed inputs and enforces thresholds. PR #128 hardens the legacy trace scorer; it remains outside release scoring. |
 | Licensed repository fixture | TESTED / DEVELOPMENT | BF-006 pins an MIT-licensed revision, maps four success criteria to named validators, and keeps its hidden validator outside the solver worktree. The baseline reproduction fails AC-001..003 and passes the regression check; a candidate based on the historical fix changes only the declared target and passes all four validators. Both schema-valid episodes are retained. This is a deterministic development fixture, not a secret holdout or model comparison. See [BF-006 task](../benchmarks/repository_tasks/tier_eval_completeness/README.md), [baseline episode](../benchmarks/repository_tasks/tier_eval_completeness/baseline-episode.json), and [known-valid-fix episode](../benchmarks/repository_tasks/tier_eval_completeness/known-valid-fix-episode.json). |
@@ -71,6 +73,19 @@ sandbox, or a statistically valid model comparison. Native bundle/source
 parity is checked by `tests/test_bundle_manifest.py`. Tests create temporary
 local repositories/files and mock provider calls; no paid inference is
 needed.
+
+On 2026-12-07, current main `561525c3a08ffadc4629d1b63a42e157b0637092`
+also passed a local package exercise: `python -m build --wheel --sdist`
+produced a wheel (`SHA-256`
+`690d538bc3f8984da7607d737d94064965394b33b73f007ff5c9740ebb4a2752`) and
+sdist (`SHA-256`
+`d72cfa4ebfd88579ecae7668a8782b60bc8ba056bc905805cf103898279f6011`). The
+wheel and sdist were installed in separate clean Python 3.14.6 macOS arm64
+virtual environments; `gravitas init --host opencode` returned `ok: true`
+and `gravitas doctor` reported installed mode with the expected capability
+limitations. These temporary current-source artifacts are not a release
+candidate or an archived rollback set, and the run does not cover an upgrade,
+repeat install, uninstall, or other OS/Python/host combinations.
 
 PR #154 also has fresh post-merge evidence on main commit 35b8b15: its
 contract-bound session recorded the OpenCode fixture test, documentation
