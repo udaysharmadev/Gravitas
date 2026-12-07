@@ -6,6 +6,7 @@ import argparse
 import json
 import os
 import platform
+import shutil
 import statistics
 import subprocess
 import sys
@@ -64,10 +65,11 @@ def measure(operation, samples: int, warmups: int) -> list[float]:
     return values
 
 
-def checked_process(command: list[str], *, cwd: Path, input_text: str | None = None) -> str:
+def checked_process(command: list[str], *, cwd: Path, input_text: str | None = None,
+                    env: dict | None = None) -> str:
     result = subprocess.run(
         command, cwd=cwd, input=input_text, text=True, capture_output=True,
-        check=False, timeout=60,
+        check=False, timeout=60, env=env,
     )
     if result.returncode:
         output = result.stderr or result.stdout
@@ -85,10 +87,12 @@ def make_fixture(parent: Path) -> tuple[Path, Path]:
     session = root / ".gravitas" / "sessions" / "baseline"
     session.mkdir(parents=True)
     contract = {
+        "task_id": "runtime-overhead-fixture",
+        "session_key": "baseline",
         "mode": "implement",
-        "objective": "Measure deterministic context compilation",
-        "acceptance_criteria": [{"id": "AC-001", "statement": "Compile context"}],
-        "validators": [],
+        "objective": "Measure deterministic runtime paths",
+        "acceptance_criteria": [{"id": "AC-001", "statement": "Run the no-op diagnostic validator"}],
+        "validators": [{"id": "VAL-001", "command": [sys.executable, "-c", "pass"]}],
     }
     (session / "contract.json").write_text(json.dumps(contract), encoding="utf-8")
     (session / "state.json").write_text(
@@ -152,6 +156,57 @@ def run_diagnostic(args: argparse.Namespace) -> dict:
                 fixture, session, ["src/module_0.py"], "target", 12000, 3000
             )
 
+        guard_payload = json.dumps({
+            "tool": "view_file",
+            "args": {"AbsolutePath": str(fixture / "src" / "module_0.py")},
+            "workspace_roots": [str(fixture)],
+            "host": "antigravity",
+        })
+        def run_guard() -> None:
+            output = checked_process(
+                [sys.executable, str(ROOT / "gravitas_cli.py"), "guard",
+                 "--envelope", guard_payload,
+                 "--contract", str(session / "contract.json")],
+                cwd=fixture,
+            )
+            if json.loads(output).get("decision") != "allow":
+                raise RuntimeError(f"read-only guard decision failed: {output[:500]}")
+
+        timings["guard_read_decision"] = summarize_samples(
+            measure(run_guard, args.samples, args.warmups)
+        )
+
+        home = Path(temporary) / "diagnostic-home"
+        home.mkdir()
+        validator_env = os.environ.copy()
+        validator_env["HOME"] = str(home)
+        validator_env["USERPROFILE"] = str(home)
+        validator_sessions = []
+        for index in range(args.samples + args.warmups):
+            trial = fixture / ".gravitas" / "sessions" / f"validator-{index:03d}"
+            shutil.copytree(session, trial)
+            trial_contract_path = trial / "contract.json"
+            trial_contract = json.loads(trial_contract_path.read_text(encoding="utf-8"))
+            trial_contract["session_key"] = trial.name
+            trial_contract_path.write_text(json.dumps(trial_contract), encoding="utf-8")
+            validator_sessions.append(trial)
+        session_iterator = iter(validator_sessions)
+        def run_noop_validator() -> None:
+            trial = next(session_iterator)
+            output = checked_process(
+                [sys.executable, str(SCRIPTS / "validator_runner.py"),
+                 "--session-dir", str(trial), "--validator-id", "VAL-001",
+                 "--criterion-id", "AC-001", "--cwd", str(fixture),
+                 "--", sys.executable, "-c", "pass"],
+                cwd=fixture, env=validator_env,
+            )
+            if json.loads(output).get("verdict") != "PASS":
+                raise RuntimeError(f"no-op validator did not PASS: {output[:500]}")
+
+        timings["noop_validator"] = summarize_samples(
+            measure(run_noop_validator, args.samples, args.warmups)
+        )
+
         context_result = compile_fixture_context()
         if context_result.get("status") != "ok":
             raise RuntimeError(
@@ -202,6 +257,8 @@ def run_diagnostic(args: argparse.Namespace) -> dict:
             "repository_index_samples": args.large_repo_samples,
             "ledger_events": 1000,
             "fixture_source_files": 24,
+            "guard_action": "read-only view_file policy decision",
+            "validator_command": "no-op; includes runner startup, snapshot checks, and evidence append",
             "context_status": context_result.get("status"),
             "peak_context_compile_bytes": peak_bytes,
             "timing_unit": "milliseconds",
@@ -210,7 +267,8 @@ def run_diagnostic(args: argparse.Namespace) -> dict:
         "metrics": timings,
         "limits": [
             "CI runner measurements are diagnostic, not paired task-quality evaluation.",
-            "This baseline does not measure live Antigravity or OpenCode host overhead.",
+            "Validator latency uses a no-op command; real task validators have different costs.",
+            "This baseline does not measure live Antigravity or OpenCode host overhead or cross-runner variance.",
             "Full repository indexing is cold per sample; context compilation reuses a fixture index.",
         ],
     }
