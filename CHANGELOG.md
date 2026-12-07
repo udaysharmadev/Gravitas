@@ -2,6 +2,18 @@
 
 All notable user-facing changes to Gravitas are documented here.
 
+## Unreleased — 5.0 readiness milestone
+
+This is a summary of merged development work, not a release. The package version remains `4.0.0`; no `5.0.0` version or release is published.
+
+- Added task-conditioned repository context, progressive disclosure, durable task reminders, and bounded failure-guided recovery.
+- Added impact-aware verification, validator-bound completion receipts, and stricter freshness and benchmark-integrity checks.
+- Added bounded Antigravity child-session contracts and evidence handoff, plus OpenCode V1 lifecycle fixtures.
+- Added the pinned, MIT-licensed BF-006 repository development fixture and offline candidate-tournament diagnostics.
+- Recorded provider-free runtime-overhead measurements. They do not establish model-quality gains, task-level savings, or live-host performance.
+
+See the [5.0 release-readiness checklist](docs/release-readiness.md) for migration guidance, open gates, and rollback steps.
+
 ## 4.0.0 — 2026-09-11
 
 - Added a portable Agent Skill and optional Antigravity runtime.
