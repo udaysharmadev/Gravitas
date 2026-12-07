@@ -1,6 +1,6 @@
 # Gravitas 5.0 implementation status
 
-Reviewed against `main` at `f808a98df26780a5051105c8c5c94456b5100bf1`
+Reviewed against `main` at `371cb94eb6ad0ae9188cfdfeefad23ab65bf6333`
 (2026-12-07), including PR #188's runtime baseline, PR #189's provisional
 session fixes, PR #192's versioned OpenCode V2 lifecycle, and PR #193's
 mutation-generation freshness checks. This page is a concise index of

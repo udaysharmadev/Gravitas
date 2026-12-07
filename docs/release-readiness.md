@@ -2,13 +2,13 @@
 
 **Status: draft; no release is approved or published.** This checklist records the release gates for the 5.0 milestone and the evidence needed to close them.
 
-Reviewed against `main` at `f808a98df26780a5051105c8c5c94456b5100bf1` (2026-12-07). For current evidence and limitations, see the [production-readiness board](production-readiness.md) and [implementation status](roadmap/implementation-status.md).
+Reviewed against `main` at `371cb94eb6ad0ae9188cfdfeefad23ab65bf6333` (2026-12-07). For current evidence and limitations, see the [production-readiness board](production-readiness.md) and [implementation status](roadmap/implementation-status.md).
 
 ## Version recommendation
 
-`pyproject.toml` currently declares `4.0.0`; the changelog's latest entry is also `4.0.0`. Treat “5.0” as a development milestone until compatibility review is complete. If the final audit confirms backward-compatible additions, recommend `4.1.0` under semantic versioning. Use `5.0.0` only if the release deliberately changes a supported CLI, contract, evidence, or host interface and includes the required migration path. Keep the package version unchanged until a release candidate passes the checklist.
+`pyproject.toml` currently declares `4.0.0`; the changelog's latest release entry is also `4.0.0`. The compatibility review against `v4.0.0-rc.1` found a stricter completion-evidence contract: old validator PASS records without current command, contract, and source-snapshot bindings are not completion-grade after upgrade. The session migration path is documented below. This is a deliberate evidence-interface change, so recommend `5.0.0` for the eventual release. Keep the package version unchanged until a release candidate passes the checklist.
 
-The repository currently has no GitHub Releases entry, and the `v4.0.0` tag lookup returned 404. The previous changelog entry is not, by itself, a verified rollback artifact.
+The repository currently has no GitHub Releases entry or final `v4.0.0` tag; only `v4.0.0-rc.1` is tagged. The previous changelog entry is not, by itself, a verified rollback artifact.
 
 ## Go/no-go checklist
 
@@ -20,7 +20,7 @@ The repository currently has no GitHub Releases entry, and the `v4.0.0` tag look
 - [ ] Run fresh install, upgrade, repeat-install, and uninstall checks on the declared OS/Python/host matrix using the release candidate wheel, sdist, and generated bundle. A current-source bundle passed isolated install, repeat-install, and uninstall on agy 1.4.9; the release-candidate matrix remains pending.
 - [ ] Reproduce the pinned BF-006 baseline and known valid fix from the release candidate; retain the environment and artifact hashes. Current-source offline evaluation reproduced the baseline failures and a scoped reference fix passing all four criteria, with its episode retained under the task.
 - [ ] Complete the registered paired evaluation work (#67, #79, #81) under an explicitly declared model budget, or keep the 5.0 comparative-improvement claim and release milestone open.
-- [ ] Finish the compatibility review and write migration notes for any contract, evidence, CLI, or host-interface changes.
+- [x] Compare the supported CLI, contract, evidence, host, and Python interfaces with `v4.0.0-rc.1`; document the evidence-format compatibility boundary and session migration path in the [migration guide](migration-guide.md).
 - [ ] Produce and verify rollback artifacts before tagging: exact source commit, wheel/sdist, and Native bundle with hashes.
 - [ ] Obtain explicit release approval before creating a tag or publishing packages.
 
@@ -32,7 +32,7 @@ Passing unit tests or CI alone does not satisfy the live-host, comparative-evalu
 - **Native plugin:** rebuild the checked-in bundle, install that exact directory, and run `agy plugin validate` and `agy plugin list`. To remove it, run `agy plugin uninstall gravitas-native`.
 - **OpenCode:** run `gravitas init --host opencode` and follow the manual validator workflow; OpenCode does not provide an automatic Stop completion gate.
 - **Python:** the package currently supports Python `>=3.9`. Do not raise the minimum without a separately tested support-policy change.
-- **Session data:** preserve `.gravitas` contracts, evidence ledgers, and anchors when upgrading or rolling back. No release-specific on-disk schema migration is declared here; any schema change must add a tested migration before release.
+- **Session data:** back up `.gravitas`, then run `gravitas migrate --root <project>` for safe legacy session-contract conversions. Keep old ledgers, but rerun required validators because historical PASS records do not satisfy the current completion-evidence contract. See the [migration guide](migration-guide.md).
 
 Use the [migration guide](migration-guide.md) and [host capability reference](hosts.md) for current setup behavior. Confirm their commands against the release candidate before publication.
 

@@ -178,11 +178,95 @@ class MigrateTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp) / ".gravitas" / "sessions" / "odd"
             base.mkdir(parents=True)
-            (base / "contract.json").write_text(json.dumps({"mode": "yolo"}))
+            (base / "contract.json").write_text(json.dumps({"mode": ["malformed"]}))
             result = cli("migrate", "--root", tmp, cwd=ROOT)
             self.assertEqual(result.returncode, 0, result.stderr)
             output = json.loads(result.stdout)
             self.assertTrue(output["issues"])
+
+    def test_safe_legacy_validator_command_migrated_to_argv(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp) / ".gravitas" / "sessions" / "old"
+            base.mkdir(parents=True)
+            path = base / "contract.json"
+            path.write_text(json.dumps({
+                "mode": "implement", "objective": "x",
+                "acceptance_criteria": [{"id": "AC-1", "statement": "y"}],
+                "validators": [{"id": "VAL-001", "command": "python -c \"print('hello world')\""}],
+            }))
+
+            result = cli("migrate", "--root", tmp, cwd=ROOT)
+
+            self.assertEqual(result.returncode, 0, result.stderr)
+            output = json.loads(result.stdout)
+            contract = json.loads(path.read_text())
+            self.assertEqual(contract["validators"][0]["command"], [
+                "python", "-c", "print('hello world')",
+            ])
+            self.assertEqual(output["migrated"][0]["changes"], [
+                {"validator_command": "VAL-001: string -> argv"},
+            ])
+            self.assertFalse(output["issues"])
+
+    def test_legacy_shell_command_reported_without_rewriting_contract(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp) / ".gravitas" / "sessions" / "old"
+            base.mkdir(parents=True)
+            path = base / "contract.json"
+            original = json.dumps({
+                "mode": "implement", "objective": "x",
+                "acceptance_criteria": [{"id": "AC-1", "statement": "y"}],
+                "validators": [{"id": "VAL-001", "command": "pytest -q && echo done"}],
+            })
+            path.write_text(original)
+
+            result = cli("migrate", "--root", tmp, cwd=ROOT)
+
+            self.assertEqual(result.returncode, 0, result.stderr)
+            output = json.loads(result.stdout)
+            self.assertEqual(path.read_text(), original)
+            self.assertFalse(output["migrated"])
+            self.assertIn("shell operators", output["issues"][0]["issue"])
+
+    def test_legacy_shell_expansion_reported_without_rewriting_contract(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp) / ".gravitas" / "sessions" / "old"
+            base.mkdir(parents=True)
+            path = base / "contract.json"
+            original = json.dumps({
+                "mode": "implement", "objective": "x",
+                "acceptance_criteria": [{"id": "AC-1", "statement": "y"}],
+                "validators": [{"id": "VAL-001", "command": "pytest $TEST_ARGS"}],
+            })
+            path.write_text(original)
+
+            result = cli("migrate", "--root", tmp, cwd=ROOT)
+
+            self.assertEqual(result.returncode, 0, result.stderr)
+            output = json.loads(result.stdout)
+            self.assertEqual(path.read_text(), original)
+            self.assertFalse(output["migrated"])
+            self.assertIn("shell expansion", output["issues"][0]["issue"])
+
+    def test_legacy_windows_path_reported_without_rewriting_contract(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp) / ".gravitas" / "sessions" / "old"
+            base.mkdir(parents=True)
+            path = base / "contract.json"
+            original = json.dumps({
+                "mode": "implement", "objective": "x",
+                "acceptance_criteria": [{"id": "AC-1", "statement": "y"}],
+                "validators": [{"id": "VAL-001", "command": r"python C:\tests\test.py"}],
+            })
+            path.write_text(original)
+
+            result = cli("migrate", "--root", tmp, cwd=ROOT)
+
+            self.assertEqual(result.returncode, 0, result.stderr)
+            output = json.loads(result.stdout)
+            self.assertEqual(path.read_text(), original)
+            self.assertFalse(output["migrated"])
+            self.assertIn("escaping", output["issues"][0]["issue"])
 
 
 class UpdateTests(unittest.TestCase):

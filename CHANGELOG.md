@@ -9,7 +9,8 @@ This is a summary of merged development work, not a release. The package version
 - Added task-conditioned repository context, progressive disclosure, durable task reminders, and bounded failure-guided recovery.
 - Added impact-aware verification, validator-bound completion receipts, and stricter freshness and benchmark-integrity checks.
 - Added bounded Antigravity child-session contracts and evidence handoff, plus OpenCode V1 lifecycle fixtures.
-- Added the pinned, MIT-licensed BF-006 repository development fixture and offline candidate-tournament diagnostics.
+- Added the pinned, MIT-licensed BF-006 repository development fixture, a replayable known-valid reference episode, and offline candidate-tournament diagnostics.
+- Added safe migration of shell-free legacy validator commands to argv arrays; commands requiring shell interpretation remain flagged for manual migration.
 - Recorded provider-free runtime-overhead measurements. They do not establish model-quality gains, task-level savings, or live-host performance.
 
 See the [5.0 release-readiness checklist](docs/release-readiness.md) for migration guidance, open gates, and rollback steps.
