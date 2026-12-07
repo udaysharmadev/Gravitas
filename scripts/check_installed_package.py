@@ -63,7 +63,8 @@ def check_install() -> dict:
             raise RuntimeError(f"OpenCode init failed: {result!r}")
         for relative in (
             ".agents/skills/gravitas/SKILL.md", ".agents/skills/gravitas-highstakes/SKILL.md",
-            ".opencode/plugins/gravitas.js", ".gravitas/opencode-contract.json", "AGENTS.md",
+            ".opencode/plugins/gravitas.js", ".opencode/plugins/gravitas-core.mjs",
+            ".gravitas/opencode-contract.json", "AGENTS.md",
         ):
             if not (project / relative).is_file():
                 raise RuntimeError(f"installed init omitted {relative}")

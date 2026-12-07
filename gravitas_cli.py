@@ -67,13 +67,20 @@ def sessions(root: Path) -> list[Path]:
     return sorted((path for path in directory.iterdir() if path.is_dir()), key=lambda path: path.stat().st_mtime, reverse=True) if directory.exists() else []
 
 
-def _opencode_plugin_matches_source(project: Path, source: Path) -> bool | None:
-    """Compare an installed project shim with the adapter source when present."""
+def _opencode_plugin_matches_source(project: Path, source: Path,
+                                    core_source: Path | None = None) -> bool | None:
+    """Compare the installed entrypoint and optional shared core with source."""
     installed = project / ".opencode" / "plugins" / "gravitas.js"
     if not installed.is_file() or not source.is_file():
         return None
     try:
-        return hashlib.sha256(installed.read_bytes()).digest() == hashlib.sha256(source.read_bytes()).digest()
+        matches = hashlib.sha256(installed.read_bytes()).digest() == hashlib.sha256(source.read_bytes()).digest()
+        if core_source is None:
+            return matches
+        installed_core = project / ".opencode" / "plugins" / "gravitas-core.mjs"
+        if not installed_core.is_file() or not core_source.is_file():
+            return False
+        return matches and hashlib.sha256(installed_core.read_bytes()).digest() == hashlib.sha256(core_source.read_bytes()).digest()
     except OSError:
         return None
 
@@ -88,6 +95,10 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     project = Path(getattr(args, "root", ".")).resolve()
     native = ROOT / "plugins" / "gravitas-antigravity"
     adapter = ROOT / "adapters" / "opencode"
+    antigravity_cli = _probe_cli_version("agy")
+    opencode_cli = _probe_cli_version("opencode")
+    from gravitas_init import opencode_plugin_api
+    plugin_api = opencode_plugin_api(opencode_cli["version"]) if opencode_cli["probe"] == "ok" else None
     checks = {
         "mode": runtime_mode(),
         "runtime_root": str(ROOT),
@@ -111,6 +122,7 @@ def cmd_doctor(args: argparse.Namespace) -> int:
         "project_opencode_contract": (project / ".gravitas" / "opencode-contract.json").is_file(),
         "project_opencode_skill": (project / ".agents" / "skills" / "gravitas" / "SKILL.md").is_file(),
         "project_opencode_plugin": (project / ".opencode" / "plugins" / "gravitas.js").is_file(),
+        "project_opencode_plugin_core": (project / ".opencode" / "plugins" / "gravitas-core.mjs").is_file(),
         "project_opencode_config": (project / "opencode.json").is_file() or (project / "opencode.jsonc").is_file(),
         "native_bundle_ready": all((ROOT / "dist/gravitas-antigravity" / relative).is_file()
                                    for relative in ("plugin.json", "hooks.json", "SHA256SUMS",
@@ -119,10 +131,21 @@ def cmd_doctor(args: argparse.Namespace) -> int:
                                                     "scripts/pre_tool.py", "scripts/post_tool.py")),
     }
     checks["project_opencode_permission_profile"] = _opencode_permission_profile(project)
-    checks["project_opencode_plugin_matches_source"] = _opencode_plugin_matches_source(
-        project, adapter / "plugin" / "gravitas.js")
-    antigravity_cli = _probe_cli_version("agy")
-    opencode_cli = _probe_cli_version("opencode")
+    checks["project_opencode_plugin_api"] = plugin_api
+    if plugin_api in ("v1", "v2"):
+        plugin_sources = [adapter / "plugin" / ("gravitas-v2.js" if plugin_api == "v2" else "gravitas.js")]
+        source_matches = [_opencode_plugin_matches_source(
+            project, plugin_sources[0], adapter / "plugin" / "gravitas-core.mjs")]
+        checks["project_opencode_plugin_matches_source"] = source_matches[0]
+    elif plugin_api == "unsupported":
+        checks["project_opencode_plugin_matches_source"] = None
+    else:
+        plugin_sources = [adapter / "plugin" / "gravitas.js",
+                          adapter / "plugin" / "gravitas-v2.js"]
+        source_matches = [_opencode_plugin_matches_source(
+            project, source, adapter / "plugin" / "gravitas-core.mjs") for source in plugin_sources]
+        checks["project_opencode_plugin_matches_source"] = (
+            True if True in source_matches else False if False in source_matches else None)
     plugin_inventory = _antigravity_plugin_inventory(antigravity_cli["available"])
     native_plugins = [item for item in plugin_inventory.get("plugins", [])
                       if item.get("name") in ("gravitas-native", "gravitas")]
@@ -130,7 +153,8 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     native_enabled = (any(item.get("enabled") is True for item in native_plugins)
                       if native_installed is not None else None)
     native_hooks = any(item.get("hook_count", 0) > 0 for item in native_plugins)
-    opencode_ready = all((checks["project_opencode_plugin"], checks["project_opencode_contract"]))
+    opencode_ready = all((checks["project_opencode_plugin"], checks["project_opencode_plugin_core"],
+                          checks["project_opencode_contract"]))
     cli_on_path = shutil.which("gravitas") is not None
     required = ["skill", "highstakes_skill", "plugin_manifest", "hooks", "plugin_rules",
                 "validator_runner", "pre_tool_hook", "post_tool_hook", "post_invocation_hook",
@@ -152,6 +176,8 @@ def cmd_doctor(args: argparse.Namespace) -> int:
         actions.append({"code": "opencode_cli_missing", "action": "OpenCode integration is unavailable until `opencode` is installed and on PATH."})
     elif opencode_cli["probe"] != "ok":
         actions.append({"code": "opencode_version_unavailable", "action": "OpenCode is on PATH but its version probe failed; run `opencode --version` in the host environment."})
+    elif plugin_api == "unsupported":
+        actions.append({"code": "opencode_version_unsupported", "action": "This OpenCode version is outside the pinned Gravitas V1/V2.2.5+ plugin contracts; verify its plugin API before installing the guard."})
     elif not opencode_ready:
         actions.append({"code": "opencode_project_not_initialized", "action": "Run `gravitas init --root <project> --host opencode --profile balanced` to scaffold this project."})
     elif not cli_on_path:
@@ -159,7 +185,7 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     if checks["project_opencode_plugin_matches_source"] is False:
         actions.append({
             "code": "opencode_plugin_stale",
-            "action": "Review local edits, then refresh `.opencode/plugins/gravitas.js` from the current Gravitas adapter source; `gravitas init` preserves existing files.",
+            "action": "Review local edits, then refresh `.opencode/plugins/gravitas.js` and `gravitas-core.mjs` from the selected Gravitas adapter; `gravitas init` preserves existing files.",
         })
     if not runtime_ready:
         actions.append({"code": "runtime_assets_missing", "action": "Reinstall Gravitas or run `gravitas doctor` from a complete checkout."})
@@ -189,7 +215,9 @@ def cmd_doctor(args: argparse.Namespace) -> int:
             "opencode": {"cli": opencode_cli,
                          "project_components": {
                              "permission_config": checks["project_opencode_permission_profile"],
+                             "plugin_api": checks["project_opencode_plugin_api"],
                              "guard_plugin": checks["project_opencode_plugin"],
+                             "guard_plugin_core": checks["project_opencode_plugin_core"],
                              "guard_plugin_matches_source": checks["project_opencode_plugin_matches_source"],
                              "workspace_contract": checks["project_opencode_contract"],
                              "core_skill": checks["project_opencode_skill"],
@@ -953,19 +981,30 @@ def cmd_init(args: argparse.Namespace) -> int:
     else:
         print(json.dumps({"ok": False, "error": "adapter templates not found; reinstall gravitas"}))
         return 1
-    if args.host == "opencode":
+
+    def initialize_opencode() -> dict:
         from gravitas_init import init_opencode
-        result = init_opencode(root, profile=args.profile, source_root=source_root)
+        version = None
+        if shutil.which("opencode"):
+            probe = _probe_cli_version("opencode")
+            if probe["probe"] != "ok":
+                return {"ok": False, "error": "OpenCode is installed but its version could not be verified; no adapter was installed."}
+            version = probe["version"]
+        return init_opencode(root, profile=args.profile, source_root=source_root,
+                             opencode_version=version)
+
+    if args.host == "opencode":
+        result = initialize_opencode()
     elif args.host == "antigravity":
         from gravitas_init import init_antigravity
         result = init_antigravity(root, source_root=source_root)
     else:
-        from gravitas_init import detect_hosts, init_antigravity, init_opencode
+        from gravitas_init import detect_hosts, init_antigravity
         hosts = detect_hosts(root) or ["opencode"]
         results = []
         for host in hosts:
             if host == "opencode":
-                results.append(init_opencode(root, profile=args.profile, source_root=source_root))
+                results.append(initialize_opencode())
             else:
                 results.append(init_antigravity(root, source_root=source_root))
         result = {"ok": all(r.get("ok") for r in results), "hosts": hosts, "results": results}
