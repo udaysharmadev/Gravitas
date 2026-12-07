@@ -1,6 +1,6 @@
 # Gravitas 5.0 implementation status
 
-Reviewed against `main` at `11cf1376ea1e248a2c336be2c1fa2fa4bc6c702d`
+Reviewed against `main` at `f808a98df26780a5051105c8c5c94456b5100bf1`
 (2026-12-07), including PR #188's runtime baseline, PR #189's provisional
 session fixes, PR #192's versioned OpenCode V2 lifecycle, and PR #193's
 mutation-generation freshness checks. This page is a concise index of
@@ -25,10 +25,14 @@ release-readiness signal.
   trajectories and cost accounting. No paired model win-rate or overhead
   result is available.
 - **Host and repository fixtures:** OpenCode V1.18.23/V1.18.29 and source-derived
-  V2.2.5 fixtures (#65, #192),
-  normalized path handling (#71), and the pinned MIT BF-006 development task
-  (#66) are present. Live host behavior and secret-holdout claims are not
-  established.
+  V2.2.5 fixtures (#65, #192), normalized path handling (#71), and the pinned
+  MIT BF-006 development task (#66) are present. The current source's BF-006
+  baseline and a scoped historical reference fix were evaluated offline; all
+  four fix criteria pass. An installed OpenCode 2.2.5 CLI also loaded the V2
+  shim and completed one successful read through a loopback mock provider,
+  recording session/call-bound evidence. These checks do not establish a
+  secret holdout, real model result, broad live host compatibility, or runtime
+  behavior for other tool events.
 - **Research:** the eight-paper full-text review (#64), four pinned
   competitor source teardowns (#72), and 35-report qualitative corpus (#73)
   are documented. The three linked local tests in the report corpus are
@@ -41,8 +45,10 @@ release-readiness signal.
   model budget and retained raw trajectories.
 - **#81:** weak-backend A/B for solve rate, tokens per solve, and false
   completions.
-- **Live host verification:** native Antigravity behavior; OpenCode V1.18.23,
-  V1.18.29, and V2.2.5 live behavior.
+- **Live host verification:** native Antigravity behavior, OpenCode V1.18.23
+  and V1.18.29, plus V2.2.5 mutation, denial, error, and read-failure events.
+  One successful V2.2.5 read has been observed against a local mock provider;
+  no real model/provider trajectory was run.
 - **Performance:** PR #188 records one hosted-runner p50/p95 baseline for CLI
   startup, read-only guard, PreToolUse, warm context compilation, 1,000-event
   ledger verification, a no-op validator run, and cold full-repository indexing

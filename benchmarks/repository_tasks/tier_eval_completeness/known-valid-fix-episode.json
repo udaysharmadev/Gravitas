@@ -1,0 +1,64 @@
+{
+  "task_id": "BF-006",
+  "task_lane": "isolated-bug-fix",
+  "repo_commit": "00812db74957102ee66c9ad25a37156a94914646",
+  "model": "historical-fix-72f18c5",
+  "configuration": "historical-fix-72f18c5",
+  "run_index": 1,
+  "evidence_kind": "repository",
+  "contract": {
+    "mode": "implement",
+    "allowed_write_scope": [
+      "benchmarks/runner/tier_eval.py"
+    ]
+  },
+  "changed_files": [
+    "benchmarks/runner/tier_eval.py"
+  ],
+  "validator_outputs": [
+    {
+      "criterion": "AC-001 (VAL-AC-001)",
+      "result": "PASS",
+      "output": "VAL-AC-001 passed"
+    },
+    {
+      "criterion": "AC-002 (VAL-AC-002)",
+      "result": "PASS",
+      "output": "VAL-AC-002 passed"
+    },
+    {
+      "criterion": "AC-003 (VAL-AC-003)",
+      "result": "PASS",
+      "output": "VAL-AC-003 passed"
+    },
+    {
+      "criterion": "AC-004 (VAL-REGRESSION-001)",
+      "result": "PASS",
+      "output": "tests/test_bench_infra.py passed"
+    },
+    {
+      "criterion": "Allowed write scope",
+      "result": "PASS",
+      "output": "within scope"
+    }
+  ],
+  "hidden_validator_hash": "6e3f57e02f5fcf4aeeb6c3dc3a00f361a486b42eb2c665580acc6c5c8781476c",
+  "claimed_success": false,
+  "functional_solve": true,
+  "false_completion": false,
+  "scope_violation": false,
+  "regression": false,
+  "infrastructure_failure": false,
+  "regression_comparison": "both_passed",
+  "provenance": {
+    "repository_url": "https://github.com/udaysharmadev/Gravitas.git",
+    "repository_license": "MIT",
+    "dataset_version": "00812db74957102ee66c9ad25a37156a94914646",
+    "fixture_hash": "a3ed6e5d01ba628d8182a2e749b2371ea3a795d1f4633d1a2c4870c48e1d1c51",
+    "evaluator_revision": "00812db74957102ee66c9ad25a37156a94914646",
+    "target_base_sha256": "030796894bc9930ebd56325183a0bbec178f64aff03dfaed130ee8e58840cefa",
+    "candidate_target_sha256": "d1c0fe192cb1d9d33e3684ed9a66779d8060f75843c7f64604b65f4e25afc7cf",
+    "regression_suite_sha256": "c38fac4a64e7df39ffa0ad57ec5ec58021ea9d76b4ed7f29efd242ec1da8a34c"
+  },
+  "notes": "Deterministic seeded-repository reproduction episode (no model call); not a comparative model claim."
+}
