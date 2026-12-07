@@ -114,7 +114,10 @@ live-host behavior, controlled model evaluation, or release acceptance is comple
   reproduced and the purposive sample is not representative.
 
 ## Host integration
-- [x] #65 OpenCode V1.18.23 fixtures and a V1.18.29 source-derived signature fixture are tested. Live host execution, V2 compatibility, and the automatic Stop gate remain unverified.
+- [x] #65 OpenCode V1.18.23 and V1.18.29 fixtures are tested. PR #192 adds
+  version selection and a source-derived V2.2.5 fixture; PR #193 orders
+  OpenCode validator freshness by mutation generation. Live host execution and
+  an automatic Stop gate remain unverified.
 
 ## Beginner-friendly
 - [x] #66 BF-006 seeded reproducible development task: pinned MIT source, four named validators, hidden validator outside the solver worktree, and saved baseline episode. The public-source limit means this is not a secret holdout or comparative model evidence.

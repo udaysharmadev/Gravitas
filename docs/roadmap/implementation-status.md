@@ -1,7 +1,9 @@
 # Gravitas 5.0 implementation status
 
-Reviewed against `main` at `118165b567060d1c1a96a404cba5a031de166ca1`
-(2026-12-07), including PR #188's runtime baseline. This page is a concise index of
+Reviewed against `main` at `11cf1376ea1e248a2c336be2c1fa2fa4bc6c702d`
+(2026-12-07), including PR #188's runtime baseline, PR #189's provisional
+session fixes, PR #192's versioned OpenCode V2 lifecycle, and PR #193's
+mutation-generation freshness checks. This page is a concise index of
 merged scope and evidence still required; issue closure by itself is not a
 release-readiness signal.
 
@@ -22,7 +24,8 @@ release-readiness signal.
   in #184. It selects on full validator results first and retains candidate
   trajectories and cost accounting. No paired model win-rate or overhead
   result is available.
-- **Host and repository fixtures:** OpenCode V1.18.23/V1.18.29 fixtures (#65),
+- **Host and repository fixtures:** OpenCode V1.18.23/V1.18.29 and source-derived
+  V2.2.5 fixtures (#65, #192),
   normalized path handling (#71), and the pinned MIT BF-006 development task
   (#66) are present. Live host behavior and secret-holdout claims are not
   established.
@@ -38,8 +41,8 @@ release-readiness signal.
   model budget and retained raw trajectories.
 - **#81:** weak-backend A/B for solve rate, tokens per solve, and false
   completions.
-- **Live host verification:** native Antigravity behavior; OpenCode V1.18.23
-  and V1.18.29 live behavior; V2 compatibility.
+- **Live host verification:** native Antigravity behavior; OpenCode V1.18.23,
+  V1.18.29, and V2.2.5 live behavior.
 - **Performance:** PR #188 records one hosted-runner p50/p95 baseline for CLI
   startup, read-only guard, PreToolUse, warm context compilation, 1,000-event
   ledger verification, a no-op validator run, and cold full-repository indexing

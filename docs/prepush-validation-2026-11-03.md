@@ -86,8 +86,9 @@ The contributor workflow remains default-branch/schedule/manual-only. It is not
 run as part of this feature-branch push. Bot PR and auto-merge behavior still
 depends on repository settings and is not certified by offline tests.
 
-No Codex CLI/API, live model benchmark, release publication, production
-deployment, or repository-setting change was used. Remaining host validator
-self-staleness and overwritten-argument verification, OpenCode live host
-loading/execution, child-handoff integrity, and real benchmark custody are still
-tracked in the project review.
+No live model benchmark, release publication, production deployment, or
+repository-setting change was used. As of 2026-12-07, the validator lifecycle
+freshness fix (#193) and child-handoff fixes (#87) have regression coverage on
+`main`. Overwritten-argument behavior still needs live Antigravity verification;
+OpenCode V1/V2 live loading and execution, and real benchmark custody, remain
+open.

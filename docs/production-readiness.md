@@ -1,7 +1,7 @@
 # GRAVITAS production-readiness gates
 
 Last reviewed: **2026-12-07** (runtime overhead baseline and release evidence). This board distinguishes locally verified properties from release
-readiness. The reviewed source snapshot is main at `118165b567060d1c1a96a404cba5a031de166ca1`;
+readiness. The reviewed source snapshot is main at `11cf1376ea1e248a2c336be2c1fa2fa4bc6c702d`;
 this board records implementation and evidence boundaries, not release approval.
 It includes PRs
 [#122](https://github.com/udaysharmadev/Gravitas/pull/122),
@@ -15,7 +15,10 @@ It includes PRs
 [#185](https://github.com/udaysharmadev/Gravitas/pull/185),
 [#186](https://github.com/udaysharmadev/Gravitas/pull/186),
 [#187](https://github.com/udaysharmadev/Gravitas/pull/187), and
-[#188](https://github.com/udaysharmadev/Gravitas/pull/188). The source-linked
+[#188](https://github.com/udaysharmadev/Gravitas/pull/188),
+[#189](https://github.com/udaysharmadev/Gravitas/pull/189),
+[#192](https://github.com/udaysharmadev/Gravitas/pull/192), and
+[#193](https://github.com/udaysharmadev/Gravitas/pull/193). The source-linked
 research includes [the project review](project-review-2026-11-03.md), the
 [5.0 system audit](research/gravitas-next-generation.md), and the
 [pre-push validation](prepush-validation-2026-11-03.md).
@@ -75,8 +78,7 @@ OpenCode host run.
 ## Release blockers
 
 1. Verify native validator and delegated child behavior in live Antigravity;
-   verify OpenCode V1.18.23 and V1.18.29 behavior in a live host and resolve
-   V2 compatibility.
+   verify OpenCode V1.18.23, V1.18.29, and V2.2.5 behavior in a live host.
 2. Verify clean installed CLI behavior across declared installation schemes
    and supported Python/OS versions.
 3. Execute real licensed pinned tasks with independently held executable
