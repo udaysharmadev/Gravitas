@@ -2,7 +2,7 @@
 
 **Status: draft; no release is approved or published.** This checklist records the release gates for the 5.0 milestone and the evidence needed to close them.
 
-Reviewed against `main` at `23abfa516bcf9a8abdbf573363480bd9d75852ca` (2026-12-07). For current evidence and limitations, see the [production-readiness board](production-readiness.md) and [implementation status](roadmap/implementation-status.md).
+Reviewed against `main` at `f808a98df26780a5051105c8c5c94456b5100bf1` (2026-12-07). For current evidence and limitations, see the [production-readiness board](production-readiness.md) and [implementation status](roadmap/implementation-status.md).
 
 ## Version recommendation
 
@@ -16,9 +16,9 @@ The repository currently has no GitHub Releases entry, and the `v4.0.0` tag look
 - [x] Keep comparative-performance and host-compatibility claims bounded by the evidence on the [readiness board](production-readiness.md).
 - [x] PR #189's completion-gate behavior passed review and required checks; it merged to `main` as `11cf1376ea1e248a2c336be2c1fa2fa4bc6c702d`.
 - [ ] Verify Native hooks, delegated sessions, and completion behavior in a live Antigravity version.
-- [ ] Verify OpenCode V1.18.23 and V1.18.29 in live hosts and determine V2 support.
-- [ ] Run fresh install, upgrade, repeat-install, and uninstall checks on the declared OS/Python/host matrix using the release candidate wheel, sdist, and generated bundle.
-- [ ] Reproduce the pinned BF-006 baseline and valid fixes from the release candidate; retain the environment and artifact hashes.
+- [ ] Verify OpenCode V1.18.23 and V1.18.29 in live hosts. A local OpenCode 2.2.5 CLI smoke confirmed one successful read hook through a loopback mock provider; mutation, denial, error, and real-provider behavior remain unverified.
+- [ ] Run fresh install, upgrade, repeat-install, and uninstall checks on the declared OS/Python/host matrix using the release candidate wheel, sdist, and generated bundle. A current-source bundle passed isolated install, repeat-install, and uninstall on agy 1.4.9; the release-candidate matrix remains pending.
+- [ ] Reproduce the pinned BF-006 baseline and known valid fix from the release candidate; retain the environment and artifact hashes. Current-source offline evaluation reproduced the baseline failures and a scoped reference fix passing all four criteria, with its episode retained under the task.
 - [ ] Complete the registered paired evaluation work (#67, #79, #81) under an explicitly declared model budget, or keep the 5.0 comparative-improvement claim and release milestone open.
 - [ ] Finish the compatibility review and write migration notes for any contract, evidence, CLI, or host-interface changes.
 - [ ] Produce and verify rollback artifacts before tagging: exact source commit, wheel/sdist, and Native bundle with hashes.

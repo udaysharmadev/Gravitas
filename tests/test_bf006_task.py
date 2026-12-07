@@ -170,10 +170,21 @@ class BF006RegistrationAndArtifactTests(unittest.TestCase):
         self.assertFalse(episode["functional_solve"])
         self.assertEqual(episode["hidden_validator_hash"], reproduce.metadata()["validator_sha256"])
 
+        valid_raw = (CASE / "known-valid-fix-episode.json").read_text(encoding="utf-8")
+        valid_episode = json.loads(valid_raw)
+        self.assertEqual(validate.episode_errors(valid_episode, schema, Draft7Validator), [])
+        self.assertTrue(valid_episode["functional_solve"])
+        self.assertTrue(all(item["result"] == "PASS" for item in valid_episode["validator_outputs"]))
+        self.assertEqual(valid_episode["changed_files"], [reproduce.metadata()["target"]])
+        self.assertEqual(valid_episode["hidden_validator_hash"], reproduce.metadata()["validator_sha256"])
+
         canary = fixtures.canary_for_task("BF-006")
         self.assertNotIn(canary, raw)
+        self.assertNotIn(canary, valid_raw)
         self.assertNotIn("assertRaises", raw)
+        self.assertNotIn("assertRaises", valid_raw)
         self.assertNotIn("TierEvalCompletenessAcceptance", raw)
+        self.assertNotIn("TierEvalCompletenessAcceptance", valid_raw)
 
     def test_reproduce_cli_writes_output_and_handles_timeout_as_invalid(self):
         with tempfile.TemporaryDirectory() as tmp:

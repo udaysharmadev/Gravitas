@@ -10,6 +10,7 @@ before PR #126 fixed incomplete, duplicate, and silently passing evaluations in
 - **Provenance & digests**: [`task.json`](task.json) (`MIT`, `LICENSE` SHA-256 verified)
 - **Hidden validator**: [`validator.py`](validator.py) (excluded from archived solver worktrees; SHA-256 recorded as `hidden_validator_hash`)
 - **Recorded baseline artifact**: [`baseline-episode.json`](baseline-episode.json)
+- **Recorded known-valid-fix artifact**: [`known-valid-fix-episode.json`](known-valid-fix-episode.json)
 
 ## 1:1 Criterion-to-Validator Mapping
 
@@ -34,6 +35,26 @@ python benchmarks/repository_tasks/tier_eval_completeness/reproduce.py evaluate 
 ```
 
 `baseline-episode.json` records the baseline reproduction output (`AC-001`..`AC-003` `FAIL`, `AC-004` `PASS`, `functional_solve: false`, `hidden_validator_hash` recorded with zero validator source or canary leakage).
+
+To replay the recorded reference-fix evaluation from the pinned archive:
+
+Run these commands from the repository root in an environment with the
+project dependencies installed (for example, `python -m pip install -e .`).
+
+```bash
+python benchmarks/repository_tasks/tier_eval_completeness/reproduce.py prepare \
+  --repo . --workspace /tmp/bf006-reference
+git diff 00812db74957102ee66c9ad25a37156a94914646 \
+  72f18c5aa12593aa00c207214ec9977536f6d4ad -- \
+  benchmarks/runner/tier_eval.py | patch -p1 -d /tmp/bf006-reference
+python benchmarks/repository_tasks/tier_eval_completeness/reproduce.py evaluate \
+  --repo . --workspace /tmp/bf006-reference \
+  --configuration historical-fix-72f18c5 \
+  --output /tmp/bf006-reference-episode.json
+```
+
+The reference candidate changes only the declared target and passes `AC-001`..`AC-004`.
+This is an offline correctness check against a public historical patch, not a model run.
 
 ## Oracle Audit
 

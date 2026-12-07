@@ -273,6 +273,12 @@ fails evaluator-side acceptance, while two distinct fixes pass; the public
 validator makes it a development fixture, not a secret holdout or model
 comparison.
 
+The pinned MIT-licensed [BF-006 repository task](benchmarks/repository_tasks/tier_eval_completeness/README.md)
+also has an evaluated reference fix: the baseline fails its three behavior
+checks, and the scoped fix passes all four acceptance and regression checks.
+The recorded episode is an offline repository result, not a model run or a
+holdout comparison.
+
 ## Benchmark status
 
 The registry contains **49 registered task specifications across 10 planned lanes**.
@@ -282,9 +288,10 @@ repositories. The publication gate requires repository evidence, consistent
 paired inputs, at least 30 distinct tasks, and at least five valid paired
 runs per task. No eligible comparative model results have been collected.
 
-The offline repository fixture uses a pinned MIT-licensed GRAVITAS revision
-and runs evaluator-side acceptance and regression checks. Its validator is
-public, so it is not a secret holdout or a model-comparison result. Read the
+The BF-006 offline repository fixture uses a pinned MIT-licensed GRAVITAS
+revision and runs evaluator-side acceptance and regression checks against the
+baseline and a known-valid patch. Its validator is public, so it is not a
+secret holdout or a model-comparison result. Read the
 [benchmark methodology](docs/benchmark.md) and
 [production-readiness board](docs/production-readiness.md) before interpreting
 any benchmark artifact.
