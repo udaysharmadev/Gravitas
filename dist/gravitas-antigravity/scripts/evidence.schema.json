@@ -38,6 +38,10 @@
     "hypothesis_id": {"type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$", "description": "Recovery diagnosis whose discriminator this reproducer evaluates."},
     "recovery_sample_id": {"type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$", "description": "Bounded patch sample evaluated by an after-phase recovery reproducer."},
     "working_directory": {"type": "string", "description": "Resolved working directory used by an owned execution."},
+    "opencode_session_key": {"type": "string", "pattern": "^[a-f0-9]{64}$", "description": "Hash of the OpenCode session ID whose validator run is being recorded."},
+    "opencode_mutation_generation": {"type": ["integer", "null"], "minimum": 0, "description": "Byte offset in the OpenCode mutation ledger captured before validation; later rows have a greater or equal generation."},
+    "opencode_mutation_prefix_sha256": {"type": ["string", "null"], "pattern": "^[a-f0-9]{64}$", "description": "Digest binding the OpenCode mutation-ledger prefix at the captured generation."},
+    "opencode_mutation_ledger_incomplete": {"type": "boolean", "description": "Mutation ledger could not be safely enumerated; validator verdict is FAIL."},
     "sensitive": {"type": "boolean", "description": "Read touched a likely secret-bearing file; treat retained content accordingly."},
     "anchor_pending": {"type": "boolean", "description": "Ledger entry written while the user-local anchor store was unavailable; verification treats it as a fail-closed deficit until a later anchor covers it."},
     "anchor_error": {"type": "string", "description": "Anchor-store failure that caused anchor_pending to be set."},
@@ -89,6 +93,10 @@
     {
       "if": {"properties": {"source": {"const": "validator"}}, "required": ["source"]},
       "then": {"required": ["validator_id", "criterion_ids", "exit_code", "command_sha256", "contract_sha256", "contract_changed", "validation_start_head", "working_directory", "timed_out", "leftover_processes", "stdout_sha256", "stderr_sha256", "working_tree_sha256", "git_snapshot_status", "source_snapshot_changed", "source_snapshot_incomplete", "event_hash"]}
+    },
+    {
+      "if": {"required": ["opencode_session_key"]},
+      "then": {"required": ["opencode_mutation_generation", "opencode_mutation_prefix_sha256", "opencode_mutation_ledger_incomplete"]}
     },
     {
       "if": {"properties": {"recovery_sample_id": {"type": "string"}}, "required": ["recovery_sample_id"]},

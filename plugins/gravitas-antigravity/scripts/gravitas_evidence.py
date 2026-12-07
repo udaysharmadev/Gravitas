@@ -7,12 +7,15 @@ gates completion), PASS (fresh Gravitas-owned validator PASS), FAIL
 UNVERIFIABLE (reproduction impossible, recorded with reason).
 
 Freshness uses the ledger's validation-start boundary to order native writes.
-OpenCode completion events live in a separate file, so their timestamps are
-still needed to compare them with a validator run.
+OpenCode mutation intents live in a separate append-only file, so validator
+evidence captures that file's byte-offset generation and prefix digest.
 """
 from __future__ import annotations
 
 import json
+import hashlib
+import os
+import stat
 from datetime import datetime, timezone
 from pathlib import Path
 from evidence_chain import sha256
@@ -34,6 +37,19 @@ def parse_time(value: object) -> datetime | None:
     if parsed.tzinfo is None:
         parsed = parsed.replace(tzinfo=timezone.utc)
     return parsed
+
+
+def last_write_time(evidence: list[dict]) -> datetime | None:
+    """Legacy diagnostic helper; freshness decisions use ledger order instead."""
+    latest = None
+    for entry in evidence:
+        if isinstance(entry, dict) and entry.get("source") == "write":
+            moment = parse_time(entry.get("timestamp"))
+            if moment is None:
+                return UNKNOWN_WRITE_TIME
+            if latest is None or moment > latest:
+                latest = moment
+    return latest
 
 
 def owned_validator_pass(entry: dict) -> bool:
@@ -76,38 +92,98 @@ def matches_contract(entry: dict, contract: dict) -> bool:
     return entry.get("contract_changed") is False and entry.get("contract_sha256") == sha256(contract)
 
 
-def last_write_time(evidence: list[dict]) -> datetime | None:
-    latest = None
-    for entry in evidence:
-        if isinstance(entry, dict) and entry.get("source") == "write":
-            moment = parse_time(entry.get("timestamp"))
-            if moment is None:
-                return UNKNOWN_WRITE_TIME
-            if latest is None or moment > latest:
-                latest = moment
-    return latest
+def _opencode_mutation_prefix(path, length: int | None = None) -> tuple[int, str] | None:
+    """Hash an append-only ledger prefix; missing files represent generation zero."""
+    path = Path(path)
+    try:
+        parent = path.parent.lstat()
+        if stat.S_ISLNK(parent.st_mode) or not stat.S_ISDIR(parent.st_mode):
+            return None
+        try:
+            item = path.lstat()
+        except FileNotFoundError:
+            return (0, hashlib.sha256(b"").hexdigest()) if length in (None, 0) else None
+        if stat.S_ISLNK(item.st_mode) or not stat.S_ISREG(item.st_mode) or item.st_nlink != 1:
+            return None
+        flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+        descriptor = os.open(path, flags)
+        try:
+            before = os.fstat(descriptor)
+            if not stat.S_ISREG(before.st_mode) or before.st_nlink != 1:
+                return None
+            prefix_length = before.st_size if length is None else length
+            if prefix_length < 0 or before.st_size < prefix_length:
+                return None
+            digest = hashlib.sha256()
+            remaining = prefix_length
+            while remaining:
+                chunk = os.read(descriptor, min(131072, remaining))
+                if not chunk:
+                    return None
+                digest.update(chunk)
+                remaining -= len(chunk)
+            after = os.fstat(descriptor)
+            if ((before.st_dev, before.st_ino, before.st_nlink) !=
+                    (after.st_dev, after.st_ino, after.st_nlink) or after.st_size < prefix_length):
+                return None
+            return prefix_length, digest.hexdigest()
+        finally:
+            os.close(descriptor)
+    except FileNotFoundError:
+        return (0, hashlib.sha256(b"").hexdigest()) if length in (None, 0) else None
+    except OSError:
+        return None
+
+
+def capture_opencode_mutation_cursor(path) -> tuple[int, str] | None:
+    """Capture the byte-offset generation and integrity hash before a validator run."""
+    return _opencode_mutation_prefix(path)
+
+
+def verify_opencode_mutation_cursor(path, generation: object, prefix_sha256: object) -> bool:
+    """Require the append-only ledger prefix at validation start to remain intact."""
+    if (type(generation) is not int or generation < 0
+            or not isinstance(prefix_sha256, str) or len(prefix_sha256) != 64
+            or any(char not in "0123456789abcdef" for char in prefix_sha256)):
+        return False
+    current = _opencode_mutation_prefix(path, generation)
+    return current == (generation, prefix_sha256)
 
 
 def opencode_completion_writes(path, session_id: str) -> list[dict]:
-    """Treat session-matched mutation attempts as dirty, even on failure."""
+    """Return session-matched writes in append order, never wall-clock order."""
     if not session_id:
         return []
     path = Path(path)
-    if not path.exists():
+    try:
+        contents = path.read_bytes()
+    except FileNotFoundError:
         return []
+    except OSError:
+        return [{"source": "write", "file": None, "timestamp": None,
+                 "opencode_session_id": session_id, "mutation_generation": None,
+                 "opencode_mutation_unknown": True}]
     writes = []
-    for line in path.read_text(encoding="utf-8").splitlines():
+    offset = 0
+    for raw_line in contents.splitlines(keepends=True):
+        line_offset = offset
+        offset += len(raw_line)
+        line = raw_line.rstrip(b"\r\n")
+        if not line:
+            continue
         try:
-            entry = json.loads(line)
-        except (ValueError, TypeError):
+            entry = json.loads(line.decode("utf-8"))
+        except (ValueError, TypeError, UnicodeError):
             # A damaged shared record cannot be attributed to a session or
             # ordered relative to validation. Preserve that uncertainty.
             writes.append({"source": "write", "file": None, "timestamp": None,
-                           "opencode_session_id": session_id})
+                           "opencode_session_id": session_id, "mutation_generation": None,
+                           "opencode_mutation_unknown": True})
             continue
         if not isinstance(entry, dict) or not isinstance(entry.get("session_id"), str) or not entry.get("session_id"):
             writes.append({"source": "write", "file": None, "timestamp": None,
-                           "opencode_session_id": session_id})
+                           "opencode_session_id": session_id, "mutation_generation": None,
+                           "opencode_mutation_unknown": True})
             continue
         if entry["session_id"] != session_id:
             continue
@@ -133,6 +209,7 @@ def opencode_completion_writes(path, session_id: str) -> list[dict]:
             "timestamp": entry.get("timestamp"),
             "opencode_session_id": session_id,
             "completion_tool": tool,
+            "mutation_generation": line_offset,
         })
     return writes
 
@@ -234,6 +311,8 @@ def is_fresh(entry: dict, evidence: list[dict], snapshot_cache: dict | None = No
     # A missing or ambiguous boundary cannot prove a complete validation.
     if "validation_start_head" not in entry:
         return False
+    if parse_time(entry.get("timestamp")) is None:
+        return False
     end = next((i for i, event in enumerate(evidence) if event is entry), None)
     if end is None:
         return False
@@ -271,23 +350,40 @@ def is_fresh(entry: dict, evidence: list[dict], snapshot_cache: dict | None = No
     # boundary because a PostToolUse event may precede asynchronous exit.
     if not native_mutations_settled(evidence[:start + 1], entry.get("native_operation_id") if native_match else None):
         return False
-    # OpenCode completions come from a separate log, so list position does
-    # not order them relative to native ledger entries.
+    # OpenCode mutations are stored separately from the session hash chain.
+    # A byte-offset cursor gives them an explicit generation boundary and
+    # binds the pre-validation log prefix against truncation or replacement.
     if any(isinstance(event, dict) and event.get("source") == "write"
            and event is not ignored_completion
            and id(event) not in harmless
            and "opencode_session_id" not in event for event in evidence[start + 1:]):
         return False
-    moment = parse_time(entry.get("timestamp"))
-    if moment is None:
-        return False
-    cutoff = last_write_time([
-        event for event in evidence
-        if event is not ignored_completion and event.get("opencode_session_id")
-    ])
-    if cutoff is UNKNOWN_WRITE_TIME:
-        return False
-    if cutoff is not None and moment <= cutoff:
+    opencode_writes = [event for event in evidence
+                       if isinstance(event, dict) and event.get("source") == "write"
+                       and event.get("opencode_session_id")]
+    if "opencode_session_key" in entry:
+        key = entry.get("opencode_session_key")
+        raw = entry.get("working_directory")
+        if (not isinstance(key, str) or len(key) != 64
+                or any(char not in "0123456789abcdef" for char in key)
+                or not isinstance(raw, str) or not Path(raw).is_absolute()
+                or entry.get("opencode_mutation_ledger_incomplete") is not False):
+            return False
+        generation = entry.get("opencode_mutation_generation")
+        prefix_sha256 = entry.get("opencode_mutation_prefix_sha256")
+        if not verify_opencode_mutation_cursor(
+                Path(raw) / ".gravitas" / "opencode-completions.jsonl",
+                generation, prefix_sha256):
+            return False
+        for event in opencode_writes:
+            if event.get("opencode_mutation_unknown"):
+                return False
+            event_generation = event.get("mutation_generation")
+            if type(event_generation) is not int or event_generation < 0 or event_generation >= generation:
+                return False
+    elif opencode_writes:
+        # Legacy validator records have no shared ordering boundary. A
+        # timestamp cannot safely distinguish a prior write from a later one.
         return False
     if entry.get("git_snapshot_status") == "captured":
         from gravitas_action import confine_cwd

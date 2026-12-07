@@ -65,7 +65,10 @@ local edits before refreshing either installed file.
 - To include those mutations in freshness checks, bind validator evidence to
   `.gravitas/sessions/opencode-<sha256(session-id)>/` using the exact session
   ID from OpenCode. The guard reports stale criterion IDs; completion events
-  never repair or satisfy evidence.
+  never repair or satisfy evidence. Validator runs bind the append-only
+  mutation log's byte-offset generation and prefix digest; rows written after
+  that boundary stale the pass regardless of their timestamp. Legacy evidence
+  without a cursor is stale whenever session write rows exist.
 - The shim shells to `gravitas guard` (python3 required). If unreachable,
   guarded calls are denied; run `gravitas doctor`.
 - The workspace contract is shared, while read and mutation evidence is

@@ -63,8 +63,10 @@ Every criterion is PENDING, SUPPORTED, PASS, FAIL, BLOCKED, or
 UNVERIFIABLE. Only **fresh** Gravitas-owned validator evidence satisfies
 the finish gate: a recorded write after the validator's starting ledger head
 invalidates it, except for a matching native validator lifecycle whose source
-snapshot is unchanged. Separately collected OpenCode completions are compared
-by timestamp because they do not share ledger order. Generic test output
+snapshot is unchanged. OpenCode mutations use a byte-offset generation cursor
+from the append-only completion ledger; the validator binds the existing log
+prefix with a digest, and later or malformed mutation rows make the pass stale.
+This ordering does not depend on wall-clock timestamps. Generic test output
 and self-review never count. `gravitas summarize` shows the matrix;
 `gravitas explain` narrates the deficit.
 
