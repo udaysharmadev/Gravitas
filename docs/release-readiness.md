@@ -2,7 +2,7 @@
 
 **Status: draft; no release is approved or published.** This checklist records the release gates for the 5.0 milestone and the evidence needed to close them.
 
-Reviewed against `main` at `6964ed1a798b8f06d484253a8640c3c2d32d24fb` (2026-12-07). For current evidence and limitations, see the [production-readiness board](production-readiness.md) and [implementation status](roadmap/implementation-status.md).
+Reviewed against `main` at `23abfa516bcf9a8abdbf573363480bd9d75852ca` (2026-12-07). For current evidence and limitations, see the [production-readiness board](production-readiness.md) and [implementation status](roadmap/implementation-status.md).
 
 ## Version recommendation
 
@@ -14,7 +14,7 @@ The repository currently has no GitHub Releases entry, and the `v4.0.0` tag look
 
 - [x] Record the current package version and an unreleased changelog summary.
 - [x] Keep comparative-performance and host-compatibility claims bounded by the evidence on the [readiness board](production-readiness.md).
-- [ ] Review and merge PR #189 only after its completion-gate behavior has passed its required review and checks.
+- [x] PR #189's completion-gate behavior passed review and required checks; it merged to `main` as `11cf1376ea1e248a2c336be2c1fa2fa4bc6c702d`.
 - [ ] Verify Native hooks, delegated sessions, and completion behavior in a live Antigravity version.
 - [ ] Verify OpenCode V1.18.23 and V1.18.29 in live hosts and determine V2 support.
 - [ ] Run fresh install, upgrade, repeat-install, and uninstall checks on the declared OS/Python/host matrix using the release candidate wheel, sdist, and generated bundle.
