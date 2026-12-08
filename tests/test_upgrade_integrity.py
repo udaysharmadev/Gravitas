@@ -442,7 +442,7 @@ class PublicationIntegrityTests(unittest.TestCase):
             report_path, _ = bench.report.write_report(
                 {}, [comparison], output, publish=True, episodes=episodes,
             )
-            text = report_path.read_text()
+            text = report_path.read_text(encoding="utf-8")
             self.assertNotIn("RESEARCH PREVIEW", text)
             self.assertIn("| base | 150 |", text)
             self.assertNotIn("private validator detail", (output / "episodes.jsonl").read_text())
