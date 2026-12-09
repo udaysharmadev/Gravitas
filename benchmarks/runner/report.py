@@ -259,7 +259,7 @@ def write_summary_csv(summary, path, identities=None):
         "claim_without_evidence_ci95_high", "claim_without_evidence_n",
     ]
     identities = identities or {}
-    with path.open("w", newline="") as handle:
+    with path.open("w", encoding="utf-8", newline="") as handle:
         writer = csv.DictWriter(handle, fieldnames=fieldnames)
         writer.writeheader()
         for config, metrics in summary.items():
@@ -370,7 +370,7 @@ def write_report(summary, comparisons, output_dir, meta=None, publish=False, epi
     output_dir = Path(output_dir)
     output_dir.mkdir(parents=True, exist_ok=True)
     report_path = output_dir / "report.md"
-    report_path.write_text(markdown)
+    report_path.write_text(markdown, encoding="utf-8")
     csv_path = write_summary_csv(summary, output_dir / "summary.csv",
                                  identities=(meta or {}).get("configuration_identities"))
     if episodes is not None:

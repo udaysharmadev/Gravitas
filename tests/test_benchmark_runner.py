@@ -186,12 +186,12 @@ class BenchmarkRunnerTests(unittest.TestCase):
         summary = metrics.aggregate([episode])
         with tempfile.TemporaryDirectory() as directory:
             report_path, csv_path = report.write_report(summary, [], directory, episodes=[episode])
-            markdown = report_path.read_text()
+            markdown = report_path.read_text(encoding="utf-8")
             self.assertIn("median seconds to first PASS", markdown)
             self.assertIn("| c | 1 | 120 | 120 | 0 | n/a | n/a |", markdown)
             self.assertIn("model-r1", markdown)
             self.assertIn("host-r1", markdown)
-            with csv_path.open(newline="") as handle:
+            with csv_path.open(encoding="utf-8", newline="") as handle:
                 row = next(csv.DictReader(handle))
             self.assertEqual(row["model_revision"], "model-r1")
             self.assertEqual(row["host_revision"], "host-r1")
@@ -249,7 +249,7 @@ class BenchmarkRunnerTests(unittest.TestCase):
                 cwd=ROOT, text=True, capture_output=True, check=False,
             )
             self.assertEqual(result.returncode, 0, result.stderr)
-            markdown = (output / "report.md").read_text()
+            markdown = (output / "report.md").read_text(encoding="utf-8")
             comparisons = markdown.split("## Paired comparisons", 1)[1].split("## Publication blockers", 1)[0]
             rows = [line for line in comparisons.splitlines()
                     if line.startswith("| base |") or line.startswith("| core |") or line.startswith("| native |")]
@@ -384,6 +384,26 @@ class BenchmarkRunnerTests(unittest.TestCase):
             ])
             self.assertEqual(result, 0)
             self.assertTrue((output / "report.md").is_file())
+
+    def test_report_writes_utf8_artifacts_under_legacy_locale(self):
+        configuration = "\u6e2c\u8a66"
+        episode = self.paired_episode(configuration, "model-r1", "host-r1")
+        with tempfile.TemporaryDirectory() as directory:
+            episodes = Path(directory) / "episodes"
+            episodes.mkdir()
+            (episodes / "episode.json").write_text(json.dumps(episode), encoding="utf-8")
+            output = Path(directory) / "report"
+            result = subprocess.run(
+                [sys.executable, "-X", "utf8=0", str(ROOT / "gravitas_cli.py"), "bench", "report",
+                 "--episodes", str(episodes), "--out", str(output)],
+                cwd=ROOT, capture_output=True, encoding="utf-8", check=False,
+                env={**os.environ, "LC_ALL": "C", "PYTHONCOERCECLOCALE": "0",
+                     "PYTHONIOENCODING": "utf-8"},
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn(f"| {configuration} |", (output / "report.md").read_text(encoding="utf-8"))
+            with (output / "summary.csv").open(encoding="utf-8", newline="") as handle:
+                self.assertEqual(next(csv.DictReader(handle))["configuration"], configuration)
 
     def test_validator_rejects_aggregate_artifact_cleanly(self):
         self.assertEqual(
