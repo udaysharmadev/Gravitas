@@ -82,9 +82,8 @@ def file_lock(lock_path: Path, *, mode: int | None = None, timeout: float = 30.0
             import msvcrt
 
             with lock_path.open("a+b") as handle:
-                if handle.seek(0, os.SEEK_END) == 0:
-                    handle.write(b"\0")
-                    handle.flush()
+                # Windows can lock beyond EOF. Writing a sentinel before the
+                # lock races another process that already holds this byte.
                 deadline = time.monotonic() + timeout
                 while True:
                     handle.seek(0)

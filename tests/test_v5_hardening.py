@@ -604,9 +604,18 @@ class EvidenceAnchorFailureTests(unittest.TestCase):
                 )
                 for process_id in range(4)
             ]
-            for process in processes:
-                stdout, stderr = process.communicate(timeout=30)
-                self.assertEqual(process.returncode, 0, stderr or stdout)
+            results = []
+            try:
+                for process in processes:
+                    stdout, stderr = process.communicate(timeout=30)
+                    results.append((process.returncode, stderr or stdout))
+            finally:
+                for process in processes:
+                    if process.poll() is None:
+                        process.kill()
+                        process.communicate()
+            for returncode, output in results:
+                self.assertEqual(returncode, 0, output)
 
             with patch.dict(os.environ, {"HOME": str(home), "USERPROFILE": str(home)}):
                 self.assertEqual(verify_with_anchor(session), (True, "chain valid; ledger head anchored"))
@@ -616,6 +625,50 @@ class EvidenceAnchorFailureTests(unittest.TestCase):
                 anchor_lines = [line for line in anchor_path(session).read_text(encoding="utf-8").splitlines()
                                 if line.strip()]
                 self.assertEqual(len(anchor_lines), 20)
+
+    @unittest.skipUnless(os.name == "nt", "Windows byte-range locking")
+    def test_empty_lock_file_waits_for_existing_byte_range_lock(self):
+        with tempfile.TemporaryDirectory() as directory:
+            lock_path = Path(directory) / "empty.lock"
+            holder_code = (
+                "import msvcrt, pathlib, sys; "
+                "f = pathlib.Path(sys.argv[1]).open('a+b'); "
+                "msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1); "
+                "print('locked', flush=True); sys.stdin.readline(); "
+                "f.seek(0); msvcrt.locking(f.fileno(), msvcrt.LK_UNLCK, 1); f.close()"
+            )
+            contender_code = (
+                "import pathlib, sys; "
+                f"sys.path.insert(0, {str(SCRIPTS)!r}); "
+                "from evidence_chain import file_lock; "
+                "print('starting', flush=True); "
+                "lock = file_lock(pathlib.Path(sys.argv[1]), timeout=10); "
+                "lock.__enter__(); print('acquired', flush=True); lock.__exit__(None, None, None)"
+            )
+            holder = subprocess.Popen([sys.executable, "-c", holder_code, str(lock_path)],
+                                      stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                      stderr=subprocess.PIPE, text=True)
+            contender = None
+            try:
+                self.assertEqual(holder.stdout.readline().strip(), "locked")
+                contender = subprocess.Popen([sys.executable, "-c", contender_code, str(lock_path)],
+                                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+                self.assertEqual(contender.stdout.readline().strip(), "starting")
+                time.sleep(0.3)
+                self.assertIsNone(contender.poll(), "contender exited while the byte was locked")
+                holder.stdin.write("release\n")
+                holder.stdin.flush()
+                holder_out, holder_err = holder.communicate(timeout=10)
+                contender_out, contender_err = contender.communicate(timeout=10)
+                self.assertEqual(holder.returncode, 0, holder_err or holder_out)
+                self.assertEqual(contender.returncode, 0, contender_err or contender_out)
+                self.assertIn("acquired", contender_out)
+                self.assertEqual(lock_path.stat().st_size, 0)
+            finally:
+                for process in (holder, contender):
+                    if process is not None and process.poll() is None:
+                        process.kill()
+                        process.communicate()
 
     def test_failed_anchor_repairs_hash_before_next_append(self):
         import evidence_chain
