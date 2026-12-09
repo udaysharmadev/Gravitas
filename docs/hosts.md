@@ -61,8 +61,8 @@
   recorded no read evidence for a missing file. This is one mocked trajectory;
   real providers and broader V2 behavior remain unverified. Separate
   loopback-provider runs on OpenCode 1.18.23 and 1.18.29 each recorded a
-  successful read with a matching session ID, call ID, and file digest.
-  V1 mutation and denial behavior still need live checks. Shipped permission profiles use the V1 schema;
+  successful read and edit intent, denied an outside-scope write, and left
+  a missing-file read uncredited. Shipped permission profiles use the V1 schema;
   the V2 schema differs (see `adapters/opencode/README.md` and the
   [readiness board](production-readiness.md)).
 - Failure policy is fail-closed: unreachable/slow/broken guard denies

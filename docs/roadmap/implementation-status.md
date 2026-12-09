@@ -46,10 +46,9 @@ release-readiness signal.
 - **#81:** weak-backend A/B for solve rate, tokens per solve, and false
   completions.
 - **Live host verification:** native Antigravity behavior remains unverified.
-  OpenCode 1.18.23 and 1.18.29 each recorded one correlated read using a
-  loopback mock provider. One V2.2.5 trajectory observed a read, edit intent,
-  missing-file error, and outside-scope denial. V1 mutation and denial,
-  broader V2 behavior, and real model/provider trajectories remain unverified.
+  OpenCode 1.18.23, 1.18.29, and 2.2.5 each exercised a read, edit intent,
+  missing-file error, and outside-scope denial using a loopback mock provider.
+  More complex event sequences and real model/provider trajectories remain unverified.
   See the [readiness board](../production-readiness.md).
 - **Performance:** PR #188 records one hosted-runner p50/p95 baseline for CLI
   startup, read-only guard, PreToolUse, warm context compilation, 1,000-event

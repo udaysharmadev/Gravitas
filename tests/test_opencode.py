@@ -1,4 +1,4 @@
-"""OpenCode V1.18.23/V1.18.29 payload fixtures and adapter tests (V2 unsupported)."""
+"""OpenCode V1 and V2 payload fixtures and adapter tests."""
 import hashlib
 import json
 import os
