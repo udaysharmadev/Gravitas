@@ -17,11 +17,11 @@ The repository currently has no GitHub Releases entry or final `v4.0.0` tag; onl
 - [x] PR #189's completion-gate behavior passed review and required checks; it merged to `main` as `11cf1376ea1e248a2c336be2c1fa2fa4bc6c702d`.
 - [ ] Verify Native hooks, delegated sessions, and completion behavior in a live Antigravity version.
 - [ ] Verify OpenCode V1.18.23 and V1.18.29 in live hosts. A local OpenCode 2.2.5 CLI trajectory through a loopback mock provider exercised a read, edit, missing-file error, and outside-scope denial. Broader V2 and real-provider behavior remain unverified; see the [readiness board](production-readiness.md).
-- [ ] Run fresh install, upgrade, repeat-install, and uninstall checks on the declared OS/Python/host matrix using the release candidate wheel, sdist, and generated bundle. A current-source bundle passed isolated install, repeat-install, and uninstall on agy 1.4.9. The current-source `4.0.0` wheel and sdist from `561525c3a08ffadc4629d1b63a42e157b0637092` also installed in separate clean Python 3.14.6 macOS arm64 virtual environments; OpenCode init and doctor passed. This does not cover an upgrade, repeat install, uninstall, or the release-candidate matrix; see the [production-readiness evidence](production-readiness.md#verification-boundaries).
+- [ ] Run fresh install, upgrade, repeat-install, and uninstall checks on the declared OS/Python/host matrix using the release candidate wheel, sdist, and generated bundle. The pre-release baseline has a local macOS package and Native install exercise documented below. The full release-candidate matrix remains open.
 - [ ] Reproduce the pinned BF-006 baseline and known valid fix from the release candidate; retain the environment and artifact hashes. Current-source offline evaluation reproduced the baseline failures and a scoped reference fix passing all four criteria, with its episode retained under the task.
 - [ ] Complete the registered paired evaluation work (#67, #79, #81) under an explicitly declared model budget, or keep the 5.0 comparative-improvement claim and release milestone open.
 - [x] Compare the supported CLI, contract, evidence, host, and Python interfaces with `v4.0.0-rc.1`; document the evidence-format compatibility boundary and session migration path in the [migration guide](migration-guide.md).
-- [ ] Produce and verify rollback artifacts before tagging: exact source commit, wheel/sdist, and Native bundle with hashes. The local current-source package hashes are recorded in the readiness board, but the temporary artifacts are not archived as a restorable rollback set.
+- [ ] Retain the verified rollback artifacts in durable storage and repeat the rollback from the actual release candidate before tagging. A local restore from the pre-release baseline succeeded on macOS.
 - [ ] Obtain explicit release approval before creating a tag or publishing packages.
 
 Passing unit tests or CI alone does not satisfy the live-host, comparative-evaluation, installation-matrix, or rollback-artifact gates.
@@ -39,6 +39,30 @@ Use the [migration guide](migration-guide.md) and [host capability reference](ho
 ## Rollback procedure
 
 At release cut, archive the exact source commit, built wheel and sdist, generated Native bundle, dependency versions, and SHA-256 digests. Test reinstalling those artifacts in a clean environment. The previous `4.0.0` changelog entry does not identify a published wheel or bundle, so a release must not rely on it as a rollback target until those artifacts are verified.
+
+On 2026-12-09, the wheel built from `v4.0.0-rc.1` installed into a disposable
+environment, but `gravitas doctor` failed to import `evidence_chain` because
+the wheel omits the runtime module. Use a verified baseline for the package
+rollback. Both source revisions declare `4.0.0`, so the check used explicit
+artifact paths and `pip install --force-reinstall`.
+
+The local baseline exercise used
+`d10117b48053cd9dc1d39c1b6c53678d5320df72` on macOS arm64 with Python
+3.14.6 and agy 1.4.9. Replacing the older wheel with the baseline wheel,
+reinstalling the baseline wheel, and installing the baseline sdist each
+restored installed-mode doctor checks. Uninstall removed the console script
+and packaged evidence module. The Native bundle passed strict validation,
+install, replacement, uninstall, and reinstall. Restoring the archived
+wheel and extracting and installing the archived Native bundle also passed.
+This exercise did not start live Native hooks or use a 5.0 release candidate.
+
+| Local artifact | SHA-256 |
+|---|---|
+| Source archive | `fb1b2d322d4752157776d452bd65ef102bd62119d8a0ae43f52183dbdc5e8aa1` |
+| Native bundle archive | `59c6299ff9e512ba89e015aedb4cd7679998e90f9c394c075e34aec49e840c4e` |
+| Wheel | `e462a0843ae1805c2af51f85d0bc27aed04e55c9a9b99197e5b094cb1525faba` |
+| Source distribution | `47195c844a4c02130e97fc031f2887a59bca5fbdbacf30b819c8a1cc1a8b54fe` |
+| Runtime dependency snapshot | `0d3f5d36e65541547dbb1da089d4144812b5941ec42eb28c799ee35b22452540` |
 
 If a release regression occurs:
 
