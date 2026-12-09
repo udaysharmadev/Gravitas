@@ -46,7 +46,7 @@
 
 - Invariants via project `AGENTS.md`, procedures via shared skills,
   specialists via `.opencode/agents/`, enforcement via `permission`
-  profiles + the `tool.execute.before` plugin shim (`gravitas guard`).
+  profiles + the version-selected plugin shim (`gravitas guard`).
 - Install: `gravitas init --host opencode --profile fast|balanced|strict`.
 - The OpenCode V1 payload contract has an executable 1.18.23 fixture and a
   source-derived hook-signature fixture at
@@ -55,9 +55,14 @@
   `setup()`/`ctx.tool.hook` entrypoint, with a source-derived event fixture at
   `tests/fixtures/opencode/v2.2.5.json`; that fixture is not a live payload
   capture. `gravitas init` selects the entrypoint from the detected host
-  version and rejects versions outside the pinned contracts. No live host
-  loading or execution has been verified. Shipped permission profiles use
-  the V1 schema; the V2 schema differs (see `adapters/opencode/README.md`).
+  version and rejects versions outside the pinned contracts. In an isolated
+  OpenCode 2.2.5 CLI session using a loopback mock provider, the V2 shim recorded
+  a successful read and an edit intent, rejected an outside-scope write, and
+  recorded no read evidence for a missing file. This is one mocked trajectory;
+  real providers, V1 hosts, and broader V2 behavior remain unverified in a
+  live host. Shipped permission profiles use the V1 schema;
+  the V2 schema differs (see `adapters/opencode/README.md` and the
+  [readiness board](production-readiness.md)).
 - Failure policy is fail-closed: unreachable/slow/broken guard denies
   mutating calls; see shim header.
 
@@ -71,8 +76,8 @@
 | Antigravity `PostToolUse` | Records reads, mutations, and validator ordering. A malformed event yields no usable evidence; it cannot grant permission or create a validator PASS. | Runs after the tool, so it cannot undo or block the completed action. |
 | Antigravity `PostInvocation` | Refreshes durable state from the evidence ledger. Missing or invalid session state is not completion evidence. | Recovery metadata only; it does not authorize writes or complete criteria. |
 | Antigravity `Stop` | Provisional root sessions stop as explicitly `UNVERIFIED`; formal sessions continue when required evidence is missing or stale. An uninitialized native session stops only as `UNVERIFIED`. | Legacy events without a conversation ID retain the pre-existing no-session allow behavior. |
-| OpenCode `tool.execute.before` | Unknown tools are denied. The guard denies when unreachable, timed out, malformed, or undecidable. Mutations require session/call IDs and a persisted, fsynced intent before the host tool runs; every `apply_patch` file target is checked. | The guard subprocess has a 10-second timeout. Host termination before the handler returns is not verified as fail-closed. |
-| OpenCode `tool.execute.after` | A read is credited only for a matching V1 before/after session, call, tool, and args pair with the pinned result shape. Mutation after events do not create evidence. | The pinned V1 wrapper calls after following a returned tool result; failed reads do not reach it. No live host run or automatic Stop completion gate is verified. |
+| OpenCode before (`tool.execute.before` V1; `execute.before` V2) | Unknown tools are denied. The guard denies when unreachable, timed out, malformed, or undecidable. Mutations require session/call IDs and a persisted, fsynced intent before the host tool runs; every patch file target is checked. | The guard subprocess has a 10-second timeout. Host termination before the handler returns is not verified as fail-closed. |
+| OpenCode after (`tool.execute.after` V1; `execute.after` V2) | A read is credited only for matching before/after session, call, tool, and args; V1 requires its pinned result shape, while V2 requires completed status and text output. Mutation after events do not create evidence. | The pinned V1 wrapper calls after following a returned tool result; failed reads do not reach it. A V2 read and missing-file error were observed through a mock provider; broader live behavior and an automatic Stop completion gate remain unverified. |
 
 These behaviors are local fixture/subprocess coverage. They do not attest to
 how every installed host version handles a hook that fails to start or is

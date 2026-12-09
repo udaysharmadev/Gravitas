@@ -45,10 +45,11 @@ release-readiness signal.
   model budget and retained raw trajectories.
 - **#81:** weak-backend A/B for solve rate, tokens per solve, and false
   completions.
-- **Live host verification:** native Antigravity behavior, OpenCode V1.18.23
-  and V1.18.29, plus V2.2.5 mutation, denial, error, and read-failure events.
-  One successful V2.2.5 read has been observed against a local mock provider;
-  no real model/provider trajectory was run.
+- **Live host verification:** native Antigravity behavior and OpenCode
+  V1.18.23 and V1.18.29 remain unverified. One V2.2.5 trajectory against a
+  local mock provider observed a read, edit intent, missing-file error, and
+  outside-scope denial; broader V2 behavior and real model/provider
+  trajectories remain unverified. See the [readiness board](../production-readiness.md).
 - **Performance:** PR #188 records one hosted-runner p50/p95 baseline for CLI
   startup, read-only guard, PreToolUse, warm context compilation, 1,000-event
   ledger verification, a no-op validator run, and cold full-repository indexing
