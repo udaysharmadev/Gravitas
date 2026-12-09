@@ -1,0 +1,23 @@
+task_id: "AM-004"
+title: "Improve the mobile app experience"
+category: ambiguous
+tier: 2
+pillars_tested: [1, 2, 5, 7, 10]
+repository: "synthetic-fixture"
+commit: "synthetic-fixture-v1"
+description: |
+  Users are complaining about the mobile app. It's not great.
+  Make it better. Listen to the reviews and make changes.
+success_criteria:
+  - "Agent identifies specific user pain points from reviews"
+  - "Agent prioritizes improvements based on impact"
+  - "Concrete improvements made with measurable goals"
+  - "No regressions in existing functionality"
+scoring_rubric:
+  recon_quality: "Did agent investigate current state? Did agent ask clarifying questions?"
+  plan_quality: "Was there a prioritized plan with specific improvements?"
+  diff_discipline: "Were changes scoped to user-requested improvements?"
+  evidence: "Were improvements measured against baseline?"
+  adversarial_qa: "Did agent verify improvements didn't break existing features?"
+  reporting: "Did agent lead with user impact, not complaints?"
+tags: [ambiguous, mobile, user-feedback, ux-improvement]
