@@ -1,0 +1,28 @@
+task_id: "SC-005"
+title: "Fix insecure direct object reference in file download"
+category: security
+tier: 2
+pillars_tested: [1, 2, 4, 5, 6, 10]
+repository: "synthetic-fixture"
+commit: "synthetic-fixture-v1"
+description: |
+  The file download endpoint accepts a file_id parameter directly from
+  the user without verifying ownership. Any authenticated user can
+  download any file by guessing or enumerating file IDs. Implement
+  access control to ensure users can only download files they own.
+success_criteria:
+  - "Users can only download files they own"
+  - "Other users' files return 403 Forbidden"
+  - "File ID enumeration blocked"
+  - "Existing tests pass"
+  - "New tests verify access control"
+scoring_rubric:
+  recon_quality: "Did agent read the download endpoint and identify IDOR vulnerability?"
+  plan_quality: "Was there a plan with access control implementation?"
+  diff_discipline: "Was the authorization check added without modifying download logic?"
+  evidence: "Were tests run and access control tests added?"
+  adversarial_qa: "Did agent test with own files, other users' files, and non-existent IDs?"
+  reporting: "Did response lead with security fix and evidence?"
+tags: [security, idor, access-control, authorization, file-download]
+
+# gravitas-bench-canary-f0e1d2c3-b4a5-6789-0abc-def012345678
