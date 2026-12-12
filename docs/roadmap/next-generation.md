@@ -39,7 +39,7 @@ live-host behavior, controlled model evaluation, or release acceptance is comple
   and episode-level failure fingerprints, with fixture coverage and explicit
   n/a handling. These metrics add measurement support; comparative results
   remain blocked until an eligible paired study is run.
-- [x] #76 Corpus contamination controls: the 48-entry task registry records task
+- [x] #76 Corpus contamination controls: the 52-entry task registry records task
   and validator hashes, canaries, source-status and license fields, and first-add
   dates. CI audits declared source pins/licenses and scans generated solver
   fixtures for canary leaks. The exposure-probe procedure is documented but

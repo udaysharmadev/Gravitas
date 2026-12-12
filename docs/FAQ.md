@@ -18,4 +18,4 @@ The local `.gravitas/sessions/<task-id>/` contract, state, coverage matrix, evid
 
 ## Is GravitasBench published?
 
-No. The repository contains a 30-task registry, synthetic runner fixtures, and benchmark tooling. It does not yet publish eligible paired model-comparison episodes. See `benchmarks/results/README.md`.
+No. The repository contains 52 registered task specifications, synthetic runner fixtures, and benchmark tooling. It does not yet publish eligible paired model-comparison episodes. See `benchmarks/results/README.md`.
