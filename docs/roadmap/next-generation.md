@@ -4,7 +4,7 @@ Parent epic: this file. Child issues are created on GitHub (links below) and
 deduplicated against issue #27. Priority: P0 correctness/security/bench
 blockers, P1 high-impact, P2 experimental, plus research/host/integration.
 Checkboxes track completed bounded implementation or research scope on main as of
-`ba2f711392fe2bfc00db67d5edc592967219431f`. Closing an issue does not imply that
+`2b03444afd45d040e9ac2cfe0afdeb8ab0ec2f66`. Closing an issue does not imply that
 live-host behavior, controlled model evaluation, or release acceptance is complete.
 
 ## P0 — Correctness / security / benchmark blockers
@@ -39,7 +39,7 @@ live-host behavior, controlled model evaluation, or release acceptance is comple
   and episode-level failure fingerprints, with fixture coverage and explicit
   n/a handling. These metrics add measurement support; comparative results
   remain blocked until an eligible paired study is run.
-- [x] #76 Corpus contamination controls: the 48-entry task registry records task
+- [x] #76 Corpus contamination controls: the 52-entry task registry records task
   and validator hashes, canaries, source-status and license fields, and first-add
   dates. CI audits declared source pins/licenses and scans generated solver
   fixtures for canary leaks. The exposure-probe procedure is documented but
@@ -100,10 +100,11 @@ live-host behavior, controlled model evaluation, or release acceptance is comple
 
 ## Research / replication tasks
 - [x] #64 Harness-engineering literature verification pass: full-text
-  reviews for all 8 papers are recorded in
-  [research notes](../research/gravitas-next-generation.md). The separate
-  source-level competitor teardown (#72) and qualitative report corpus (#73)
-  are also complete; their limits are stated below.
+  reviews for all 8 issue #64 papers are recorded in
+  [research notes](../research/gravitas-next-generation.md), with three
+  additional papers named by the Gravitas 5.0 brief reviewed separately. The
+  separate source-level competitor teardown (#72) and qualitative report
+  corpus (#73) are also complete; their limits are stated below.
 - [x] #72 Four pinned source-level teardowns: Agentless, SWE-agent, Aider,
   and OpenCode. Each compares 11 subsystems and lists source pointers and
   falsifiable follow-ups. No runtime comparison or performance ranking is
