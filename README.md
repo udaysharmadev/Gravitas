@@ -281,7 +281,7 @@ holdout comparison.
 
 ## Benchmark status
 
-The registry contains **49 registered task specifications across 10 planned lanes**.
+The registry contains **52 registered task specifications across 10 planned lanes**.
 The model runner currently exercises five synthetic fixtures;
 harvested task descriptions do not yet make it execute their pinned
 repositories. The publication gate requires repository evidence, consistent

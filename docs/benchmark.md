@@ -206,8 +206,8 @@ grow until it exits or times out.
 
 ## Current status
 
-The registry contains **49 task specifications across 10 lanes**:
-31 core + 5 negative + 5 trap + 8 harvested. The executable fixture factory
+The registry contains **52 task specifications across 10 lanes**:
+34 core + 5 negative + 5 trap + 8 harvested. The executable fixture factory
 still rotates only five synthetic exercises. HARV metadata does not make
 the implementation runner execute the pinned source repository. The eight
 HARV drafts do not have executable validator artifacts: their historical
