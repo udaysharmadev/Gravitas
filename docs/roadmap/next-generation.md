@@ -4,7 +4,7 @@ Parent epic: this file. Child issues are created on GitHub (links below) and
 deduplicated against issue #27. Priority: P0 correctness/security/bench
 blockers, P1 high-impact, P2 experimental, plus research/host/integration.
 Checkboxes track completed bounded implementation or research scope on main as of
-`ba2f711392fe2bfc00db67d5edc592967219431f`. Closing an issue does not imply that
+`2b03444afd45d040e9ac2cfe0afdeb8ab0ec2f66`. Closing an issue does not imply that
 live-host behavior, controlled model evaluation, or release acceptance is complete.
 
 ## P0 — Correctness / security / benchmark blockers
