@@ -77,9 +77,19 @@ class VerificationWorkflowTests(unittest.TestCase):
         helper = (ROOT / "scripts" / "check_built_package.py").read_text(encoding="utf-8")
         self.assertIn("check_installed_package.py", helper)
         self.assertIn('"pip", "install"', helper)
+        self.assertIn('"install", "--force-reinstall", "--no-deps"', helper)
+        self.assertIn('"--force-reinstall"', helper)
+        self.assertIn('"uninstall"', helper)
+        self.assertIn("assert_uninstalled", helper)
         self.assertIn("venv_python", helper)
         self.assertIn("RUNNER_TEMP", helper)
-        self.assertNotIn("--no-deps", helper)
+
+    def test_package_venv_python_uses_host_specific_scripts_directory(self):
+        from scripts.check_built_package import venv_python
+
+        venv = Path("gravitas-test-venv")
+        self.assertEqual(venv_python(venv, windows=False), venv / "bin" / "python")
+        self.assertEqual(venv_python(venv, windows=True), venv / "Scripts" / "python.exe")
 
     def test_contributor_automation_remains_default_branch_only(self):
         self.assertEqual(events(workflow("sync-contributors.yml"))["push"]["branches"], ["main", "master"])
