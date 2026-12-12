@@ -81,9 +81,13 @@ jobs:
           python -m pip install build
           package_dir="$(mktemp -d "$RUNNER_TEMP/gravitas-package.XXXXXX")"
           python -m build --outdir "$package_dir/artifacts"
-          python -m venv "$package_dir/venv"
-          "$package_dir/venv/bin/python" -m pip install "$package_dir"/artifacts/*.whl
-          "$package_dir/venv/bin/python" scripts/check_installed_package.py
+          for artifact in "$package_dir"/artifacts/*.whl "$package_dir"/artifacts/*.tar.gz; do
+            artifact_name="$(basename "$artifact")"
+            venv="${package_dir}/venv-${artifact_name}"
+            python -m venv "$venv"
+            "$venv/bin/python" -m pip install "$artifact"
+            "$venv/bin/python" scripts/check_installed_package.py
+          done
 
       - name: Validate portable skill structure
         run: python .github/scripts/validate_skill.py
