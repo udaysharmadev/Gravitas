@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check an installed wheel from disposable projects outside the checkout."""
+"""Check an installed distribution from disposable projects outside the checkout."""
 from __future__ import annotations
 
 import json

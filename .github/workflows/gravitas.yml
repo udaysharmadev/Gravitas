@@ -79,15 +79,7 @@ jobs:
       - name: Package build and clean install smoke test
         run: |
           python -m pip install build
-          package_dir="$(mktemp -d "$RUNNER_TEMP/gravitas-package.XXXXXX")"
-          python -m build --outdir "$package_dir/artifacts"
-          for artifact in "$package_dir"/artifacts/*.whl "$package_dir"/artifacts/*.tar.gz; do
-            artifact_name="$(basename "$artifact")"
-            venv="${package_dir}/venv-${artifact_name}"
-            python -m venv "$venv"
-            "$venv/bin/python" -m pip install "$artifact"
-            "$venv/bin/python" scripts/check_installed_package.py
-          done
+          python scripts/check_built_package.py
 
       - name: Validate portable skill structure
         run: python .github/scripts/validate_skill.py
@@ -143,6 +135,11 @@ jobs:
 
       - name: Run unit and runtime tests
         run: python -m unittest discover -s tests -v
+
+      - name: Package build and clean install smoke test
+        run: |
+          python -m pip install build
+          python scripts/check_built_package.py
 
       - name: Compile native hook scripts
         shell: bash
