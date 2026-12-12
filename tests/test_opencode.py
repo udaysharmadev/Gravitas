@@ -1,4 +1,4 @@
-"""OpenCode V1.18.23/V1.18.29 payload fixtures and adapter tests (V2 unsupported)."""
+"""OpenCode V1 and V2 payload fixtures and adapter tests."""
 import hashlib
 import json
 import os
@@ -457,7 +457,7 @@ class ShimMappingTests(unittest.TestCase):
     def test_to_envelope_mapping(self):
         if shutil.which("node") is None:
             self.skipTest("node not available")
-        shim = ADAPTER / "plugin" / "gravitas.js"
+        shim = ADAPTER / "plugin" / "gravitas-core.mjs"
         script = (
             f"import('{shim.as_uri()}').then(m => {{"
             "  const dir = '/repo';"

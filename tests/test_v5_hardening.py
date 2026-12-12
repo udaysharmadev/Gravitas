@@ -138,9 +138,21 @@ class ShimHookTests(unittest.TestCase):
 
     def test_glob_maps_to_find_by_name(self):
         out = self.node(
-            f"import('{self.SHIM.as_uri()}').then(m => console.log("
+            f"import('{self.SHIM.with_name('gravitas-core.mjs').as_uri()}').then(m => console.log("
             "  JSON.stringify(m.toEnvelope('glob', {pattern: '*.py'}, '/tmp'))));")
         self.assertEqual(json.loads(out)["tool"], "find_by_name")
+
+    def test_v1_loader_can_invoke_every_export_as_a_plugin(self):
+        out = self.node(
+            f"import('{self.SHIM.as_uri()}').then(async m => {{"
+            "  if (typeof m.GravitasPlugin !== 'function') throw new Error('missing plugin');"
+            "  for (const initialize of Object.values(m)) {"
+            "    const hooks = await initialize({directory: process.cwd()});"
+            "    if (typeof hooks['tool.execute.before'] !== 'function') throw new Error('missing before hook');"
+            "  }"
+            "  console.log('loaded');"
+            "});")
+        self.assertEqual(out, "loaded")
 
 
 class ClassifierV5Tests(unittest.TestCase):
