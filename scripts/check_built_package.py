@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build and clean-install the wheel and source distribution."""
+"""Build, install, repeat-install, and uninstall both distributions."""
 from __future__ import annotations
 
 import os
@@ -13,8 +13,8 @@ ROOT = Path(__file__).resolve().parents[1]
 INSTALLED_CHECKER = ROOT / "scripts" / "check_installed_package.py"
 
 
-def run(command: list[str]) -> None:
-    subprocess.run(command, cwd=ROOT, check=True)
+def run(command: list[str], *, cwd: Path = ROOT) -> None:
+    subprocess.run(command, cwd=cwd, check=True)
 
 
 def venv_python(venv: Path, *, windows: bool | None = None) -> Path:
@@ -40,6 +40,49 @@ def check_artifacts(artifacts: Path, temporary_root: Path) -> None:
         python = venv_python(venv)
         run([str(python), "-m", "pip", "install", str(artifact)])
         run([str(python), str(INSTALLED_CHECKER)])
+        run([
+            str(python), "-m", "pip", "install", "--force-reinstall", "--no-deps",
+            str(artifact),
+        ])
+        run([str(python), str(INSTALLED_CHECKER)])
+        run([str(python), "-m", "pip", "uninstall", "--yes", "gravitas"])
+        assert_uninstalled(python, temporary_root)
+
+
+def assert_uninstalled(python: Path, temporary_root: Path) -> None:
+    probe = "\n".join((
+        "import importlib.util",
+        "from importlib.metadata import PackageNotFoundError, distribution",
+        "import json",
+        "import os",
+        "import sysconfig",
+        "from pathlib import Path",
+        "scripts = Path(sysconfig.get_path('scripts'))",
+        "executable = 'gravitas.exe' if os.name == 'nt' else 'gravitas'",
+        "runtime = Path(sysconfig.get_path('data')) / 'share' / 'gravitas'",
+        "remaining_assets = [str(path) for path in runtime.rglob('*') if path.is_file()] if runtime.is_dir() else []",
+        "try:",
+        "    distribution('gravitas')",
+        "    installed_distribution = True",
+        "except PackageNotFoundError:",
+        "    installed_distribution = False",
+        "result = {'distribution': installed_distribution, 'module': importlib.util.find_spec('gravitas_cli'), 'cli': (scripts / executable).exists(), 'assets': remaining_assets}",
+        "print(json.dumps(result, sort_keys=True, default=str))",
+        "if result['distribution'] or result['module'] is not None or result['cli'] or result['assets']:",
+        "    raise SystemExit('package files remain after pip uninstall')",
+    ))
+    blank = temporary_root / "uninstalled-probe"
+    blank.mkdir(exist_ok=True)
+    result = subprocess.run(
+        [str(python), "-I", "-c", probe], cwd=blank, capture_output=True,
+        text=True, check=False, timeout=60,
+    )
+    if result.returncode:
+        raise RuntimeError(
+            f"uninstall verification failed ({result.returncode}): "
+            f"{result.stdout}{result.stderr}"
+        )
+    print("PASS uninstalled package: " + result.stdout.strip())
 
 
 def main() -> int:
