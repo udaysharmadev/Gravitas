@@ -100,10 +100,11 @@ live-host behavior, controlled model evaluation, or release acceptance is comple
 
 ## Research / replication tasks
 - [x] #64 Harness-engineering literature verification pass: full-text
-  reviews for all 8 papers are recorded in
-  [research notes](../research/gravitas-next-generation.md). The separate
-  source-level competitor teardown (#72) and qualitative report corpus (#73)
-  are also complete; their limits are stated below.
+  reviews for all 8 issue #64 papers are recorded in
+  [research notes](../research/gravitas-next-generation.md), with three
+  additional papers named by the Gravitas 5.0 brief reviewed separately. The
+  separate source-level competitor teardown (#72) and qualitative report
+  corpus (#73) are also complete; their limits are stated below.
 - [x] #72 Four pinned source-level teardowns: Agentless, SWE-agent, Aider,
   and OpenCode. Each compares 11 subsystems and lists source pointers and
   falsifiable follow-ups. No runtime comparison or performance ranking is
