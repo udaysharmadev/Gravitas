@@ -15,4 +15,4 @@ exercises a pinned historical Gravitas bug without inference; it is not a
 blind holdout or a registered model-comparison task. A seeded reproducible
 repository task for `BF-006` lives under
 [tier_eval_completeness](../repository_tasks/tier_eval_completeness/README.md).
-Current registry: 31 specs + 5 NEG + 5 TRAP + 8 HARV = 49 task YAMLs in `eval/tasks/`.
+Current registry: 34 specs + 5 NEG + 5 TRAP + 8 HARV = 52 task YAMLs in `eval/tasks/`.

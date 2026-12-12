@@ -92,8 +92,8 @@ Minimum: 30 tasks x 5 runs/config for first credible publication. Target: 100+ t
 [`tasks-registry.json`](tasks-registry.json) records every manifest task's
 source pin when one is verified, task-file hash, generated hidden-validator
 hash, first-added date, and canary. Nine task specs (`HARV-001`–`HARV-008` and
-`BF-006`) have pinned source metadata; the other 40 use synthetic fixture
-metadata. All 49 are still
+`BF-006`) have pinned source metadata; the other 43 use synthetic fixture
+metadata. All 52 are still
 executed by the generated synthetic fixture, are marked `evidence_kind:
 synthetic`, and are release-ineligible. A source pin does not mean the runner
 checked out that repository (`BF-006` also ships a standalone seeded archive
@@ -170,7 +170,7 @@ No release-eligible episodes are published in `benchmarks/results/`. Local
 aggregate canary artifacts may exist while developing the runner, but they are
 ignored, are not episode files, and are not model-comparison evidence.
 
-The manifest now registers 49 task specifications (31 core + 5 negative + 5 trap + 8 harvested across the same 10 lanes; holdout unchanged). The implementation adapter
+The manifest now registers 52 task specifications (34 core + 5 negative + 5 trap + 8 harvested across the same 10 lanes; holdout unchanged). The implementation adapter
 materializes a disposable, intentionally failing synthetic fixture for each
 registered task. Its model is restricted to reading files, replacing one
 allowlisted source file, running one fixed test command, and finishing; every
