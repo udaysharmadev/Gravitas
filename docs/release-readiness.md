@@ -2,7 +2,7 @@
 
 **Status: draft; no release is approved or published.** This checklist records the release gates for the 5.0 milestone and the evidence needed to close them.
 
-Reviewed against `main` at `40e34f6622cda200fba42abd58d59a7075781be0` (2026-12-12). For current evidence and limitations, see the [production-readiness board](production-readiness.md) and [implementation status](roadmap/implementation-status.md).
+Reviewed against `main` at `9d8f578d3d67b7e483bfcba52d4ee0ad1d14d14c` (2026-12-12). For current evidence and limitations, see the [production-readiness board](production-readiness.md) and [implementation status](roadmap/implementation-status.md).
 
 ## Version recommendation
 
@@ -17,7 +17,7 @@ The repository currently has no GitHub Releases entry or final `v4.0.0` tag; onl
 - [x] PR #189's completion-gate behavior passed review and required checks; it merged to `main` as `11cf1376ea1e248a2c336be2c1fa2fa4bc6c702d`.
 - [ ] Verify Native hooks, delegated sessions, and completion behavior in a live Antigravity version.
 - [ ] Verify broader OpenCode behavior in live hosts. Loopback mock-provider runs on 1.18.23, 1.18.29, and 2.2.5 exercised a read, edit, missing-file error, and outside-scope denial. Real providers and more complex event sequences remain unverified. See the [readiness board](production-readiness.md).
-- [ ] Run fresh install, upgrade, repeat-install, and uninstall checks on the declared OS/Python/host matrix using the release candidate wheel, sdist, and generated bundle. The pre-release baseline has a local macOS package and Native install exercise documented below. The full release-candidate matrix remains open.
+- [ ] Run fresh install, upgrade, repeat-install, and uninstall checks on the declared OS/Python/host matrix using the release candidate wheel, sdist, and generated bundle. PR #210's [verification run](https://github.com/udaysharmadev/Gravitas/actions/runs/48965980502) passed fresh dependency-resolving wheel and sdist installs on Ubuntu Python 3.9/3.12/3.14 and Windows Python 3.12. The pre-release baseline also has a local macOS package and Native install exercise documented below. Upgrade, repeat-install, uninstall, and the full release-candidate matrix remain open.
 - [ ] Reproduce the pinned BF-006 baseline and known valid fix from the release candidate; retain the environment and artifact hashes. Current-source offline evaluation reproduced the baseline failures and a scoped reference fix passing all four criteria, with its episode retained under the task.
 - [ ] Complete the registered paired evaluation work (#67, #79, #81) under an explicitly declared model budget, or keep the 5.0 comparative-improvement claim and release milestone open.
 - [x] Compare the supported CLI, contract, evidence, host, and Python interfaces with `v4.0.0-rc.1`; document the evidence-format compatibility boundary and session migration path in the [migration guide](migration-guide.md).

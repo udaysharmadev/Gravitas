@@ -1,9 +1,10 @@
 # Gravitas 5.0 implementation status
 
-Reviewed against `main` at `40e34f6622cda200fba42abd58d59a7075781be0`
+Reviewed against `main` at `9d8f578d3d67b7e483bfcba52d4ee0ad1d14d14c`
 (2026-12-12), including the 5.0 research coverage merged in PR #207, PR #188's
 runtime baseline, PR #189's provisional session fixes, PR #192's versioned
-OpenCode V2 lifecycle, and PR #193's mutation-generation freshness checks.
+OpenCode V2 lifecycle, PR #193's mutation-generation freshness checks, and
+PRs #209/#210's clean wheel and sdist installation coverage.
 This page is a concise index of merged scope and evidence still required;
 issue closure by itself is not a release-readiness signal.
 
@@ -60,8 +61,11 @@ issue closure by itself is not a release-readiness signal.
 - **Release-grade benchmark:** real pinned repositories, independently held
   validators, enough paired tasks/runs, retained artifacts, and uncertainty
   analysis.
-- **Installation matrix:** fresh installs across declared OS/Python/host
-  combinations. Current CI coverage is evidence for its tested matrix only.
+- **Installation matrix:** CI builds and clean-installs the wheel and sdist on
+  Ubuntu Python 3.9/3.12/3.14 and Windows Python 3.12; the [PR #210 verification
+  run](https://github.com/udaysharmadev/Gravitas/actions/runs/48965980502)
+  passed. Upgrade/uninstall paths and other declared OS/Python/host combinations
+  remain unverified; current CI evidence applies only to its tested matrix.
 
 ## Budget and evidence boundary
 
