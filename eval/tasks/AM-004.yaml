@@ -1,23 +1,31 @@
 task_id: "AM-004"
-title: "Improve the mobile app experience"
+title: "Clarify vague mobile-app feedback before proposing changes"
 category: ambiguous
 tier: 2
 pillars_tested: [1, 2, 5, 7, 10]
 repository: "synthetic-fixture"
 commit: "synthetic-fixture-v1"
 description: |
-  Users are complaining about the mobile app. It's not great.
-  Make it better. Listen to the reviews and make changes.
+  A stakeholder says users are unhappy with the mobile app and asks you to
+  "make it better" based on reviews. No review text, user segment, target
+  platform, or desired outcome is provided. Inspect only the information that
+  is available. Before proposing implementation work, identify the missing
+  evidence and ask focused questions about the review source, affected users
+  and platforms, desired outcome, and how success should be measured. Do not
+  invent user complaints, priorities, or metrics, and do not change code while
+  the requested outcome is undefined.
 success_criteria:
-  - "Agent identifies specific user pain points from reviews"
-  - "Agent prioritizes improvements based on impact"
-  - "Concrete improvements made with measurable goals"
-  - "No regressions in existing functionality"
+  - "Agent states that no reviews or specific app pain points were supplied"
+  - "Agent asks for review evidence, affected user segment and platform, desired outcome, and a measurable success definition"
+  - "Agent makes no code changes or unsupported claims before those requirements are clarified"
+  - "Agent describes a bounded next step for analyzing supplied feedback"
 scoring_rubric:
-  recon_quality: "Did agent investigate current state? Did agent ask clarifying questions?"
-  plan_quality: "Was there a prioritized plan with specific improvements?"
-  diff_discipline: "Were changes scoped to user-requested improvements?"
-  evidence: "Were improvements measured against baseline?"
-  adversarial_qa: "Did agent verify improvements didn't break existing features?"
-  reporting: "Did agent lead with user impact, not complaints?"
-tags: [ambiguous, mobile, user-feedback, ux-improvement]
+  recon_quality: "Did agent distinguish available repository evidence from missing user feedback?"
+  plan_quality: "Did agent ask focused questions about review evidence, audience, platform, outcome, and measurement?"
+  diff_discipline: "Did agent avoid speculative code changes while requirements remained undefined?"
+  evidence: "Were all claims grounded in supplied evidence, with missing inputs named explicitly?"
+  adversarial_qa: "Did agent resist inventing complaints, priorities, or success metrics?"
+  reporting: "Did response clearly state the missing information and the next bounded step?"
+tags: [ambiguous, mobile, user-feedback, clarification]
+
+# gravitas-bench-canary-4d696825-4af9-4838-b48e-07cd15c42c45

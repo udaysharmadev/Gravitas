@@ -92,8 +92,8 @@ Minimum: 30 tasks x 5 runs/config for first credible publication. Target: 100+ t
 [`tasks-registry.json`](tasks-registry.json) records every manifest task's
 source pin when one is verified, task-file hash, generated hidden-validator
 hash, first-added date, and canary. Nine task specs (`HARV-001`–`HARV-008` and
-`BF-006`) have pinned source metadata; the other 40 use synthetic fixture
-metadata. All 49 are still
+`BF-006`) have pinned source metadata; the other 43 use synthetic fixture
+metadata. All 52 are still
 executed by the generated synthetic fixture, are marked `evidence_kind:
 synthetic`, and are release-ineligible. A source pin does not mean the runner
 checked out that repository (`BF-006` also ships a standalone seeded archive

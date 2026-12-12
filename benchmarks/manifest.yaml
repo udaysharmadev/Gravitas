@@ -5,8 +5,8 @@
 meta:
   version: "1.0"
   status: "registry-only"
-  last_updated: "2026-12-09"
-  task_count: 53
+  last_updated: "2026-12-12"
+  task_count: 52
   target_task_count: 50
   runs_per_config: 5
 

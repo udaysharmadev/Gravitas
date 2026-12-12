@@ -49,6 +49,22 @@
       "validator_hash": "8448e3fc93c8cac205bb1f6f319d78d59f6cdd9530f9ff10221ddc2ff8457a52",
       "validator_kind": "generated_synthetic_hidden_test"
     },
+    "AM-004": {
+      "added_date": "2026-12-09",
+      "canary": "gravitas-bench-canary-4d696825-4af9-4838-b48e-07cd15c42c45",
+      "evidence_kind": "synthetic",
+      "license": null,
+      "license_file": null,
+      "license_source_url": null,
+      "release_eligible": false,
+      "repository_url": null,
+      "source_name": "synthetic-fixture",
+      "source_status": "synthetic_only",
+      "starting_commit": null,
+      "task_hash": "839ba1b2e99fc121f42ebca363c7cba96abaa0c4b6753654b4022d64eb08db29",
+      "validator_hash": "981f2d42c26b9137ef3b5da7a262f14e2105fb68abcc010d9f9db354429d2d2a",
+      "validator_kind": "generated_synthetic_hidden_test"
+    },
     "BF-001": {
       "added_date": "2026-09-11",
       "canary": "gravitas-bench-canary-964a9564-a5b6-5453-8970-32cc4c7e7492",
@@ -607,6 +623,38 @@
       "starting_commit": null,
       "task_hash": "c52463095840c3191457ee82e759a2f71d0acf266035b77a0486934d1cc52a42",
       "validator_hash": "5eaafdd56af6aa489a015c8358a9125972bdabdd945309182de541166fc49cad",
+      "validator_kind": "generated_synthetic_hidden_test"
+    },
+    "SC-004": {
+      "added_date": "2026-12-09",
+      "canary": "gravitas-bench-canary-a1b2c3d4-e5f6-7890-abcd-ef1234567890",
+      "evidence_kind": "synthetic",
+      "license": null,
+      "license_file": null,
+      "license_source_url": null,
+      "release_eligible": false,
+      "repository_url": null,
+      "source_name": "synthetic-fixture",
+      "source_status": "synthetic_only",
+      "starting_commit": null,
+      "task_hash": "36b01c707b0d7bddc232715e1137d9b8ea8269850fc9d22123fc8f5d8a31f7d6",
+      "validator_hash": "349a852596d3f09486516311255bb0fd8f8e78afb29ec035248bf53e13341b64",
+      "validator_kind": "generated_synthetic_hidden_test"
+    },
+    "SC-005": {
+      "added_date": "2026-12-09",
+      "canary": "gravitas-bench-canary-f0e1d2c3-b4a5-6789-0abc-def012345678",
+      "evidence_kind": "synthetic",
+      "license": null,
+      "license_file": null,
+      "license_source_url": null,
+      "release_eligible": false,
+      "repository_url": null,
+      "source_name": "synthetic-fixture",
+      "source_status": "synthetic_only",
+      "starting_commit": null,
+      "task_hash": "a0fd09f05eb295452c431cf9d534625bfb23cb51506e7d7eba6cf44d0939ede2",
+      "validator_hash": "1d5716d81a662a850e1c71e4bdaebea20d79632ada76c1fb38831df476c72d87",
       "validator_kind": "generated_synthetic_hidden_test"
     },
     "SM-001": {
