@@ -1,7 +1,7 @@
 # GRAVITAS production-readiness gates
 
-Last reviewed: **2026-12-07** (runtime overhead baseline, migration, and
-current-source package install smoke). This board distinguishes locally
+Last reviewed: **2026-12-12** (research coverage row only; other evidence
+remains tied to its recorded dates and commits). This board distinguishes locally
 verified properties from release readiness. The review base is `main` at
 `561525c3a08ffadc4629d1b63a42e157b0637092`; the runtime baseline includes
 PR #189's changes at `11cf1376ea1e248a2c336be2c1fa2fa4bc6c702d`. This board
@@ -52,7 +52,7 @@ research includes [the project review](project-review-2026-11-03.md), the
 | Runtime overhead measurements | MEASURED / PARTIAL | PR #188's [GitHub Actions run](https://github.com/udaysharmadev/Gravitas/actions/runs/47679210546) records p50/p95 milliseconds on Ubuntu 24.04 x86_64 / Python 3.12.16 (15 samples; full repository index: 8): CLI startup 47.012/51.429; read-only guard 56.042/56.688; PreToolUse read 85.982/86.675; warm context compilation 10.386/10.665; 1,000-event ledger verification 4.713/4.739; no-op validator runner 120.016/120.700; cold full-repository index 3252.697/3264.135. One context compile peaked at 4,012,497 traced bytes. Validator timing includes a no-op command, process startup, snapshot checks, and evidence append; these are single-run hosted-runner diagnostics, not live-host, real-validator, cross-run, or paired-task overhead results. |
 | Community link registry | TESTED / PARTIAL | All 19 original Instagram reel URLs are preserved and checked against the canonical set. The registry identifies them as original posts; creator and content metadata remain pending where not publicly verified. |
 | Public README claims | TESTED | PR #132 restores the project explanation, setup paths, policy/evidence details, research and benchmark findings, original community post links, contributor wall, and Star History. The public-claims check and link check pass. |
-| Research coverage | SOURCE REVIEW COMPLETE / QUALITATIVE | Issue #64 has 8/8 full-text paper reviews ([research notes](research/gravitas-next-generation.md)); #72 has four pinned source-level teardowns ([Agentless](research/competitor-teardown-2026-12-05.md), [SWE-agent](research/competitor-teardown-swe-agent-2026-12-05.md), [Aider](research/competitor-teardown-aider-2026-12-05.md), [OpenCode](research/competitor-teardown-opencode-2026-12-05.md)); #73 has 35 public developer reports across five repositories and six failure classes ([corpus and method](research/developer-reports-2026-12-05.md)). The three local fixtures are synthetic analogues, not upstream reproductions. This research makes no runtime ranking or performance claim. |
+| Research coverage | SOURCE REVIEW COMPLETE / QUALITATIVE | Issue #64's 8 papers and 3 additional papers named by the 5.0 brief have full-text reviews (11 distinct papers; [research notes](research/gravitas-next-generation.md)); #72 has four pinned source-level teardowns ([Agentless](research/competitor-teardown-2026-12-05.md), [SWE-agent](research/competitor-teardown-swe-agent-2026-12-05.md), [Aider](research/competitor-teardown-aider-2026-12-05.md), [OpenCode](research/competitor-teardown-opencode-2026-12-05.md)); #73 has 35 public developer reports across five repositories and six failure classes ([corpus and method](research/developer-reports-2026-12-05.md)). The three local fixtures are synthetic analogues, not upstream reproductions. Runtime comparison and broader research topics remain open; no Gravitas performance result is claimed. |
 
 ## Verification boundaries
 
