@@ -1,11 +1,11 @@
 # Gravitas 5.0 implementation status
 
-Reviewed against `main` at `371cb94eb6ad0ae9188cfdfeefad23ab65bf6333`
-(2026-12-07), including PR #188's runtime baseline, PR #189's provisional
-session fixes, PR #192's versioned OpenCode V2 lifecycle, and PR #193's
-mutation-generation freshness checks. This page is a concise index of
-merged scope and evidence still required; issue closure by itself is not a
-release-readiness signal.
+Reviewed against `main` at `40e34f6622cda200fba42abd58d59a7075781be0`
+(2026-12-12), including the 5.0 research coverage merged in PR #207, PR #188's
+runtime baseline, PR #189's provisional session fixes, PR #192's versioned
+OpenCode V2 lifecycle, and PR #193's mutation-generation freshness checks.
+This page is a concise index of merged scope and evidence still required;
+issue closure by itself is not a release-readiness signal.
 
 ## Implemented or documented
 
@@ -33,8 +33,9 @@ release-readiness signal.
   recording session/call-bound evidence. These checks do not establish a
   secret holdout, real model result, broad live host compatibility, or runtime
   behavior for other tool events.
-- **Research:** the eight-paper full-text review (#64), four pinned
-  competitor source teardowns (#72), and 35-report qualitative corpus (#73)
+- **Research:** full-text reviews for the eight papers in #64 and three
+  additional papers named by the 5.0 brief (11 distinct papers), four pinned
+  competitor source teardowns (#72), and a 35-report qualitative corpus (#73)
   are documented. The three linked local tests in the report corpus are
   synthetic analogues, not upstream reproductions.
 
