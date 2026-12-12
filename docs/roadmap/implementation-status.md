@@ -1,12 +1,11 @@
 # Gravitas 5.0 implementation status
 
-Reviewed against `main` at `9d8f578d3d67b7e483bfcba52d4ee0ad1d14d14c`
-(2026-12-12), including the 5.0 research coverage merged in PR #207, PR #188's
-runtime baseline, PR #189's provisional session fixes, PR #192's versioned
-OpenCode V2 lifecycle, PR #193's mutation-generation freshness checks, and
-PRs #209/#210's clean wheel and sdist installation coverage.
-This page is a concise index of merged scope and evidence still required;
-issue closure by itself is not a release-readiness signal.
+Reviewed against `main` at `763a49b92b7a6a3a90104bddad08dc62670bfd2b` (2026-12-12), including the 5.0 research coverage merged in PR #207, PR #188's runtime baseline,
+PR #189's provisional session fixes, PR #192's versioned OpenCode V2 lifecycle,
+PR #193's mutation-generation freshness checks, and PRs #209–#212's installation
+and readiness updates.
+This page is a concise index of merged scope and evidence still required; issue
+closure by itself is not a release-readiness signal.
 
 ## Implemented or documented
 
@@ -62,15 +61,17 @@ issue closure by itself is not a release-readiness signal.
   validators, enough paired tasks/runs, retained artifacts, and uncertainty
   analysis.
 - **Installation matrix:** CI builds and clean-installs the wheel and sdist on
-  Ubuntu Python 3.9/3.12/3.14 and Windows Python 3.12; the [PR #210 verification
-  run](https://github.com/udaysharmadev/Gravitas/actions/runs/48965980502)
-  passed. Upgrade/uninstall paths and other declared OS/Python/host combinations
-  remain unverified; current CI evidence applies only to its tested matrix.
+  Ubuntu Python 3.9/3.12/3.14 and Windows Python 3.12. PR #210's [verification
+  run](https://github.com/udaysharmadev/Gravitas/actions/runs/48965980502) passed
+  the clean installs; PR #212's [verification run](https://github.com/udaysharmadev/Gravitas/actions/runs/49004747234)
+  also passed repeat installs and uninstall checks for both artifacts across
+  that matrix. These checks do not establish an upgrade from an older release
+  or cover the full release-candidate OS/Python/host matrix.
 
 ## Budget and evidence boundary
 
-No provider-backed model evaluation is recorded here. Issues #67, #79, and
-#81 remain open for their model-evidence acceptance criteria; the required
-model/API budget has not been authorized. Deterministic fixtures, source
-reviews, and passing CI checks do not establish comparative model gains,
-competitor superiority, or release certification.
+No provider-backed model evaluation is recorded here. Issues #67, #79, and #81
+remain open pending a declared evaluation budget and their model-evidence
+acceptance criteria. Deterministic fixtures, source reviews, and passing CI
+checks do not establish comparative model gains, competitor superiority, or
+release certification.
