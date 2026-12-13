@@ -315,6 +315,10 @@ GRAVITAS began as an open-source effort in India. The
 shared with this project. Creator details are included only where they have
 been publicly verified.
 
+**Adoption snapshot (2026-12-13):** GitHub reported 1,254 stars and 104 forks.
+Skills.sh listed six GRAVITAS skills with approximately 16.2K aggregate installs;
+install counts do not represent unique users. ([GitHub repository](https://github.com/udaysharmadev/Gravitas) · [Skills.sh listing](https://skills.sh/udaysharmadev/gravitas))
+
 ## Contributors
 
 | [![Uday Sharma](https://github.com/udaysharmadev.png?size=100)](https://github.com/udaysharmadev) | [![Devansh Singh](https://github.com/devuuuxd.png?size=100)](https://github.com/devuuuxd) | [![Manan Bharti](https://github.com/mananbharti.png?size=100)](https://github.com/mananbharti) | [![Rudra Makwana](https://github.com/RudraMakwana257.png?size=100)](https://github.com/RudraMakwana257) | [![Neel Dharmendra](https://github.com/Neel-2606.png?size=100)](https://github.com/Neel-2606) | [![Ankit Tiwari](https://github.com/ankitkumartiwari-web.png?size=100)](https://github.com/ankitkumartiwari-web) | [![Pasit Nusso](https://github.com/montionugera.png?size=100)](https://github.com/montionugera) |
