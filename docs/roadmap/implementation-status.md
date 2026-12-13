@@ -1,9 +1,10 @@
 # Gravitas 5.0 implementation status
 
-Reviewed against `main` at `763a49b92b7a6a3a90104bddad08dc62670bfd2b` (2026-12-12), including the 5.0 research coverage merged in PR #207, PR #188's runtime baseline,
+Reviewed against `main` at `883c14de770f23b6a94d01dec3773729aa072114` (2026-12-13), including the 5.0 research coverage merged in PR #207, PR #188's runtime baseline,
 PR #189's provisional session fixes, PR #192's versioned OpenCode V2 lifecycle,
-PR #193's mutation-generation freshness checks, and PRs #209–#212's installation
-and readiness updates.
+PR #193's mutation-generation freshness checks, PRs #209–#212's installation
+and readiness updates, PR #213's documentation synchronization, and PR #214's
+community-link verification record.
 This page is a concise index of merged scope and evidence still required; issue
 closure by itself is not a release-readiness signal.
 
