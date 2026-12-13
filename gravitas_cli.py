@@ -1222,6 +1222,15 @@ def cmd_update(args: argparse.Namespace) -> int:
         }))
         return 0
 
+    if not isinstance(release, dict):
+        print(json.dumps({
+            "installed": installed,
+            "latest": "unknown",
+            "update_available": None,
+            "reason": "GitHub's latest-release response is not a JSON object.",
+        }))
+        return 0
+
     tag = release.get("tag_name")
     if not isinstance(tag, str) or not tag:
         print(json.dumps({
