@@ -45,7 +45,7 @@ def check_artifacts(artifacts: Path, temporary_root: Path) -> None:
             str(artifact),
         ])
         run([str(python), str(INSTALLED_CHECKER)])
-        run([str(python), "-m", "pip", "uninstall", "--yes", "gravitas"])
+        run([str(python), "-m", "pip", "uninstall", "--yes", "gravitas-agent-runtime"])
         assert_uninstalled(python, temporary_root)
 
 
@@ -62,7 +62,7 @@ def assert_uninstalled(python: Path, temporary_root: Path) -> None:
         "runtime = Path(sysconfig.get_path('data')) / 'share' / 'gravitas'",
         "remaining_assets = [str(path) for path in runtime.rglob('*') if path.is_file()] if runtime.is_dir() else []",
         "try:",
-        "    distribution('gravitas')",
+        "    distribution('gravitas-agent-runtime')",
         "    installed_distribution = True",
         "except PackageNotFoundError:",
         "    installed_distribution = False",

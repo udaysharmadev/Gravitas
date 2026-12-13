@@ -72,6 +72,36 @@ our verification restaged the existing bundle. To uninstall:
 agy plugin uninstall gravitas-native
 ```
 
+## Python CLI for OpenCode
+
+The Python distribution is named `gravitas-agent-runtime`; its console command remains
+`gravitas`. The distribution has not been published yet, so install the current
+source checkout in a virtual environment:
+
+```bash
+git clone --depth 1 https://github.com/udaysharmadev/Gravitas.git
+cd Gravitas
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install .
+```
+
+On Windows PowerShell, create and activate the environment with
+`py -3 -m venv .venv` and `.venv\Scripts\Activate.ps1`, then run
+`python -m pip install .`. Start OpenCode from the activated environment so
+`gravitas` is on `PATH`.
+
+After the distribution is published, install or upgrade it with:
+
+```bash
+python -m pip install --upgrade gravitas-agent-runtime
+```
+
+The existing [PyPI project named `gravitas`](https://pypi.org/project/gravitas/)
+belongs to another project ([source repository](https://github.com/liamrobinson1/gravitas)).
+Do not uninstall it by name unless you confirm it is an older source install of
+GRAVITAS. Use an isolated environment when unsure.
+
 ## Troubleshooting
 
 - `npx` unavailable: install a current Node.js/npm release, then rerun Core.

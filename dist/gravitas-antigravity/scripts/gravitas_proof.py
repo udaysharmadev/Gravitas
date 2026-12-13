@@ -142,7 +142,7 @@ def _file_sha256(path: Path) -> str | None:
 
 def _version() -> str:
     try:
-        return metadata.version("gravitas")
+        return metadata.version("gravitas-agent-runtime")
     except metadata.PackageNotFoundError:
         project = Path(__file__).resolve().parents[3] / "pyproject.toml"
         try:

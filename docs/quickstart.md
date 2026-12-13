@@ -25,7 +25,8 @@ agy plugin validate "$PWD/dist/gravitas-antigravity"
 
 ## OpenCode
 
-Requires `gravitas` on PATH (`pip install gravitas`) and python3.
+Requires Python 3.9+ and the Gravitas CLI on PATH. The distribution name and
+source install steps are in the [OpenCode CLI install guide](install.md#python-cli-for-opencode).
 
 ```bash
 cd your-project

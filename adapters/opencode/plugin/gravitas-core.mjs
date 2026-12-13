@@ -26,7 +26,8 @@
  * names a different file on Linux, so either would let an out-of-scope
  * write look in-scope.
  *
- * Requires `gravitas` (pip install gravitas) and python3 on PATH.
+ * Requires the `gravitas-agent-runtime` distribution (CLI: `gravitas`)
+ * and Python 3.9+ on PATH.
  */
 
 import { execFileSync } from "node:child_process";

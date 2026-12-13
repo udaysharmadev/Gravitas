@@ -75,6 +75,11 @@ class VerificationWorkflowTests(unittest.TestCase):
                 self.assertIn("scripts/check_built_package.py", step["run"])
 
         helper = (ROOT / "scripts" / "check_built_package.py").read_text(encoding="utf-8")
+        metadata = (ROOT / "pyproject.toml").read_text(encoding="utf-8")
+        self.assertIn('name = "gravitas-agent-runtime"', metadata)
+        self.assertIn('gravitas = "gravitas_cli:main"', metadata)
+        self.assertIn('"uninstall", "--yes", "gravitas-agent-runtime"', helper)
+        self.assertIn("distribution('gravitas-agent-runtime')", helper)
         self.assertIn("check_installed_package.py", helper)
         self.assertIn('"pip", "install"', helper)
         self.assertIn('"install", "--force-reinstall", "--no-deps"', helper)

@@ -5,6 +5,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 from pathlib import Path
 
 from jsonschema import Draft7Validator
@@ -16,7 +17,7 @@ SCRIPTS = ROOT / "plugins" / "gravitas-antigravity" / "scripts"
 sys.path.insert(0, str(SCRIPTS))
 
 from evidence_chain import sha256
-from gravitas_proof import build_receipt, validate_receipt, verify_receipt
+from gravitas_proof import _version, build_receipt, validate_receipt, verify_receipt
 
 
 class ProofReceiptTests(unittest.TestCase):
@@ -61,6 +62,13 @@ class ProofReceiptTests(unittest.TestCase):
     def tearDown(self):
         self.temp.cleanup()
         self.home_temp.cleanup()
+
+    def test_proof_version_uses_distribution_metadata(self):
+        with mock.patch(
+            "gravitas_proof.metadata.version", return_value="5.0.0"
+        ) as version:
+            self.assertEqual(_version(), "5.0.0")
+        version.assert_called_once_with("gravitas-agent-runtime")
 
     def cli(self, *args):
         return subprocess.run(
