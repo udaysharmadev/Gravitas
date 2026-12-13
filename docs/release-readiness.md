@@ -2,7 +2,7 @@
 
 **Status: draft; no release is approved or published.** This checklist records the release gates for the 5.0 milestone and the evidence needed to close them.
 
-Reviewed against `main` at `883c14de770f23b6a94d01dec3773729aa072114` (2026-12-13). For current evidence and limitations, see the [production-readiness board](production-readiness.md) and [implementation status](roadmap/implementation-status.md).
+Reviewed against `main` at `b17a41142d33f5e9f14683ed80f606ec1a0eab6d` (2026-12-13). For current evidence and limitations, see the [production-readiness board](production-readiness.md) and [implementation status](roadmap/implementation-status.md).
 
 ## Version recommendation
 
@@ -15,6 +15,7 @@ The repository currently has no GitHub Releases entry or final `v4.0.0` tag; onl
 - [x] Record the current package version and an unreleased changelog summary.
 - [x] Keep comparative-performance and host-compatibility claims bounded by the evidence on the [readiness board](production-readiness.md).
 - [x] PR #189's completion-gate behavior passed review and required checks; it merged to `main` as `11cf1376ea1e248a2c336be2c1fa2fa4bc6c702d`.
+- [ ] Select a unique PyPI distribution name and verify its install and upgrade path before the release candidate. This repository currently declares `gravitas`, while the [PyPI project](https://pypi.org/project/gravitas/) is an unrelated spherical-harmonics gravity package linked to [another source repository](https://github.com/liamrobinson1/gravitas). The CLI checks this repository's stable GitHub Releases and never recommends installing the name-matched PyPI project.
 - [ ] Verify Native hooks, delegated sessions, and completion behavior in a live Antigravity version.
 - [ ] Verify broader OpenCode behavior in live hosts. Loopback mock-provider runs on 1.18.23, 1.18.29, and 2.2.5 exercised a read, edit, missing-file error, and outside-scope denial. Real providers and more complex event sequences remain unverified. See the [readiness board](production-readiness.md).
 - [ ] Run fresh install, upgrade, repeat-install, and uninstall checks on the declared OS/Python/host matrix using the release candidate wheel, sdist, and generated bundle. PR #210's [verification run](https://github.com/udaysharmadev/Gravitas/actions/runs/48965980502) passed clean dependency-resolving wheel and sdist installs on Ubuntu Python 3.9/3.12/3.14 and Windows Python 3.12. PR #212's [verification run](https://github.com/udaysharmadev/Gravitas/actions/runs/49004747234) passed on the same matrix; it repeats the install of each artifact and checks that uninstall removes its files. The repeat install uses the same artifact and does not establish an upgrade from an older release. The pre-release baseline also has a local macOS package and Native install exercise documented below. Upgrade, actual release-candidate artifacts, and the full host matrix remain open.
