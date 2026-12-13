@@ -512,7 +512,6 @@ class ValidatorsPlanTests(unittest.TestCase):
             self.assertIn("make-test", plan["rungs"]["suite"]["validators"])
 
 
-
 class UpdateCommandTests(unittest.TestCase):
     def run_update(self, installed, *, check, response=None, error=None):
         import argparse
@@ -523,7 +522,8 @@ class UpdateCommandTests(unittest.TestCase):
              patch("urllib.request.urlopen") as urlopen, \
              redirect_stdout(io.StringIO()) as output:
             if response is not None:
-                urlopen.return_value.__enter__.return_value.read.return_value = json.dumps(response).encode()
+                urlopen.return_value.__enter__.return_value.read.return_value = json.dumps(
+                    response).encode()
             if error is not None:
                 urlopen.side_effect = error
             result = gravitas_cli.cmd_update(args)
@@ -556,7 +556,7 @@ class UpdateCommandTests(unittest.TestCase):
 
     def test_missing_stable_release_does_not_fall_back_to_pypi(self):
         import urllib.error
-        error = urllib.error.HTTPError(
+\n        error = urllib.error.HTTPError(
             "https://api.github.com/repos/udaysharmadev/Gravitas/releases/latest",
             404, "Not Found", {}, None)
         result, output, urlopen = self.run_update(
@@ -567,6 +567,13 @@ class UpdateCommandTests(unittest.TestCase):
         self.assertIn("No stable GitHub Release", output["reason"])
         self.assertEqual(urlopen.call_count, 1)
 
+    def test_malformed_release_document_is_unknown_instead_of_crashing(self):
+        result, output, _ = self.run_update("4.0.0", check=True, response=[])
+        self.assertEqual(result, 0)
+        self.assertEqual(output["latest"], "unknown")
+        self.assertIsNone(output["update_available"])
+        self.assertIn("not a JSON object", output["reason"])
+
     def test_offline_check_is_unknown_instead_of_a_false_update(self):
         result, output, _ = self.run_update(
             "4.0.0", check=True, error=OSError("offline"))
@@ -574,6 +581,7 @@ class UpdateCommandTests(unittest.TestCase):
         self.assertEqual(output["latest"], "unknown")
         self.assertIsNone(output["update_available"])
         self.assertIn("offline or unreachable", output["reason"])
+
 
 if __name__ == "__main__":
     unittest.main()
