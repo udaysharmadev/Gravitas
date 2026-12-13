@@ -3,7 +3,7 @@
 Last reviewed: **2026-12-13** (package identity and update-check audit; other evidence
 remains tied to its recorded dates and commits). This board distinguishes locally
 verified properties from release readiness. The review base is `main` at
-`b17a41142d33f5e9f14683ed80f606ec1a0eab6d`; the runtime baseline includes
+`0cc0882c50426f4838b4eb4d5bb5712977c0aa42`; the runtime baseline includes
 PR #189's changes at `11cf1376ea1e248a2c336be2c1fa2fa4bc6c702d`. This board
 records implementation and evidence boundaries, not release approval.
 It includes PRs
@@ -23,7 +23,7 @@ It includes PRs
 [#192](https://github.com/udaysharmadev/Gravitas/pull/192), and
 [#193](https://github.com/udaysharmadev/Gravitas/pull/193), and
 [#196](https://github.com/udaysharmadev/Gravitas/pull/196), and
-[#197](https://github.com/udaysharmadev/Gravitas/pull/197), [#209](https://github.com/udaysharmadev/Gravitas/pull/209), [#210](https://github.com/udaysharmadev/Gravitas/pull/210), [#211](https://github.com/udaysharmadev/Gravitas/pull/211), [#212](https://github.com/udaysharmadev/Gravitas/pull/212), [#213](https://github.com/udaysharmadev/Gravitas/pull/213), and [#214](https://github.com/udaysharmadev/Gravitas/pull/214). The source-linked
+[#197](https://github.com/udaysharmadev/Gravitas/pull/197), [#209](https://github.com/udaysharmadev/Gravitas/pull/209), [#210](https://github.com/udaysharmadev/Gravitas/pull/210), [#211](https://github.com/udaysharmadev/Gravitas/pull/211), [#212](https://github.com/udaysharmadev/Gravitas/pull/212), [#213](https://github.com/udaysharmadev/Gravitas/pull/213), and [#214](https://github.com/udaysharmadev/Gravitas/pull/214), [#216](https://github.com/udaysharmadev/Gravitas/pull/216), and [#217](https://github.com/udaysharmadev/Gravitas/pull/217). The source-linked
 research includes [the project review](project-review-2026-11-03.md), the
 [5.0 system audit](research/gravitas-next-generation.md), and the
 [pre-push validation](prepush-validation-2026-11-03.md).
