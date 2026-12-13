@@ -1,10 +1,10 @@
 # Gravitas 5.0 implementation status
 
-Reviewed against `main` at `1479d5e2af8f956dd9db95f36490749538a22649` (2026-12-13), including the 5.0 research coverage merged in PR #207, PR #188's runtime baseline,
+Reviewed against `main` at `fc36bebb68ec3584c7d404f6b6af951fb5a26d78` (2026-12-13), including the 5.0 research coverage merged in PR #207, PR #188's runtime baseline,
 PR #189's provisional session fixes, PR #192's versioned OpenCode V2 lifecycle,
 PR #193's mutation-generation freshness checks, PRs #209–#212's installation
 and readiness updates, PR #213's documentation synchronization, and PR #214's
-community-link verification record, PR #216's dated adoption snapshot, and PR #217's safer release update check.
+community-link verification record, PR #216's dated adoption snapshot, PR #217's safer release update check, and the implementation/readiness index syncs in PRs #218 and #219.
 This page is a concise index of merged scope and evidence still required; issue
 closure by itself is not a release-readiness signal.
 
@@ -48,7 +48,7 @@ closure by itself is not a release-readiness signal.
   model budget and retained raw trajectories.
 - **#81:** weak-backend A/B for solve rate, tokens per solve, and false
   completions.
-- **Package distribution identity:** `pyproject.toml` declares `gravitas`, which is already published for an unrelated spherical-harmonics gravity package. The update checker now reads this repository's stable GitHub Releases; a unique PyPI name and an actual install/upgrade path remain unverified. See the [release checklist](../release-readiness.md) and [readiness board](../production-readiness.md).
+- **Package distribution identity:** source metadata now selects the candidate `gravitas-agent-runtime`; the `gravitas` PyPI project belongs to an unrelated spherical-harmonics package. The CLI command remains `gravitas`, and the update checker reads this repository's stable GitHub Releases. PyPI availability and a published install/upgrade path remain unverified. See the [release checklist](../release-readiness.md) and [readiness board](../production-readiness.md).
 - **Live host verification:** native Antigravity behavior remains unverified.
   OpenCode 1.18.23, 1.18.29, and 2.2.5 each exercised a read, edit intent,
   missing-file error, and outside-scope denial using a loopback mock provider.
