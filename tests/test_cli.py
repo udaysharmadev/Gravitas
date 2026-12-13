@@ -556,7 +556,8 @@ class UpdateCommandTests(unittest.TestCase):
 
     def test_missing_stable_release_does_not_fall_back_to_pypi(self):
         import urllib.error
-\n        error = urllib.error.HTTPError(
+
+        error = urllib.error.HTTPError(
             "https://api.github.com/repos/udaysharmadev/Gravitas/releases/latest",
             404, "Not Found", {}, None)
         result, output, urlopen = self.run_update(
