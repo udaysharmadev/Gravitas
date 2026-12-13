@@ -48,7 +48,7 @@ closure by itself is not a release-readiness signal.
   model budget and retained raw trajectories.
 - **#81:** weak-backend A/B for solve rate, tokens per solve, and false
   completions.
-- **Package distribution identity:** source metadata now selects the candidate `gravitas-agent-runtime`; the `gravitas` PyPI project belongs to an unrelated spherical-harmonics package. The CLI command remains `gravitas`, and the update checker reads this repository's stable GitHub Releases. PyPI availability and a published install/upgrade path remain unverified. See the [release checklist](../release-readiness.md) and [readiness board](../production-readiness.md).
+- **Package distribution identity:** source metadata now selects the candidate `gravitas-agent-runtime`; the `gravitas` PyPI project belongs to an unrelated spherical-harmonics package. The CLI command remains `gravitas`, and the update checker reads this repository's stable GitHub Releases. The PyPI JSON endpoint returned 404 on 2026-12-13, indicating no registered project at check time; this does not reserve the name and it must be rechecked before the release candidate. The published install/upgrade path remains unverified. See the [release checklist](../release-readiness.md) and [readiness board](../production-readiness.md).
 - **Live host verification:** native Antigravity behavior remains unverified.
   OpenCode 1.18.23, 1.18.29, and 2.2.5 each exercised a read, edit intent,
   missing-file error, and outside-scope denial using a loopback mock provider.
