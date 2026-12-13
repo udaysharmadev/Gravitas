@@ -1,10 +1,10 @@
 # Gravitas 5.0 implementation status
 
-Reviewed against `main` at `883c14de770f23b6a94d01dec3773729aa072114` (2026-12-13), including the 5.0 research coverage merged in PR #207, PR #188's runtime baseline,
+Reviewed against `main` at `1479d5e2af8f956dd9db95f36490749538a22649` (2026-12-13), including the 5.0 research coverage merged in PR #207, PR #188's runtime baseline,
 PR #189's provisional session fixes, PR #192's versioned OpenCode V2 lifecycle,
 PR #193's mutation-generation freshness checks, PRs #209–#212's installation
 and readiness updates, PR #213's documentation synchronization, and PR #214's
-community-link verification record.
+community-link verification record, PR #216's dated adoption snapshot, and PR #217's safer release update check.
 This page is a concise index of merged scope and evidence still required; issue
 closure by itself is not a release-readiness signal.
 
@@ -34,6 +34,7 @@ closure by itself is not a release-readiness signal.
   recording session/call-bound evidence. These checks do not establish a
   secret holdout, real model result, broad live host compatibility, or runtime
   behavior for other tool events.
+- **Public project and community:** PR #216 preserves the Star History chart and adds a dated adoption snapshot with non-unique install-count disclosure. All 19 original community reel links remain preserved, with unverified creator and post details marked pending.
 - **Research:** full-text reviews for the eight papers in #64 and three
   additional papers named by the 5.0 brief (11 distinct papers), four pinned
   competitor source teardowns (#72), and a 35-report qualitative corpus (#73)
@@ -47,6 +48,7 @@ closure by itself is not a release-readiness signal.
   model budget and retained raw trajectories.
 - **#81:** weak-backend A/B for solve rate, tokens per solve, and false
   completions.
+- **Package distribution identity:** `pyproject.toml` declares `gravitas`, which is already published for an unrelated spherical-harmonics gravity package. The update checker now reads this repository's stable GitHub Releases; a unique PyPI name and an actual install/upgrade path remain unverified. See the [release checklist](../release-readiness.md) and [readiness board](../production-readiness.md).
 - **Live host verification:** native Antigravity behavior remains unverified.
   OpenCode 1.18.23, 1.18.29, and 2.2.5 each exercised a read, edit intent,
   missing-file error, and outside-scope denial using a loopback mock provider.
