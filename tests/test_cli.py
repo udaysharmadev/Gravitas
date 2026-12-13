@@ -512,5 +512,77 @@ class ValidatorsPlanTests(unittest.TestCase):
             self.assertIn("make-test", plan["rungs"]["suite"]["validators"])
 
 
+class UpdateCommandTests(unittest.TestCase):
+    def run_update(self, installed, *, check, response=None, error=None):
+        import argparse
+        import gravitas_cli
+
+        args = argparse.Namespace(check=check)
+        with patch("importlib.metadata.version", return_value=installed), \
+             patch("urllib.request.urlopen") as urlopen, \
+             redirect_stdout(io.StringIO()) as output:
+            if response is not None:
+                urlopen.return_value.__enter__.return_value.read.return_value = json.dumps(
+                    response).encode()
+            if error is not None:
+                urlopen.side_effect = error
+            result = gravitas_cli.cmd_update(args)
+        return result, json.loads(output.getvalue()), urlopen
+
+    def test_default_hint_does_not_recommend_the_reserved_pypi_name(self):
+        result, output, urlopen = self.run_update("4.0.0", check=False)
+        self.assertEqual(result, 0)
+        self.assertIn("docs/install.md", output["hint"])
+        self.assertNotIn("pip install", output["hint"])
+        self.assertNotIn("PyPI", output["hint"])
+        urlopen.assert_not_called()
+
+    def test_check_uses_this_repository_latest_stable_github_release(self):
+        result, output, urlopen = self.run_update(
+            "4.0.0", check=True, response={"tag_name": "v5.0.0"})
+        self.assertEqual(result, 0)
+        self.assertEqual(output["latest"], "5.0.0")
+        self.assertTrue(output["update_available"])
+        urlopen.assert_called_once_with(
+            "https://api.github.com/repos/udaysharmadev/Gravitas/releases/latest",
+            timeout=10,
+        )
+
+    def test_installed_version_newer_than_release_is_not_an_update(self):
+        result, output, _ = self.run_update(
+            "5.0.1", check=True, response={"tag_name": "v5.0.0"})
+        self.assertEqual(result, 0)
+        self.assertFalse(output["update_available"])
+
+    def test_missing_stable_release_does_not_fall_back_to_pypi(self):
+        import urllib.error
+
+        error = urllib.error.HTTPError(
+            "https://api.github.com/repos/udaysharmadev/Gravitas/releases/latest",
+            404, "Not Found", {}, None)
+        result, output, urlopen = self.run_update(
+            "4.0.0", check=True, error=error)
+        self.assertEqual(result, 0)
+        self.assertIsNone(output["latest"])
+        self.assertFalse(output["update_available"])
+        self.assertIn("No stable GitHub Release", output["reason"])
+        self.assertEqual(urlopen.call_count, 1)
+
+    def test_malformed_release_document_is_unknown_instead_of_crashing(self):
+        result, output, _ = self.run_update("4.0.0", check=True, response=[])
+        self.assertEqual(result, 0)
+        self.assertEqual(output["latest"], "unknown")
+        self.assertIsNone(output["update_available"])
+        self.assertIn("not a JSON object", output["reason"])
+
+    def test_offline_check_is_unknown_instead_of_a_false_update(self):
+        result, output, _ = self.run_update(
+            "4.0.0", check=True, error=OSError("offline"))
+        self.assertEqual(result, 0)
+        self.assertEqual(output["latest"], "unknown")
+        self.assertIsNone(output["update_available"])
+        self.assertIn("offline or unreachable", output["reason"])
+
+
 if __name__ == "__main__":
     unittest.main()
