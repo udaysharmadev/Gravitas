@@ -513,6 +513,23 @@ class ValidatorsPlanTests(unittest.TestCase):
 
 
 class UpdateCommandTests(unittest.TestCase):
+    def test_installed_version_comes_from_gravitas_distribution(self):
+        import argparse
+        import gravitas_cli
+
+        def installed_version(distribution):
+            return {
+                "gravitas-agent-runtime": "4.0.0",
+                "gravitas": "99.0.0",
+            }[distribution]
+
+        with patch("importlib.metadata.version", side_effect=installed_version), \
+             redirect_stdout(io.StringIO()) as output:
+            result = gravitas_cli.cmd_update(argparse.Namespace(check=False))
+
+        self.assertEqual(result, 0)
+        self.assertEqual(json.loads(output.getvalue())["installed"], "4.0.0")
+
     def run_update(self, installed, *, check, response=None, error=None):
         import argparse
         import gravitas_cli
