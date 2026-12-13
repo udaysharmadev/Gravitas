@@ -65,14 +65,19 @@ class VerificationWorkflowTests(unittest.TestCase):
         self.assertIn("3.14", versions)
         self.assertTrue(any(step.get("uses", "").startswith("actions/setup-node@") for step in job["steps"]))
 
-    def test_package_smokes_cover_linux_and_windows_with_fresh_artifact_installs(self):
+    def test_package_smokes_cover_linux_windows_and_macos_with_fresh_artifact_installs(self):
         document = workflow("gravitas.yml")
-        for job_name in ("gravitas-verify", "windows-portability"):
+        for job_name in ("gravitas-verify", "windows-portability", "macos-package-install"):
             with self.subTest(job=job_name):
                 steps = document["jobs"][job_name]["steps"]
                 step = next(item for item in steps if item.get("name") == "Package build and clean install smoke test")
                 self.assertIn("python -m pip install build", step["run"])
                 self.assertIn("scripts/check_built_package.py", step["run"])
+
+        macos = document["jobs"]["macos-package-install"]
+        self.assertEqual(macos["runs-on"], "macos-15")
+        setup_python = next(step for step in macos["steps"] if step.get("uses") == "actions/setup-python@v5")
+        self.assertEqual(setup_python["with"]["python-version"], "3.14")
 
         helper = (ROOT / "scripts" / "check_built_package.py").read_text(encoding="utf-8")
         metadata = (ROOT / "pyproject.toml").read_text(encoding="utf-8")
