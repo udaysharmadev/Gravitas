@@ -1180,7 +1180,7 @@ def cmd_update(args: argparse.Namespace) -> int:
     """Report the installed version and latest stable GRAVITAS GitHub release."""
     try:
         from importlib.metadata import version as package_version
-        installed = package_version("gravitas")
+        installed = package_version("gravitas-agent-runtime")
     except Exception:  # noqa: BLE001 -- metadata may be absent in checkouts
         installed = "checkout"
     if not args.check:
