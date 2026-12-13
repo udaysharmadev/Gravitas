@@ -2,7 +2,7 @@
 
 **Status: draft; no release is approved or published.** This checklist records the release gates for the 5.0 milestone and the evidence needed to close them.
 
-Reviewed against `main` at `fc36bebb68ec3584c7d404f6b6af951fb5a26d78` (2026-12-13), including the adoption snapshot in PR #216, release-update check in PR #217, and readiness-index syncs in PRs #218 and #219. For current evidence and limitations, see the [production-readiness board](production-readiness.md) and [implementation status](roadmap/implementation-status.md).
+Reviewed against `main` at `355d3ef998be9a0d656a8ec67ad81658188a3609` (2026-12-13), including the adoption snapshot in PR #216, release-update check in PR #217, readiness-index syncs in PRs #218 and #219, and package distribution identity in PR #220. For current evidence and limitations, see the [production-readiness board](production-readiness.md) and [implementation status](roadmap/implementation-status.md).
 
 ## Version recommendation
 
@@ -15,7 +15,7 @@ The repository currently has no GitHub Releases entry or final `v4.0.0` tag; onl
 - [x] Record the current package version and an unreleased changelog summary.
 - [x] Keep comparative-performance and host-compatibility claims bounded by the evidence on the [readiness board](production-readiness.md).
 - [x] PR #189's completion-gate behavior passed review and required checks; it merged to `main` as `11cf1376ea1e248a2c336be2c1fa2fa4bc6c702d`.
-- [x] Select `gravitas-agent-runtime` as the candidate PyPI distribution name while keeping the `gravitas` CLI command. Clean wheel/sdist installation and uninstall checks run in CI.
+- [x] Select `gravitas-agent-runtime` as the candidate PyPI distribution name in PR #220 while keeping the `gravitas` CLI command. Clean wheel/sdist installation and uninstall checks run in CI on Ubuntu and Windows; the workflow also checks macOS 15 arm64 with Python 3.14.
 - [ ] Confirm the candidate name is available on PyPI and verify its published first-install and upgrade path before the release candidate. The existing [PyPI project named `gravitas`](https://pypi.org/project/gravitas/) is an unrelated spherical-harmonics gravity package linked to [another source repository](https://github.com/liamrobinson1/gravitas); never install or uninstall that project as GRAVITAS.
 - [ ] Verify Native hooks, delegated sessions, and completion behavior in a live Antigravity version.
 - [ ] Verify broader OpenCode behavior in live hosts. Loopback mock-provider runs on 1.18.23, 1.18.29, and 2.2.5 exercised a read, edit, missing-file error, and outside-scope denial. Real providers and more complex event sequences remain unverified. See the [readiness board](production-readiness.md).
