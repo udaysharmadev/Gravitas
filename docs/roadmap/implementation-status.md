@@ -1,10 +1,10 @@
 # Gravitas 5.0 implementation status
 
-Reviewed against `main` at `fc36bebb68ec3584c7d404f6b6af951fb5a26d78` (2026-12-13), including the 5.0 research coverage merged in PR #207, PR #188's runtime baseline,
+Reviewed against `main` at `355d3ef998be9a0d656a8ec67ad81658188a3609` (2026-12-13), including the 5.0 research coverage merged in PR #207, PR #188's runtime baseline,
 PR #189's provisional session fixes, PR #192's versioned OpenCode V2 lifecycle,
 PR #193's mutation-generation freshness checks, PRs #209–#212's installation
 and readiness updates, PR #213's documentation synchronization, and PR #214's
-community-link verification record, PR #216's dated adoption snapshot, PR #217's safer release update check, and the implementation/readiness index syncs in PRs #218 and #219.
+community-link verification record, PR #216's dated adoption snapshot, PR #217's safer release update check, and readiness-index syncs in PRs #218 and #219, plus PR #220's Python distribution rename.
 This page is a concise index of merged scope and evidence still required; issue
 closure by itself is not a release-readiness signal.
 
@@ -68,8 +68,9 @@ closure by itself is not a release-readiness signal.
   run](https://github.com/udaysharmadev/Gravitas/actions/runs/48965980502) passed
   the clean installs; PR #212's [verification run](https://github.com/udaysharmadev/Gravitas/actions/runs/49004747234)
   also passed repeat installs and uninstall checks for both artifacts across
-  that matrix. These checks do not establish an upgrade from an older release
-  or cover the full release-candidate OS/Python/host matrix.
+  that matrix. A dedicated macOS 15 arm64 Python 3.14 package job now runs the
+  same artifact helper. These checks do not establish an upgrade from an older
+  release or cover the full release-candidate OS/Python/host matrix.
 
 ## Budget and evidence boundary
 

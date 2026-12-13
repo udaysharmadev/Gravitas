@@ -13,6 +13,7 @@ This is a summary of merged development work, not a release. The package version
 - Added safe migration of shell-free legacy validator commands to argv arrays; commands requiring shell interpretation remain flagged for manual migration.
 - Recorded provider-free runtime-overhead measurements. They do not establish model-quality gains, task-level savings, or live-host performance.
 - Selected `gravitas-agent-runtime` as the candidate Python distribution name while preserving the `gravitas` CLI command; no PyPI release is published.
+- Added macOS 15 arm64 wheel/sdist install, repeat-install, and uninstall coverage to CI.
 
 See the [5.0 release-readiness checklist](docs/release-readiness.md) for migration guidance, open gates, and rollback steps.
 
