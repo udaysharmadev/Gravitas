@@ -2,7 +2,7 @@
 
 **Status: draft; no release is approved or published.** This checklist records the release gates for the 5.0 milestone and the evidence needed to close them.
 
-Reviewed against `main` at `b17a41142d33f5e9f14683ed80f606ec1a0eab6d` (2026-12-13). For current evidence and limitations, see the [production-readiness board](production-readiness.md) and [implementation status](roadmap/implementation-status.md).
+Reviewed against `main` at `0cc0882c50426f4838b4eb4d5bb5712977c0aa42` (2026-12-13), including the adoption snapshot in PR #216 and safer release-update check in PR #217. For current evidence and limitations, see the [production-readiness board](production-readiness.md) and [implementation status](roadmap/implementation-status.md).
 
 ## Version recommendation
 
