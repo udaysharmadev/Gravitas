@@ -2,7 +2,7 @@
 
 **Status: draft; no release is approved or published.** This checklist records the release gates for the 5.0 milestone and the evidence needed to close them.
 
-Reviewed against `main` at `068d56f15312d6248f83863bde268c644e0b96d5` (2026-12-13), including the adoption snapshot in PR #216, release-update check in PR #217, readiness-index syncs in PRs #218 and #219, package distribution identity in PR #220, and macOS artifact checks in PR #221. For current evidence and limitations, see the [production-readiness board](production-readiness.md) and [implementation status](roadmap/implementation-status.md).
+Reviewed against `main` at `c945a3c36b3f58ff3979c7532cfbce9665454773` (2026-12-14), including the adoption snapshot in PR #216, release-update check in PR #217, readiness-index syncs in PRs #218 and #219, package distribution identity in PR #220, macOS artifact installation evidence in PRs #221 and #222, and the installed-version update fix in PR #223. For current evidence and limitations, see the [production-readiness board](production-readiness.md) and [implementation status](roadmap/implementation-status.md).
 
 ## Version recommendation
 
@@ -16,6 +16,7 @@ The repository currently has no GitHub Releases entry or final `v4.0.0` tag; onl
 - [x] Keep comparative-performance and host-compatibility claims bounded by the evidence on the [readiness board](production-readiness.md).
 - [x] PR #189's completion-gate behavior passed review and required checks; it merged to `main` as `11cf1376ea1e248a2c336be2c1fa2fa4bc6c702d`.
 - [x] Select `gravitas-agent-runtime` as the candidate PyPI distribution name in PR #220 while keeping the `gravitas` CLI command. Clean wheel/sdist installation and uninstall checks passed on Ubuntu and Windows in PR #220; PR #221's [verification run](https://github.com/udaysharmadev/Gravitas/actions/runs/49106006002) also passed them on macOS 15 arm64 with Python 3.14.
+- [x] Fix `gravitas update` to read installed metadata from the renamed distribution in PR #223. Seven focused update-command tests passed; the post-merge [main verification run](https://github.com/udaysharmadev/Gravitas/actions/runs/49145181742) passed Windows portability, Python 3.9/3.12/3.14, and macOS package jobs.
 - [ ] Confirm the candidate name is available on PyPI and verify its published first-install and upgrade path before the release candidate. On 2026-12-13, the [candidate PyPI JSON endpoint](https://pypi.org/pypi/gravitas-agent-runtime/json) returned 404, so no project was registered at check time; this does not reserve the name and must be rechecked before the release candidate. The existing [PyPI project named `gravitas`](https://pypi.org/project/gravitas/) is an unrelated spherical-harmonics gravity package linked to [another source repository](https://github.com/liamrobinson1/gravitas); never install or uninstall that project as GRAVITAS.
 - [ ] Verify Native hooks, delegated sessions, and completion behavior in a live Antigravity version.
 - [ ] Verify broader OpenCode behavior in live hosts. Loopback mock-provider runs on 1.18.23, 1.18.29, and 2.2.5 exercised a read, edit, missing-file error, and outside-scope denial. Real providers and more complex event sequences remain unverified. See the [readiness board](production-readiness.md).

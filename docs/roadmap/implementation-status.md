@@ -1,10 +1,10 @@
 # Gravitas 5.0 implementation status
 
-Reviewed against `main` at `068d56f15312d6248f83863bde268c644e0b96d5` (2026-12-13), including the 5.0 research coverage merged in PR #207, PR #188's runtime baseline,
+Reviewed against `main` at `c945a3c36b3f58ff3979c7532cfbce9665454773` (2026-12-14), including the 5.0 research coverage merged in PR #207, PR #188's runtime baseline,
 PR #189's provisional session fixes, PR #192's versioned OpenCode V2 lifecycle,
 PR #193's mutation-generation freshness checks, PRs #209–#212's installation
 and readiness updates, PR #213's documentation synchronization, and PR #214's
-community-link verification record, PR #216's dated adoption snapshot, PR #217's safer release update check, and readiness-index syncs in PRs #218 and #219, plus PR #220's Python distribution rename and PR #221's macOS artifact checks.
+community-link verification record, PR #216's dated adoption snapshot, PR #217's safer release update check, readiness-index syncs in PRs #218 and #219, PR #220's Python distribution rename, PR #221's macOS package tests, PR #222's recorded package evidence, and PR #223's installed-version update fix.
 This page is a concise index of merged scope and evidence still required; issue
 closure by itself is not a release-readiness signal.
 
@@ -34,6 +34,7 @@ closure by itself is not a release-readiness signal.
   recording session/call-bound evidence. These checks do not establish a
   secret holdout, real model result, broad live host compatibility, or runtime
   behavior for other tool events.
+- **Installation and update:** `gravitas-agent-runtime` is the installed distribution while the CLI remains `gravitas`. PR #223 fixes `gravitas update` to read the renamed distribution's installed version; seven focused update-command tests and the post-merge main verification run passed. The published install and upgrade path remains open below.
 - **Public project and community:** PR #216 preserves the Star History chart and adds a dated adoption snapshot with non-unique install-count disclosure. All 19 original community reel links remain preserved, with unverified creator and post details marked pending.
 - **Research:** full-text reviews for the eight papers in #64 and three
   additional papers named by the 5.0 brief (11 distinct papers), four pinned
@@ -48,7 +49,7 @@ closure by itself is not a release-readiness signal.
   model budget and retained raw trajectories.
 - **#81:** weak-backend A/B for solve rate, tokens per solve, and false
   completions.
-- **Package distribution identity:** source metadata now selects the candidate `gravitas-agent-runtime`; the `gravitas` PyPI project belongs to an unrelated spherical-harmonics package. The CLI command remains `gravitas`, and the update checker reads this repository's stable GitHub Releases. The PyPI JSON endpoint returned 404 on 2026-12-13, indicating no registered project at check time; this does not reserve the name and it must be rechecked before the release candidate. The published install/upgrade path remains unverified. See the [release checklist](../release-readiness.md) and [readiness board](../production-readiness.md).
+- **Package distribution identity:** source metadata now selects the candidate `gravitas-agent-runtime`; the `gravitas` PyPI project belongs to an unrelated spherical-harmonics package. The CLI command remains `gravitas`; PR #223 fixes installed-version lookup to use `gravitas-agent-runtime`, and the update checker reads this repository's stable GitHub Releases. The PyPI JSON endpoint returned 404 on 2026-12-13, indicating no registered project at check time; this does not reserve the name and it must be rechecked before the release candidate. The published install/upgrade path remains unverified. See the [release checklist](../release-readiness.md) and [readiness board](../production-readiness.md).
 - **Live host verification:** native Antigravity behavior remains unverified.
   OpenCode 1.18.23, 1.18.29, and 2.2.5 each exercised a read, edit intent,
   missing-file error, and outside-scope denial using a loopback mock provider.
