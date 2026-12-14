@@ -60,22 +60,21 @@ IMPORT_PATTERNS = (
 
 def iter_source_files(root: Path, *, status: dict | None = None):
     root = root.resolve()
-    count = 0
-    for path in sorted(root.rglob("*")):
-        if not path.is_file() or path.suffix not in SOURCE_SUFFIXES:
-            continue
-        try:
-            relative_parts = path.relative_to(root).parts
-        except ValueError:
-            continue
-        if any(part in SKIP_PARTS for part in relative_parts):
-            continue
-        try:
-            if not path.resolve().is_relative_to(root):
+    candidates: list[Path] = []
+    for dirpath, dirnames, filenames in os.walk(root, topdown=True, followlinks=False):
+        dirnames[:] = [name for name in dirnames if name not in SKIP_PARTS]
+        current_dir = Path(dirpath)
+        for name in filenames:
+            path = current_dir / name
+            if path.suffix not in SOURCE_SUFFIXES or not path.is_file():
                 continue
-        except (OSError, RuntimeError):
-            continue
-        count += 1
+            try:
+                if not path.resolve().is_relative_to(root):
+                    continue
+            except (OSError, RuntimeError):
+                continue
+            candidates.append(path)
+    for count, path in enumerate(sorted(candidates), 1):
         if count > MAX_FILES:
             if status is not None:
                 status["truncated"] = True
@@ -175,9 +174,13 @@ def co_changed_pairs(root: Path) -> dict[str, dict[str, int]]:
     return pairs
 
 
+_IDENT_BOUNDARY = re.compile(r"\b[A-Za-z_][A-Za-z0-9_]*\b")
+
+
 def build_index(root: Path) -> dict:
     root = root.resolve()
     files: dict[str, dict] = {}
+    texts: dict[str, str] = {}
     status: dict = {}
     issues: list[dict] = []
     for path in iter_source_files(root, status=status):
@@ -189,6 +192,7 @@ def build_index(root: Path) -> dict:
         except OSError:
             issues.append({"reason": "source-stat-unavailable", "path": relative})
             continue
+        texts[relative] = text
         files[relative] = {
             "symbols": extract_symbols(text),
             "imports": extract_imports(text),
@@ -197,46 +201,75 @@ def build_index(root: Path) -> dict:
             "content_sha256": content_sha256,
             "line_count": line_count,
         }
-    stems: dict[str, list[str]] = {}
-    for relative in files:
-        stems.setdefault(Path(relative).stem, []).append(relative)
     index = {"version": INDEX_VERSION, "root": str(root), "files": files}
     if status.get("truncated"):
         issues.append({"reason": "source-file-limit"})
-    _attach_relations(index, root, issues)
+    _attach_relations(index, root, issues, texts=texts)
     return index
 
 
-def _attach_relations(index: dict, root: Path, issues: list[dict]) -> None:
+def _attach_relations(
+    index: dict, root: Path, issues: list[dict], *, texts: dict[str, str] | None = None
+) -> None:
     files = index["files"]
     stems: dict[str, list[str]] = {}
+    file_stems: dict[str, str] = {}
     for relative in files:
-        stems.setdefault(Path(relative).stem, []).append(relative)
+        stem = Path(relative).stem
+        file_stems[relative] = stem
+        stems.setdefault(stem, []).append(relative)
+
+    importers_by_target: dict[str, set[str]] = {}
+    for other, other_info in files.items():
+        for spec in other_info["imports"]:
+            for target in stems.get(specifier_stem(spec), ()):
+                if target != other:
+                    importers_by_target.setdefault(target, set()).add(other)
+
+    cached_texts = dict(texts) if texts is not None else {}
+    symbol_mentions: dict[str, set[str]] = {}
+    for relative in files:
+        text = cached_texts.get(relative)
+        if text is None:
+            text = read_text(root / relative, issues=issues, relative=relative)
+            cached_texts[relative] = text
+        for token in set(_IDENT_BOUNDARY.findall(text)):
+            symbol_mentions.setdefault(token, set()).add(relative)
+
+    test_files = [other for other, other_info in files.items() if other_info["test"]]
+    dir_configs: dict[Path, list[str]] = {}
+
+    def configs_for_dir(directory: Path) -> list[str]:
+        cached = dir_configs.get(directory)
+        if cached is not None:
+            return cached
+        found: list[str] = []
+        try:
+            for child in directory.iterdir():
+                if child.name in CONFIG_NAMES:
+                    found.append(child.relative_to(root).as_posix())
+        except OSError:
+            pass
+        if directory != root and root in directory.parents:
+            found.extend(configs_for_dir(directory.parent))
+        dir_configs[directory] = found
+        return found
+
     for relative, info in files.items():
-        importers = sorted({
-            other for other, other_info in files.items() if other != relative
-            for spec in other_info["imports"]
-            if relative in stems.get(specifier_stem(spec), [])})
+        importers = sorted(importers_by_target.get(relative, ()))
+        importer_set = set(importers)
+        callers = set(importers)
+        for symbol in info["symbols"]:
+            callers.update(symbol_mentions.get(symbol, ()))
+        callers.discard(relative)
         info["imported_by"] = importers
-        info["callers"] = sorted(importers)
-    # Symbol references need file text; resolved in a second pass below.
-    texts = {relative: read_text(root / relative, issues=issues, relative=relative) for relative in files}
-    for relative, info in files.items():
-        if info["symbols"]:
-            pattern = re.compile(r"\b(?:" + "|".join(re.escape(s) for s in info["symbols"]) + r")\b")
-            for other in files:
-                if other == relative:
-                    continue
-                if pattern.search(texts.get(other, "")):
-                    if other not in info["callers"]:
-                        info["callers"].append(other)
-            info["callers"] = sorted(info["callers"])
+        info["callers"] = sorted(callers)
+        stem = file_stems[relative]
         info["tested_by"] = sorted(
-            other for other in files
-            if other != relative and files[other]["test"]
-            and (other in info["callers"] or other in info["imported_by"]
-                 or Path(relative).stem in other))
-        info["configured_by"] = sorted(configured_by(root, relative))
+            other for other in test_files
+            if other != relative
+            and (other in callers or other in importer_set or stem in other))
+        info["configured_by"] = sorted(configs_for_dir((root / relative).parent))
     pairs = co_changed_pairs(root)
     for relative, info in files.items():
         bucket = pairs.get(relative, {})
@@ -314,6 +347,7 @@ def refresh_index(root: Path, index: dict, *, force_paths: set[str] | None = Non
     """Rebuild entries whose stat/content changed; drop deleted files."""
     root = root.resolve()
     files = index.get("files", {})
+    texts: dict[str, str] = {}
     force_paths = force_paths or set()
     changed = False
     status: dict = {}
@@ -339,6 +373,7 @@ def refresh_index(root: Path, index: dict, *, force_paths: set[str] | None = Non
         if (files[relative].get("fingerprint") != fingerprint
                 or relative in previous_issues or relative in force_paths):
             text, content_sha256, line_count = read_source(path, issues=issues, relative=relative)
+            texts[relative] = text
             files[relative].update({
                 "symbols": extract_symbols(text),
                 "imports": extract_imports(text),
@@ -358,6 +393,7 @@ def refresh_index(root: Path, index: dict, *, force_paths: set[str] | None = Non
             except OSError:
                 issues.append({"reason": "source-stat-unavailable", "path": relative})
                 continue
+            texts[relative] = text
             files[relative] = {
                 "symbols": extract_symbols(text),
                 "imports": extract_imports(text),
@@ -367,7 +403,7 @@ def refresh_index(root: Path, index: dict, *, force_paths: set[str] | None = Non
                 "line_count": line_count,
             }
             changed = True
-    _attach_relations(index, root, issues)
+    _attach_relations(index, root, issues, texts=texts)
     return index
 
 

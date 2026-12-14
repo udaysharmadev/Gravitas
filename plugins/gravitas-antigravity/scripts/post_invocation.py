@@ -11,11 +11,10 @@ from __future__ import annotations
 import json
 import sys
 from pathlib import Path
-from hook_runtime import ensure_jsonschema_runtime
 from datetime import datetime, timezone
 from impact_graph import build_impact_graph
 from child_session import claim_pending_child, save_state, state_lock
-from evidence_chain import resolution_matches, verified_resolution_records, verify_with_anchor
+from evidence_chain import active_failures, load_failures, verified_resolution_records, verify_with_anchor
 from session_context import conversation_key, enter_workspace, session_dir_for_payload
 from gravitas_evidence import criterion_states
 
@@ -91,32 +90,14 @@ def update_state_from_evidence(
         state["impact_graph"] = graph
         state["verification_targets"] = targets
 
-    failures_path = session_dir / "failures.jsonl"
-    if failures_path.exists():
-        latest_by_fingerprint = {}
-        unkeyed = []
-        failures = []
-        for line in failures_path.read_text().splitlines():
-            try:
-                entry = json.loads(line)
-            except json.JSONDecodeError:
-                continue
-            if not isinstance(entry, dict):
-                continue
-            failures.append(entry)
-        resolutions = {}
-        if any(entry.get("resolved") is True for entry in failures):
-            resolutions = verified_resolution_records(session_dir)
-        for entry in failures:
-            fingerprint = entry.get("fingerprint")
-            if fingerprint:
-                latest_by_fingerprint[fingerprint] = entry
-            elif not resolution_matches(entry, resolutions.get(entry.get("resolution_id"))):
-                unkeyed.append(entry)
-        state["known_failures"] = unkeyed + [
-            entry for entry in latest_by_fingerprint.values()
-            if not resolution_matches(entry, resolutions.get(entry.get("resolution_id")))
-        ]
+    failures = load_failures(session_dir)
+    if failures:
+        resolutions = (
+            verified_resolution_records(session_dir)
+            if any(entry.get("resolved") is True for entry in failures)
+            else {}
+        )
+        state["known_failures"] = active_failures(failures, resolutions)
 
     coverage = {identifier: info["status"] for identifier, info in states.items()}
     (session_dir / "coverage.json").write_text(json.dumps(coverage, indent=2) + "\n")
@@ -165,5 +146,4 @@ def main():
 
 
 if __name__ == "__main__":
-    ensure_jsonschema_runtime()
     main()
