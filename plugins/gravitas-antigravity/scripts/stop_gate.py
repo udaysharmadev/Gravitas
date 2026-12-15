@@ -67,7 +67,7 @@ def load_contract(session_dir: Path) -> dict | None:
     if not contract_path.exists():
         return None
     try:
-        with open(contract_path) as f:
+        with open(contract_path, encoding="utf-8") as f:
             contract = json.load(f)
     except (OSError, json.JSONDecodeError):
         return None
@@ -79,7 +79,9 @@ def load_evidence(session_dir: Path) -> list:
     if not evidence_path.exists():
         return []
     evidence = []
-    with open(evidence_path) as f:
+    # Decode legacy Windows bytes for diagnostics; verify_with_anchor below
+    # still reads strictly and blocks completion when the ledger is corrupt.
+    with open(evidence_path, encoding="utf-8", errors="replace") as f:
         for line in f:
             line = line.strip()
             if line:
@@ -93,7 +95,7 @@ def load_evidence(session_dir: Path) -> list:
 def load_state(session_dir: Path) -> dict:
     state_path = session_dir / "state.json"
     if state_path.exists():
-        with open(state_path) as f:
+        with open(state_path, encoding="utf-8") as f:
             return json.load(f)
     return {}
 
@@ -103,14 +105,22 @@ def load_failures(session_dir: Path) -> list:
     if not failures_path.exists():
         return []
     failures = []
-    with open(failures_path) as f:
-        for line in f:
-            line = line.strip()
-            if line:
-                try:
-                    failures.append(json.loads(line))
-                except json.JSONDecodeError:
-                    pass
+    raw = failures_path.read_bytes()
+    corrupt_encoding = False
+    try:
+        contents = raw.decode("utf-8")
+    except UnicodeDecodeError:
+        contents = raw.decode("utf-8", errors="replace")
+        corrupt_encoding = True
+    for line in contents.splitlines():
+        line = line.strip()
+        if line:
+            try:
+                failures.append(json.loads(line))
+            except json.JSONDecodeError:
+                pass
+    if corrupt_encoding:
+        failures.append({"_ledger_corrupt": True, "message": "failure ledger contains invalid UTF-8"})
     return failures
 
 
@@ -163,7 +173,7 @@ def count_stop_gate_cycles(session_dir: Path) -> int:
 
 def record_stop_gate_cycle(session_dir: Path, decision: str, reason: str):
     gate_log = session_dir / "stop_gate.log"
-    with open(gate_log, "a") as f:
+    with open(gate_log, "a", encoding="utf-8") as f:
         f.write(json.dumps({
             "timestamp": datetime.now(timezone.utc).isoformat(),
             "decision": decision,
