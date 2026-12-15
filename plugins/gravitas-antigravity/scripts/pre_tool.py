@@ -43,7 +43,7 @@ from session_context import conversation_key, enter_workspace, session_dir_for_p
 def load_contract(session_dir: Path) -> dict:
     contract_path = session_dir / "contract.json"
     if contract_path.exists():
-        with open(contract_path) as f:
+        with open(contract_path, encoding="utf-8") as f:
             return json.load(f)
     return {}
 
@@ -53,14 +53,24 @@ def load_failures(session_dir: Path) -> list:
     if not failures_path.exists():
         return []
     failures = []
-    with open(failures_path) as f:
-        for line in f:
-            line = line.strip()
-            if line:
-                try:
-                    failures.append(json.loads(line))
-                except json.JSONDecodeError:
-                    pass
+    raw = failures_path.read_bytes()
+    corrupt_encoding = False
+    try:
+        contents = raw.decode("utf-8")
+    except UnicodeDecodeError:
+        # Older Windows hooks may have written bytes in the active code page.
+        # Salvage parseable records but retain a fail-closed corruption marker.
+        contents = raw.decode("utf-8", errors="replace")
+        corrupt_encoding = True
+    for line in contents.splitlines():
+        line = line.strip()
+        if line:
+            try:
+                failures.append(json.loads(line))
+            except json.JSONDecodeError:
+                pass
+    if corrupt_encoding:
+        failures.append({"_ledger_corrupt": True, "message": "failure ledger contains invalid UTF-8"})
     return failures
 
 
@@ -89,7 +99,7 @@ def load_reads(session_dir: Path) -> set:
     evidence_path = session_dir / "evidence.jsonl"
     if not evidence_path.exists():
         return set()
-    with open(evidence_path) as f:
+    with open(evidence_path, encoding="utf-8", errors="replace") as f:
         for line in f:
             line = line.strip()
             if line:
@@ -229,6 +239,23 @@ def main():
 
     failures = load_failures(session_dir) if session_dir else []
     reads = load_reads(session_dir) if session_dir else set()
+
+    # Never let a damaged historical ledger authorize a mutation. Read-only
+    # tools remain available so the session can be inspected and repaired.
+    mutating = (action.kind in ("write", "network")
+                or (action.kind == "execute" and action.mutation != "none"))
+    if mutating and any(
+        isinstance(entry, dict) and entry.get("_ledger_corrupt") is True
+        for entry in failures
+    ):
+        deny("Gravitas failure ledger contains invalid UTF-8; mutation denied fail-closed.")
+        return
+    if mutating and session_dir and (session_dir / "evidence.jsonl").exists():
+        valid, chain_reason = verify_with_anchor(session_dir)
+        if not valid:
+            deny(f"Gravitas evidence ledger is invalid; mutation denied fail-closed ({chain_reason}).")
+            return
+
     fingerprint = action_fingerprint(envelope.tool, envelope.args)
 
     # A resolution re-arms exactly the latest failure for that fingerprint.
@@ -325,7 +352,7 @@ def main():
                 kind = "native_file" if action.kind == "write" else "native_shell"
                 intent.update({"mutation_kind": kind, "mutation_id": operation})
             append_evidence(session_dir, intent)
-            valid, _ = verify_with_anchor(session_dir)
+            valid, verify_reason = verify_with_anchor(session_dir)
         except (OSError, ValueError) as error:
             valid = False
             anchor_error = error
@@ -333,7 +360,8 @@ def main():
             if isinstance(anchor_error, ValueError) and "jsonschema" in str(anchor_error):
                 deny("Gravitas hooks require the 'jsonschema' Python package to anchor mutation intent; install jsonschema or make a Python with it available on PATH.")
             else:
-                deny("Gravitas could not anchor mutation intent; denied fail-closed.")
+                detail = f"{type(anchor_error).__name__}: {anchor_error}" if anchor_error else verify_reason
+                deny(f"Gravitas could not anchor mutation intent ({detail}); denied fail-closed.")
             return
     if decision == "allow":
         result: dict[str, object] = {"decision": "allow"}

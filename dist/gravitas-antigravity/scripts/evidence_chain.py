@@ -25,7 +25,7 @@ def canonical_json(value: object) -> str:
 
 
 def sha256(value: object) -> str:
-    return hashlib.sha256(canonical_json(value).encode("utf-8")).hexdigest()
+    return hashlib.sha256(canonical_json(value).encode("utf-8", errors="surrogatepass")).hexdigest()
 
 
 def native_operation_id(conversation: str, step: object, tool: str, args: dict) -> str | None:
