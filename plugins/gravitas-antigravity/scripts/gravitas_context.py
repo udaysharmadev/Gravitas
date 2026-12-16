@@ -506,8 +506,9 @@ def _read_json(path: Path, default):
     if not path.exists():
         return default
     try:
-        return json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
+        value = json.loads(path.read_text(encoding="utf-8"))
+        return value if isinstance(value, dict) else default
+    except (OSError, ValueError):
         return default
 
 
@@ -561,7 +562,7 @@ def summarize_session(session_dir: Path, *, snapshot: dict | None = None) -> dic
         evidence_bytes = snapshot["evidence_bytes"]
         failures = snapshot["failures"]
 
-    from evidence_chain import verify_with_anchor
+    from evidence_chain import active_failures, resolution_records, verify_with_anchor
     from gravitas_evidence import criterion_states
 
     if evidence_bytes is None or not (session_dir / "evidence.jsonl").is_file():
@@ -608,15 +609,25 @@ def summarize_session(session_dir: Path, *, snapshot: dict | None = None) -> dic
         if item not in seen_validators:
             seen_validators.append(item)
 
+    resolutions = resolution_records(evidence) if evidence_valid else {}
     failed_approaches = []
-    for entry in failures:
-        if entry.get("resolved") is True:
-            continue
+    for entry in active_failures(failures, resolutions):
         failed_approaches.append({
             "tool": entry.get("tool"),
             "fingerprint": entry.get("fingerprint"),
             "cause": _truncate(entry.get("error", entry.get("reason", "unknown"))),
         })
+
+    def recorded_files(state_key: str, source: str) -> list[str]:
+        saved = state.get(state_key, [])
+        paths = {path for path in saved if isinstance(path, str)} if isinstance(saved, list) else set()
+        for entry in evidence if evidence_valid else []:
+            if (isinstance(entry, dict) and entry.get("source") == source
+                    and isinstance(entry.get("file"), str) and entry["file"]
+                    and (entry.get("file_sha256") if source == "read"
+                         else entry.get("success") is True and entry.get("mutation_phase") != "intent")):
+                paths.add(entry["file"])
+        return sorted(paths)
 
     decisions = state.get("decisions", [])
     risks = state.get("unresolved_risks", state.get("known_risks", []))
@@ -628,8 +639,8 @@ def summarize_session(session_dir: Path, *, snapshot: dict | None = None) -> dic
         "acceptance_criteria": criterion_status,
         "allowed_scope": contract.get("allowed_write_scope", []),
         "phase": state.get("phase"),
-        "files_inspected": sorted(set(state.get("read_files", []))),
-        "files_modified": sorted(set(state.get("files_touched", []))),
+        "files_inspected": recorded_files("read_files", "read"),
+        "files_modified": recorded_files("files_touched", "write"),
         "findings": state.get("findings", []),
         "decisions": decisions,
         "failed_approaches": failed_approaches,
