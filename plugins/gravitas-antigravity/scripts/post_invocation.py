@@ -91,7 +91,7 @@ def update_state_from_evidence(
         state["verification_targets"] = targets
 
     failures = load_failures(session_dir)
-    if failures:
+    if (session_dir / "failures.jsonl").is_file():
         resolutions = (
             verified_resolution_records(session_dir)
             if any(entry.get("resolved") is True for entry in failures)

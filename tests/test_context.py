@@ -782,6 +782,7 @@ class ProgressiveDisclosureTests(unittest.TestCase):
     def test_iter_source_files_prunes_skipped_dirs_and_respects_symbol_boundaries(self):
         temp, root = make_repo()
         self.addCleanup(temp.cleanup)
+        root = root.resolve()
         (root / "node_modules" / "pkg").mkdir(parents=True)
         write_lf(root / "node_modules" / "pkg" / "ignored.py", "def connect():\n    return 0\n")
         (root / ".git" / "objects").mkdir(parents=True)
