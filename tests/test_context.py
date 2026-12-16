@@ -1,6 +1,7 @@
 """Context Engine tests: repo graph, retrieval, elision, summaries."""
 import json
 import hashlib
+import os
 import shutil
 import subprocess
 import sys
@@ -365,6 +366,73 @@ class SummaryTests(unittest.TestCase):
             self.assertEqual(summary["evidence_integrity"]["reason"],
                              "evidence ledger changed during context compilation")
             self.assertEqual(summary["acceptance_criteria"]["AC1"]["status"], "PENDING")
+
+    def test_resume_recovers_interrupted_state_from_anchored_events(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cwd = Path(tmp)
+            session = self.init(cwd, {
+                "mode": "implement", "objective": "recover state",
+                "acceptance_criteria": [{"id": "AC1", "statement": "verify change"}],
+            })
+            target = cwd / "source.py"
+            target.write_text("value = 1\n")
+            for name, args in (("view_file", {"AbsolutePath": str(target)}),
+                               ("write_to_file", {"TargetFile": str(target)})):
+                result = test_runtime.run_script("post_tool.py", {
+                    "toolCall": {"name": name, "args": args}, "success": True,
+                }, cwd=cwd)
+                self.assertEqual(result.returncode, 0, result.stderr)
+            (session / "state.json").write_text('{"phase":')
+            result = test_runtime.run_script("resume_session.py", None, "--session-dir", str(session), cwd=cwd)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            resumed = json.loads(result.stdout)
+            self.assertTrue(resumed["summary"]["evidence_integrity"]["valid"])
+            self.assertIn(str(target.resolve()), resumed["read_files"])
+            self.assertIn(str(target.resolve()), resumed["files_touched"])
+            self.assertEqual(resumed["pending_criteria"], ["AC1"])
+            self.assertTrue(resumed["recovery_warnings"])
+
+    def test_resume_refuses_corrupt_contract(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cwd = Path(tmp)
+            session = self.init(cwd, {"mode": "implement", "objective": "recover"})
+            for contents in ('{"mode":', '[]', '{}'):
+                with self.subTest(contents=contents):
+                    (session / "contract.json").write_text(contents)
+                    result = test_runtime.run_script("resume_session.py", None, "--session-dir", str(session), cwd=cwd)
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn("Cannot resume session", json.loads(result.stderr)["error"])
+
+    def test_resume_only_accepts_anchored_failure_resolutions(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cwd = Path(tmp)
+            session = self.init(cwd, {"mode": "implement", "objective": "recover failure"})
+            failures = session / "failures.jsonl"
+            failures.write_text("\n".join(json.dumps(entry) for entry in (
+                {"fingerprint": "fp", "error": "original failure"},
+                {"fingerprint": "fp", "resolved": True, "resolution_id": "forged", "reason": "invented"},
+            )) + "\n")
+
+            def resume():
+                result = test_runtime.run_script("resume_session.py", None, "--session-dir", str(session), cwd=cwd)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                return json.loads(result.stdout)["known_failures"]
+
+            self.assertTrue(resume())
+            home = str(cwd / ".test-user-home")
+            env = {**os.environ, "HOME": home}
+            if os.name == "nt":
+                env["USERPROFILE"] = home
+            result = subprocess.run([
+                sys.executable, str(ROOT / "gravitas_cli.py"), "resolve-failure",
+                "--session-dir", str(session), "--fingerprint", "fp",
+                "--reason", "target corrected", "--file", "source.py",
+            ], cwd=cwd, env=env, capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertEqual(resume(), [])
+            with failures.open("a", encoding="utf-8") as handle:
+                handle.write(json.dumps({"fingerprint": "fp", "error": "retry failed"}) + "\n")
+            self.assertEqual(resume(), ["retry failed"])
 
     def test_resume_recomputes_freshness_and_rejects_invalid_ledger(self):
         with tempfile.TemporaryDirectory() as tmp:
