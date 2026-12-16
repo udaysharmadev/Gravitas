@@ -50,8 +50,8 @@ reported outcomes to GRAVITAS.
 
 Any claim that a harness change
 improves runtime outcomes must also pass the repository publication gates: at
-least 30 tasks with five valid paired runs each, pinned provenance, a McNemar
-test, and bootstrap confidence intervals as implemented in
+least 30 tasks with five valid paired runs each, pinned provenance, task-level
+sign-flip testing, and task bootstrap confidence intervals as implemented in
 [`compare.py`](../../benchmarks/runner/compare.py) and
 [`report.py`](../../benchmarks/runner/report.py). This prototype does not run
 that evaluation or make a publication claim. The review path follows the
