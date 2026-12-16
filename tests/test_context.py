@@ -797,6 +797,80 @@ class ProgressiveDisclosureTests(unittest.TestCase):
         self.assertGreater(constrained["budget"]["estimated_input_tokens"], tight_budget)
         self.assertEqual(constrained["task_reminder"]["objective"], contract["objective"])
 
+    def test_iter_source_files_prunes_skipped_dirs_and_respects_symbol_boundaries(self):
+        temp, root = make_repo()
+        self.addCleanup(temp.cleanup)
+        root = root.resolve()
+        (root / "node_modules" / "pkg").mkdir(parents=True)
+        write_lf(root / "node_modules" / "pkg" / "ignored.py", "def connect():\n    return 0\n")
+        (root / ".git" / "objects").mkdir(parents=True)
+        write_lf(root / ".git" / "objects" / "ignored.py", "def connect():\n    return 0\n")
+        write_lf(root / "partial_name.py", "def connect_v2():\n    return 1\n")
+        (root / "pkg").mkdir()
+        write_lf(root / "pkg" / "pyproject.toml", "[project]\nname = 'pkg'\n")
+        write_lf(root / "pkg" / "a.py", "def helper():\n    return 1\n")
+        write_lf(root / "pkg" / "b.py", "def other_helper():\n    return 2\n")
+
+        seen_walks = []
+        original_walk = gravitas_repo.os.walk
+
+        def recording_walk(top, *args, **kwargs):
+            for dirpath, dirnames, filenames in original_walk(top, *args, **kwargs):
+                seen_walks.append(Path(dirpath).name)
+                yield dirpath, dirnames, filenames
+
+        with patch.object(gravitas_repo.os, "walk", side_effect=recording_walk):
+            files = list(gravitas_repo.iter_source_files(root))
+
+        relatives = [p.relative_to(root).as_posix() for p in files]
+        self.assertNotIn("node_modules/pkg/ignored.py", relatives)
+        self.assertNotIn(".git/objects/ignored.py", relatives)
+        self.assertNotIn("node_modules", seen_walks)
+        self.assertNotIn(".git", seen_walks)
+        self.assertNotIn("objects", seen_walks)
+
+        index = get_index(root, refresh=False)
+        self.assertNotIn("partial_name.py", index["files"]["module.py"]["callers"])
+        self.assertEqual(
+            index["files"]["pkg/a.py"]["configured_by"],
+            ["pkg/pyproject.toml", "pyproject.toml"],
+        )
+        self.assertEqual(
+            index["files"]["pkg/b.py"]["configured_by"],
+            ["pkg/pyproject.toml", "pyproject.toml"],
+        )
+
+    def test_shared_active_failures_rearms_ban_after_new_failure(self):
+        import evidence_chain
+
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        session = Path(temp.name)
+        resolution = {
+            "fingerprint": "fp-1",
+            "resolution_id": "res-1",
+            "reason": "updated target",
+            "timestamp": "2026-12-14T00:00:00+00:00",
+            "required_reads": ["*"],
+            "criterion_ids": [],
+        }
+        failures_path = session / "failures.jsonl"
+        failures_path.write_text(
+            "\n".join([
+                json.dumps({"fingerprint": "fp-1", "tool": "edit_file"}),
+                json.dumps({**resolution, "resolved": True}),
+                json.dumps({"fingerprint": "fp-1", "tool": "edit_file"}),
+                "not-json",
+            ]) + "\n",
+            encoding="utf-8",
+        )
+        loaded = evidence_chain.load_failures(session)
+        self.assertEqual(len(loaded), 3)
+        active = evidence_chain.active_failures(loaded, {"res-1": resolution})
+        self.assertEqual(len(active), 1)
+        self.assertEqual(active[0]["fingerprint"], "fp-1")
+        self.assertNotIn("resolved", active[0])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1,7 +1,7 @@
 """Select a Python interpreter with the runtime schema dependency for hooks."""
 from __future__ import annotations
 
-import importlib
+import importlib.util
 import os
 import shutil
 import subprocess
@@ -14,13 +14,14 @@ def ensure_jsonschema_runtime() -> None:
 
     On Windows, the ``python3`` App Execution Alias may select a separate
     interpreter from the ``python`` command. Evidence validation needs
-    jsonschema, so select an installed interpreter that can import it.
+    jsonschema, so select an installed interpreter that can import it without
+    paying the eager import cost on hook paths that never validate schemas.
     """
-    try:
-        importlib.import_module("jsonschema")
+    if "jsonschema" in sys.modules:
         return
-    except ImportError:
-        pass
+    spec = importlib.util.find_spec("jsonschema")
+    if spec is not None and spec.origin is not None:
+        return
 
     candidates: list[tuple[str, tuple[str, ...]]] = []
     venv = os.environ.get("VIRTUAL_ENV")
