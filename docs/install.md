@@ -102,6 +102,14 @@ belongs to another project ([source repository](https://github.com/liamrobinson1
 Do not uninstall it by name unless you confirm it is an older source install of
 GRAVITAS. Use an isolated environment when unsure.
 
+For an existing source installation named `gravitas`, create a new virtual
+environment and install the current checkout there. Both distributions write
+the same CLI and asset paths, so avoid installing them together. Keep the old
+environment until `gravitas doctor` and your project checks pass in the new
+one. To roll back, reactivate the old environment and restore its matching
+Native bundle if you use Native. See [the migration guide](migration-guide.md)
+for session data changes.
+
 ## Troubleshooting
 
 - `npx` unavailable: install a current Node.js/npm release, then rerun Core.
