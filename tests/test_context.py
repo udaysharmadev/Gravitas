@@ -348,6 +348,24 @@ class SummaryTests(unittest.TestCase):
         self.assertEqual(summary["evidence_integrity"]["reason"],
                          "evidence ledger changed during context compilation")
 
+    def test_direct_summary_rejects_ledger_change_during_verification(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            session = self.init(Path(tmp), {
+                "mode": "implement", "objective": "resume safely",
+                "acceptance_criteria": [{"id": "AC1", "statement": "pass"}],
+            })
+
+            def change_ledger(session_dir):
+                (session_dir / "evidence.jsonl").write_bytes(b"new ledger head\n")
+                return True, "chain valid"
+
+            with patch("evidence_chain.verify_with_anchor", side_effect=change_ledger):
+                summary = summarize_session(session)
+            self.assertFalse(summary["evidence_integrity"]["valid"])
+            self.assertEqual(summary["evidence_integrity"]["reason"],
+                             "evidence ledger changed during context compilation")
+            self.assertEqual(summary["acceptance_criteria"]["AC1"]["status"], "PENDING")
+
     def test_resume_recomputes_freshness_and_rejects_invalid_ledger(self):
         with tempfile.TemporaryDirectory() as tmp:
             cwd = Path(tmp)
