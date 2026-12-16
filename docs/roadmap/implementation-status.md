@@ -82,3 +82,9 @@ remain open pending a declared evaluation budget and their model-evidence
 acceptance criteria. Deterministic fixtures, source reviews, and passing CI
 checks do not establish comparative model gains, competitor superiority, or
 release certification.
+
+The package lifecycle helper also builds the pinned source baseline
+`d10117b48053cd9dc1d39c1b6c53678d5320df72`, replaces it with each current
+wheel and sdist in disposable environments, and restores the baseline. This
+checks the distribution rename and rollback from local artifacts. It does not
+verify a published release or a 5.0 release candidate.

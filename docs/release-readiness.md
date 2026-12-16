@@ -29,6 +29,14 @@ The repository currently has no GitHub Releases entry or final `v4.0.0` tag; onl
 
 Passing unit tests or CI alone does not satisfy the live-host, comparative-evaluation, installation-matrix, or rollback-artifact gates.
 
+The package lifecycle check now also builds a local wheel from pinned source
+`d10117b48053cd9dc1d39c1b6c53678d5320df72`, removes that distribution before
+installing each current artifact, and restores the baseline afterward. This
+tests the distribution rename without fetching the unrelated PyPI `gravitas`
+package. The local macOS run passed for both wheel and sdist; CI runs the same
+check across its package matrix. This is a source baseline, not a published
+release or a 5.0 release candidate.
+
 ## Migration notes
 
 - **Core skill:** the documented project install, update, and remove commands remain in [install.md](install.md). Keep project-specific instructions and back them up before upgrading.
