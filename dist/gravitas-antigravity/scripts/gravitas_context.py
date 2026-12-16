@@ -511,16 +511,23 @@ def _read_json(path: Path, default):
         return default
 
 
-def _read_jsonl(path: Path) -> list:
+def _parse_jsonl(raw: bytes) -> list:
     entries = []
-    if not path.exists():
-        return entries
-    for line in path.read_text(encoding="utf-8").splitlines():
+    for line in raw.splitlines():
         try:
-            entries.append(json.loads(line))
-        except json.JSONDecodeError:
+            entry = json.loads(line)
+        except (UnicodeError, json.JSONDecodeError):
             continue
+        if isinstance(entry, dict):
+            entries.append(entry)
     return entries
+
+
+def _read_jsonl(path: Path) -> list:
+    try:
+        return _parse_jsonl(path.read_bytes())
+    except OSError:
+        return []
 
 
 def _truncate(value: object, limit: int = 500) -> object:
@@ -541,19 +548,24 @@ def summarize_session(session_dir: Path, *, snapshot: dict | None = None) -> dic
     if snapshot is None:
         contract = _read_json(session_dir / "contract.json", {})
         state = _read_json(session_dir / "state.json", {})
-        evidence = _read_jsonl(session_dir / "evidence.jsonl")
+        try:
+            evidence_bytes = (session_dir / "evidence.jsonl").read_bytes()
+        except OSError:
+            evidence_bytes = None
+        evidence = _parse_jsonl(evidence_bytes or b"")
         failures = _read_jsonl(session_dir / "failures.jsonl")
     else:
         contract = snapshot["contract"]
         state = snapshot["state"]
         evidence = snapshot["evidence"]
+        evidence_bytes = snapshot["evidence_bytes"]
         failures = snapshot["failures"]
 
     from evidence_chain import verify_with_anchor
     from gravitas_evidence import criterion_states
 
-    if not (session_dir / "evidence.jsonl").is_file():
-        evidence_valid, evidence_reason = False, "evidence ledger is missing"
+    if evidence_bytes is None or not (session_dir / "evidence.jsonl").is_file():
+        evidence_valid, evidence_reason = False, "evidence ledger is missing or unreadable"
     elif session_dir.name.startswith("opencode-"):
         # The directory contains only a hash of the OpenCode session ID;
         # without the original ID its separate completion log cannot be
@@ -561,13 +573,13 @@ def summarize_session(session_dir: Path, *, snapshot: dict | None = None) -> dic
         evidence_valid, evidence_reason = False, "OpenCode completion identity unavailable during recovery"
     else:
         evidence_valid, evidence_reason = verify_with_anchor(session_dir)
-        if evidence_valid and snapshot is not None:
+        if evidence_valid:
             try:
                 current_evidence = (session_dir / "evidence.jsonl").read_bytes()
             except OSError as error:
                 evidence_valid, evidence_reason = False, f"evidence ledger read failed ({error})"
             else:
-                if current_evidence != snapshot["evidence_bytes"]:
+                if current_evidence != evidence_bytes:
                     evidence_valid, evidence_reason = False, "evidence ledger changed during context compilation"
     states = criterion_states(contract, evidence if evidence_valid else [])
 
