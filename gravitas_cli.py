@@ -317,12 +317,39 @@ def cmd_bench(args: argparse.Namespace) -> int:
 
 
 def cmd_status(args: argparse.Namespace) -> int:
-    found = sessions(Path.cwd())
+    root = Path(getattr(args, "root", ".") or ".").resolve()
+    found = sessions(root)
     output = []
     for session in found:
-        contract = session / "contract.json"
-        state = session / "state.json"
-        output.append({"session": str(session), "contract": contract.exists(), "state": json.loads(state.read_text()) if state.exists() else None})
+        contract_path = session / "contract.json"
+        state_path = session / "state.json"
+        try:
+            contract = json.loads(contract_path.read_text(encoding="utf-8")) if contract_path.exists() else {}
+        except (OSError, json.JSONDecodeError):
+            contract = {}
+        try:
+            state = json.loads(state_path.read_text(encoding="utf-8")) if state_path.exists() else None
+        except (OSError, json.JSONDecodeError):
+            state = None
+        output.append({
+            "session": str(session),
+            "name": session.name,
+            "contract": contract_path.exists(),
+            "mode": contract.get("mode", "") if isinstance(contract, dict) else "",
+            "objective": contract.get("objective", "") if isinstance(contract, dict) else "",
+            "state": state,
+        })
+    if getattr(args, "table", False):
+        if not output:
+            print("No Gravitas sessions found.")
+            return 0
+        lines = [f"{'SESSION':<28} {'MODE':<10} {'PHASE':<12} OBJECTIVE"]
+        for item in output:
+            phase = (item["state"] or {}).get("phase", "-") if isinstance(item["state"], dict) else "-"
+            obj = " ".join(str(item["objective"] or "-").split())[:50]
+            lines.append(f"{item['name'][:28]:<28} {str(item['mode'] or '-')[:10]:<10} {str(phase)[:12]:<12} {obj}")
+        print("\n".join(lines))
+        return 0
     print(json.dumps(output, indent=2))
     return 0
 
@@ -998,18 +1025,68 @@ def cmd_init(args: argparse.Namespace) -> int:
     elif args.host == "antigravity":
         from gravitas_init import init_antigravity
         result = init_antigravity(root, source_root=source_root)
+    elif args.host == "claude-code":
+        from gravitas_init import init_claude_code
+        result = init_claude_code(root, source_root=source_root)
     else:
-        from gravitas_init import detect_hosts, init_antigravity
+        from gravitas_init import detect_hosts, init_antigravity, init_claude_code
         hosts = detect_hosts(root) or ["opencode"]
         results = []
         for host in hosts:
             if host == "opencode":
                 results.append(initialize_opencode())
+            elif host == "claude-code":
+                results.append(init_claude_code(root, source_root=source_root))
             else:
                 results.append(init_antigravity(root, source_root=source_root))
         result = {"ok": all(r.get("ok") for r in results), "hosts": hosts, "results": results}
     print(json.dumps(result, indent=2))
     return 0 if result.get("ok") else 1
+
+
+def _md_inline(value: object) -> str:
+    """Normalize arbitrary text into a safe single-line Markdown fragment."""
+    return " ".join(str(value or "").replace("`", "'").split())
+
+
+def _format_explain_markdown(summary: dict, states: dict, deficit: list) -> str:
+    """Format a session explanation as GitHub-flavored Markdown."""
+    lines = [
+        f"## Gravitas Session: `{_md_inline(summary.get('session', ''))}`",
+        "",
+        f"- **Mode:** `{_md_inline(summary.get('mode', ''))}` | **Phase:** `{_md_inline(summary.get('phase', ''))}`",
+        f"- **Objective:** {_md_inline(summary.get('objective', ''))}",
+        "",
+        "### Acceptance Criteria",
+    ]
+    if states:
+        for identifier, info in states.items():
+            status = str(info.get("status", "PENDING"))
+            checked = "x" if status == "PASS" else " "
+            statement = _md_inline(info.get("statement", ""))
+            lines.append(f"- [{checked}] **{_md_inline(identifier)}** (`{_md_inline(status)}`): {statement}")
+    else:
+        lines.append("- _No acceptance criteria recorded._")
+
+    lines.extend(["", "### Evidence Deficit"])
+    if deficit:
+        for item in deficit:
+            lines.append(
+                f"- **{_md_inline(item['criterion'])}** (`{_md_inline(item['status'])}`): {_md_inline(item['needed'])}"
+            )
+    else:
+        lines.append("No evidence deficit. Ready for the completion gate.")
+
+    failed = summary.get("failed_approaches", [])
+    if failed:
+        lines.extend(["", f"### Failed Approaches ({len(failed)} -- do not retry identically)"])
+        for entry in failed[:5]:
+            cause = _md_inline(str(entry.get("cause", ""))[:120])
+            lines.append(f"- `{_md_inline(entry.get('tool', ''))}`: {cause}")
+
+    if summary.get("next_action"):
+        lines.extend(["", "### Next Action", _md_inline(summary["next_action"])])
+    return "\n".join(lines)
 
 
 def cmd_explain(args: argparse.Namespace) -> int:
@@ -1037,34 +1114,43 @@ def cmd_explain(args: argparse.Namespace) -> int:
               "stale_owned": 0}
         for key, value in states.items()})
     if args.json:
-        print(json.dumps({**summary, "deficit": deficit}, indent=2))
-        return 0
-    lines = [
-        f"Session: {summary.get('session')}  (mode={summary.get('mode')}, phase={summary.get('phase')})",
-        f"Objective: {summary.get('objective')}",
-        "",
-        "Acceptance criteria:",
-    ]
-    for identifier, info in states.items():
-        lines.append(f"  [{info.get('status', 'PENDING')}] {identifier}: {info.get('statement', '')}")
-    if deficit:
-        lines.append("")
-        lines.append("Evidence deficit (what to do next):")
-        for item in deficit:
-            lines.append(f"  - {item['criterion']} ({item['status']}): {item['needed']}")
+        rendered = json.dumps({**summary, "deficit": deficit}, indent=2)
+    elif getattr(args, "markdown", False):
+        rendered = _format_explain_markdown(summary, states, deficit)
     else:
-        lines.append("")
-        lines.append("No evidence deficit. Ready for the completion gate.")
-    failed = summary.get("failed_approaches", [])
-    if failed:
-        lines.append("")
-        lines.append(f"Failed approaches ({len(failed)} -- do not retry identically):")
-        for entry in failed[:5]:
-            lines.append(f"  - {entry.get('tool')}: {str(entry.get('cause', ''))[:120]}")
-    if summary.get("next_action"):
-        lines.append("")
-        lines.append(f"Next action: {summary['next_action']}")
-    print("\n".join(lines))
+        lines = [
+            f"Session: {summary.get('session')}  (mode={summary.get('mode')}, phase={summary.get('phase')})",
+            f"Objective: {summary.get('objective')}",
+            "",
+            "Acceptance criteria:",
+        ]
+        for identifier, info in states.items():
+            lines.append(f"  [{info.get('status', 'PENDING')}] {identifier}: {info.get('statement', '')}")
+        if deficit:
+            lines.append("")
+            lines.append("Evidence deficit (what to do next):")
+            for item in deficit:
+                lines.append(f"  - {item['criterion']} ({item['status']}): {item['needed']}")
+        else:
+            lines.append("")
+            lines.append("No evidence deficit. Ready for the completion gate.")
+        failed = summary.get("failed_approaches", [])
+        if failed:
+            lines.append("")
+            lines.append(f"Failed approaches ({len(failed)} -- do not retry identically):")
+            for entry in failed[:5]:
+                lines.append(f"  - {entry.get('tool')}: {str(entry.get('cause', ''))[:120]}")
+        if summary.get("next_action"):
+            lines.append("")
+            lines.append(f"Next action: {summary['next_action']}")
+        rendered = "\n".join(lines)
+
+    out_path = getattr(args, "out", None)
+    if out_path:
+        target = Path(out_path)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(rendered + "\n", encoding="utf-8")
+    print(rendered)
     return 0
 
 
@@ -1268,7 +1354,10 @@ def main() -> int:
     doctor = sub.add_parser("doctor", help="Check runtime assets, host versions, installed components, and capabilities")
     doctor.add_argument("--root", default=".", help="Project root to inspect (default: current directory)")
     doctor.set_defaults(func=cmd_doctor)
-    sub.add_parser("status").set_defaults(func=cmd_status)
+    status = sub.add_parser("status", help="List Gravitas sessions in a workspace")
+    status.add_argument("--root", default=".", help="Workspace root directory (default: current directory)")
+    status.add_argument("--table", action="store_true", help="Render a human-readable summary table instead of JSON")
+    status.set_defaults(func=cmd_status)
     verify = sub.add_parser("verify"); verify.add_argument("--session-dir", required=True); verify.add_argument("--backfill-anchors", action="store_true", help="anchor the current head of a pre-existing ledger, then verify"); verify.set_defaults(func=cmd_verify)
     gc = sub.add_parser("gc"); gc.add_argument("--older-than-days", type=int, default=30); gc.add_argument("--apply", action="store_true", help="delete instead of reporting"); gc.set_defaults(func=cmd_gc)
     cancel_children = sub.add_parser("cancel-children", help="Revoke child-session authority for a parent session")
@@ -1378,14 +1467,17 @@ def main() -> int:
     guard.add_argument("--envelope", default="", help="HostEnvelope JSON; reads stdin when empty")
     guard.add_argument("--contract", default="", help="Workspace contract JSON path (default: .gravitas/opencode-contract.json)")
     guard.set_defaults(func=cmd_guard)
-    init = sub.add_parser("init", help="Scaffold host configuration (auto-detects opencode/antigravity markers)")
-    init.add_argument("--host", default="auto", choices=["auto", "opencode", "antigravity"])
+    init = sub.add_parser("init", help="Scaffold host configuration (auto-detects opencode/antigravity/claude-code markers)")
+    init.add_argument("--host", default="auto", choices=["auto", "opencode", "antigravity", "claude-code"])
     init.add_argument("--profile", default="balanced", choices=["fast", "balanced", "strict"])
     init.add_argument("--root", default=".")
     init.set_defaults(func=cmd_init)
     explain = sub.add_parser("explain", help="Render a human-readable session explanation (state, evidence, next actions)")
     explain.add_argument("--session-dir", required=True)
-    explain.add_argument("--json", action="store_true", help="Emit machine-readable summary instead of text")
+    explain.add_argument("--out", help="Write the rendered explanation to this file path")
+    explain_format = explain.add_mutually_exclusive_group()
+    explain_format.add_argument("--json", action="store_true", help="Emit machine-readable summary instead of text")
+    explain_format.add_argument("--markdown", action="store_true", help="Emit GitHub-flavored Markdown report instead of text")
     explain.set_defaults(func=cmd_explain)
     proof = sub.add_parser("proof", help="Build or verify a redacted, evidence-bound completion receipt")
     proof.add_argument("--session-dir", help="Session directory (defaults to the latest session in the current project)")
