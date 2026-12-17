@@ -14,6 +14,8 @@ from pathlib import Path
 
 AGENTS_START = "<!-- GRAVITAS-OPENCODE-START"
 AGENTS_END = "GRAVITAS-OPENCODE-END -->"
+CLAUDE_START = "<!-- GRAVITAS-CLAUDE-START"
+CLAUDE_END = "GRAVITAS-CLAUDE-END -->"
 
 
 def detect_hosts(root: Path) -> list[str]:
@@ -25,7 +27,25 @@ def detect_hosts(root: Path) -> list[str]:
         hosts.append("opencode")
     if (root / ".agents").is_dir() or (root / "AGENTS.md").exists():
         hosts.append("antigravity")
+    if (root / ".claude").is_dir() or (root / "CLAUDE.md").exists():
+        hosts.append("claude-code")
     return hosts
+
+
+def detect_stack_skills(root: Path) -> list[str]:
+    """Detect language-specific Gravitas skills from project root markers."""
+    root = Path(root)
+    skills = []
+    if ((root / "pyproject.toml").exists() or (root / "setup.py").exists()
+            or (root / "requirements.txt").exists()):
+        skills.append("gravitas-python")
+    if (root / "package.json").exists() or (root / "tsconfig.json").exists():
+        skills.append("gravitas-typescript")
+    if (root / "Cargo.toml").exists():
+        skills.append("gravitas-rust")
+    if (root / "go.mod").exists():
+        skills.append("gravitas-go")
+    return skills
 
 
 def detect_ecosystem(root: Path) -> dict:
@@ -83,17 +103,22 @@ def _merge_json(target: Path, fragment: dict, installed: list, skipped: list,
         skipped.append(str(target))
 
 
-def _ensure_agents_block(agents_md: Path, snippet: str, installed: list, skipped: list) -> None:
-    if agents_md.exists():
-        text = agents_md.read_text(encoding="utf-8")
-        if AGENTS_START in text:
-            skipped.append(str(agents_md))
+def _ensure_marked_block(target_md: Path, snippet: str, start_marker: str,
+                         installed: list, skipped: list) -> None:
+    if target_md.exists():
+        text = target_md.read_text(encoding="utf-8")
+        if start_marker in text:
+            skipped.append(str(target_md))
             return
         text = text.rstrip("\n") + "\n\n" + snippet
     else:
         text = "# Project Instructions\n\n" + snippet
-    agents_md.write_text(text, encoding="utf-8")
-    installed.append(str(agents_md))
+    target_md.write_text(text, encoding="utf-8")
+    installed.append(str(target_md))
+
+
+def _ensure_agents_block(agents_md: Path, snippet: str, installed: list, skipped: list) -> None:
+    _ensure_marked_block(agents_md, snippet, AGENTS_START, installed, skipped)
 
 
 def opencode_plugin_api(version: str | None) -> str:
@@ -208,6 +233,7 @@ def init_opencode(root: Path, *, profile: str = "balanced", source_root: Path,
     return {"ok": True, "host": "opencode", "profile": profile,
             "plugin_api": plugin_api,
             "root": str(root), "installed": installed, "skipped": skipped,
+            "detected_stack_skills": detect_stack_skills(root),
             "detected_validators": [v["id"] for v in ecosystem["validators"]],
             "detected_ci": ecosystem["ci"], "warnings": warnings}
 
@@ -218,9 +244,53 @@ def init_antigravity(root: Path, *, source_root: Path) -> dict:
     source_root = Path(source_root).resolve()
     installed: list[str] = []
     skipped: list[str] = []
-    for skill in ("gravitas", "gravitas-highstakes"):
-        _copy_tree(source_root / "skills" / skill, root / ".agents" / "skills" / skill,
-                   installed, skipped)
+    stack_skills = detect_stack_skills(root)
+    for skill in ("gravitas", "gravitas-highstakes", *stack_skills):
+        skill_src = source_root / "skills" / skill
+        if skill_src.is_dir():
+            _copy_tree(skill_src, root / ".agents" / "skills" / skill,
+                       installed, skipped)
     return {"ok": True, "host": "antigravity", "root": str(root),
             "installed": installed, "skipped": skipped,
+            "detected_stack_skills": stack_skills,
             "next": "agy plugin install <path-to>/dist/gravitas-antigravity"}
+
+
+def init_claude_code(root: Path, *, source_root: Path) -> dict:
+    """Install Claude Code skills, hook settings, and CLAUDE.md block."""
+    root = Path(root).resolve()
+    source_root = Path(source_root).resolve()
+    adapter = source_root / "adapters" / "claude-code"
+    installed: list[str] = []
+    skipped: list[str] = []
+    warnings: list[str] = []
+
+    for required in (adapter / "settings-snippet.json", adapter / "CLAUDE-snippet.md"):
+        if not required.exists():
+            return {"ok": False, "error": f"adapter template missing: {required.name}",
+                    "installed": [], "skipped": [], "warnings": []}
+
+    try:
+        settings_fragment = json.loads((adapter / "settings-snippet.json").read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as error:
+        return {"ok": False, "error": f"settings-snippet.json unreadable: {error}",
+                "installed": [], "skipped": [], "warnings": []}
+
+    stack_skills = detect_stack_skills(root)
+    for skill in ("gravitas", "gravitas-highstakes", *stack_skills):
+        skill_src = source_root / "skills" / skill
+        if not skill_src.is_dir():
+            warnings.append(f"skill source missing: {skill_src}; skipped")
+            continue
+        _copy_tree(skill_src, root / ".claude" / "skills" / skill, installed, skipped)
+
+    _merge_json(root / ".claude" / "settings.json", settings_fragment, installed, skipped, warnings)
+    snippet = (adapter / "CLAUDE-snippet.md").read_text(encoding="utf-8")
+    _ensure_marked_block(root / "CLAUDE.md", snippet, CLAUDE_START, installed, skipped)
+
+    ecosystem = detect_ecosystem(root)
+    return {"ok": True, "host": "claude-code", "root": str(root),
+            "installed": installed, "skipped": skipped,
+            "detected_stack_skills": stack_skills,
+            "detected_validators": [v["id"] for v in ecosystem["validators"]],
+            "detected_ci": ecosystem["ci"], "warnings": warnings}
