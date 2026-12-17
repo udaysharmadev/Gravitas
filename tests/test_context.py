@@ -947,6 +947,10 @@ class ProgressiveDisclosureTests(unittest.TestCase):
 
         full_summary = summarize_session(session)
         trimmed = summarize_session(session, max_tokens=max(120, estimate_tokens(full_summary) // 2))
+        self.assertEqual(trimmed["budget"]["estimated_tokens"], estimate_tokens(trimmed))
+        self.assertLessEqual(estimate_tokens(trimmed), trimmed["budget"]["max_tokens"])
+        tiny = summarize_session(session, max_tokens=1)
+        self.assertEqual(tiny["budget"]["estimated_tokens"], estimate_tokens(tiny))
         self.assertEqual(trimmed["objective"], "retain core objective")
         self.assertEqual(trimmed["next_action"], "run tests")
         self.assertEqual(trimmed["budget"]["status"], "trimmed")
@@ -1016,6 +1020,16 @@ class ProgressiveDisclosureTests(unittest.TestCase):
         resumed = json.loads(resumed_cli.stdout)
         self.assertEqual(resumed["start_line"], consumer_entry["disclosure"]["end_line"] + 1)
         self.assertIn("tail_1 = 1", resumed["text"])
+
+        for selection in ({"start_line": 2, "end_line": 8}, {"symbol": "settle_invoice"}):
+            first = disclose_file(root, "consumer.py", chunk_lines=1, **selection)
+            expected = (root / "consumer.py").read_text().splitlines()[first["start_line"] - 1:first["end_line"]]
+            seen = [first["text"].splitlines()[0]]
+            page = first
+            while page["has_more"]:
+                page = disclose_file(root, "consumer.py", continuation_token=page["continuation_token"], chunk_lines=2)
+                seen.extend(page["text"].splitlines()[:page["kept_lines"]])
+            self.assertEqual(seen, expected)
 
         # Chunk continuation token also resumes and rejects stale file edits.
         c1 = disclose_file(root, "consumer.py", chunk=1, chunk_lines=10)

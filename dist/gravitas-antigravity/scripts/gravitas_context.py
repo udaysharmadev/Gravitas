@@ -598,7 +598,13 @@ def disclose_file(
     if continuation_token is not None:
         chunk_match = re.fullmatch(r"chunk:(\d+):([0-9a-f]{12})", continuation_token)
         lines_match = re.fullmatch(r"lines:(\d+)-(\d+):([0-9a-f]{12})", continuation_token)
-        if chunk_match:
+        range_match = re.fullmatch(r"range:(\d+)-(\d+):([0-9a-f]{12})", continuation_token)
+        if range_match:
+            if range_match.group(3) != file_digest[:12]:
+                raise ValueError("continuation_token does not match current file content; re-read from start")
+            start_line, end_line = map(int, range_match.groups()[:2])
+            symbol, chunk = None, 1
+        elif chunk_match:
             token_chunk, token_digest = int(chunk_match.group(1)), chunk_match.group(2)
             if token_digest != file_digest[:12]:
                 raise ValueError("continuation_token does not match current file content; re-read from start")
@@ -609,7 +615,7 @@ def disclose_file(
                 raise ValueError("continuation_token does not match current file content; re-read from start")
             if prev_end < len(lines):
                 start_line = prev_end + 1
-                end_line = min(len(lines), prev_end + chunk_lines)
+                end_line = len(lines)
             elif prev_start > 1:
                 start_line = 1
                 end_line = prev_start - 1
@@ -647,6 +653,9 @@ def disclose_file(
         selected = text
 
     disclosed = disclose_output(selected, chunk=chunk, chunk_lines=chunk_lines)
+    if disclosed["has_more"] and (start_line is not None or end_line is not None):
+        next_line = s_line + chunk * chunk_lines
+        disclosed["continuation_token"] = f"range:{next_line}-{min(e_line, len(lines))}:{file_digest[:12]}"
     disclosed.update(
         {
             "path": target.relative_to(root_resolved).as_posix(),
@@ -838,19 +847,26 @@ def summarize_session(session_dir: Path, *, snapshot: dict | None = None,
         "failed_approaches",
         "files_modified",
     )
+    budget = {"max_tokens": max_tokens, "estimated_tokens": 0, "status": "ok",
+              "omitted_fields": omitted_fields}
+    summary["budget"] = budget
+
+    def measured_size():
+        # The serialized size includes the digits of the estimate itself.
+        size = estimate_tokens(summary)
+        while size != budget["estimated_tokens"]:
+            budget["estimated_tokens"] = size
+            size = estimate_tokens(summary)
+        return size
+
     for field in degrade_order:
-        if estimate_tokens(summary) <= max_tokens:
+        if measured_size() <= max_tokens:
             break
         if summary[field]:
             summary[field] = []
             omitted_fields.append(field)
-    status = "ok" if estimate_tokens(summary) <= max_tokens else "budget_conflict"
-    if status == "ok" and omitted_fields:
-        status = "trimmed"
-    summary["budget"] = {
-        "max_tokens": max_tokens,
-        "estimated_tokens": estimate_tokens(summary),
-        "status": status,
-        "omitted_fields": omitted_fields,
-    }
+            budget["status"] = "trimmed"
+    if measured_size() > max_tokens:
+        budget["status"] = "budget_conflict"
+        measured_size()
     return summary
