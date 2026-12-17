@@ -34,14 +34,68 @@ def estimate_tokens(value: object) -> int:
     return (len(encoded) + 3) // 4
 
 
+DEFAULT_BUDGET_SPLIT = {"retrieval": 0.50, "evidence": 0.25, "history": 0.25}
+
+
+def _normalize_budget_split(budget_split: dict[str, int] | None, input_budget: int) -> dict[str, int]:
+    """Resolve explicit token allocations for retrieval, evidence, and history."""
+    if budget_split is None:
+        evidence = max(1, int(input_budget * DEFAULT_BUDGET_SPLIT["evidence"]))
+        history = max(1, int(input_budget * DEFAULT_BUDGET_SPLIT["history"]))
+        retrieval = max(1, input_budget - evidence - history)
+        return {"retrieval": retrieval, "evidence": evidence, "history": history}
+    if not isinstance(budget_split, dict) or set(budget_split) != {"retrieval", "evidence", "history"}:
+        raise ValueError("budget_split must define retrieval, evidence, and history token budgets")
+    normalized = {}
+    for key, value in budget_split.items():
+        if type(value) is not int or value < 0:
+            raise ValueError(f"budget_split[{key!r}] must be a non-negative integer")
+        normalized[key] = value
+    if sum(normalized.values()) > input_budget:
+        raise ValueError("budget_split allocations exceed input_budget")
+    return normalized
+
+
+def _elide_text_to_tokens(text: str, token_budget: int, *, min_lines: int = 12) -> tuple[str, dict]:
+    """Deterministically shrink text with elide_output() until it fits token_budget."""
+    digest = hashlib.sha256(text.encode("utf-8")).hexdigest()
+    if estimate_tokens(text) <= token_budget:
+        return text, {"elided": False, "dropped_lines": 0, "sha256": digest}
+    lines = text.splitlines()
+    budget_lines = min(len(lines), max(min_lines, 60))
+    chosen = elide_output(text, budget_lines=budget_lines, head_lines=max(4, budget_lines // 3))
+    while estimate_tokens(chosen["text"]) > token_budget and budget_lines > 4:
+        budget_lines = max(4, budget_lines // 2)
+        chosen = elide_output(text, budget_lines=budget_lines, head_lines=max(2, budget_lines // 3))
+    if estimate_tokens(chosen["text"]) <= token_budget:
+        return chosen["text"], chosen
+
+    # Fallback when KEEP_PATTERN preserves too many error lines for the token budget.
+    keep = min(len(lines), 16)
+    while keep >= 2:
+        head_count = max(1, keep // 3)
+        tail_count = max(1, keep - head_count)
+        dropped = max(0, len(lines) - (head_count + tail_count))
+        banner = f"[... elided {dropped} lines (sha256 of full output: {digest[:16]}) ...]"
+        candidate = "\n".join(lines[:head_count] + ([banner] if dropped else []) + lines[-tail_count:])
+        if estimate_tokens(candidate) <= token_budget:
+            return candidate, {"text": candidate, "elided": True, "dropped_lines": dropped, "sha256": digest}
+        keep //= 2
+
+    banner = f"[... elided {len(lines)} lines (sha256 of full output: {digest[:16]}) ...]"
+    return banner, {"text": banner, "elided": True, "dropped_lines": len(lines), "sha256": digest}
+
+
 def compile_context(root: Path, session_dir: Path, changed: list[str], depth: str,
                     input_budget: int, output_budget: int, *,
                     instruction_paths: list[str] | None = None,
                     disclosure: bool = False,
-                    disclosure_lines: int = 40) -> dict:
+                    disclosure_lines: int = 40,
+                    symptom: str = "",
+                    budget_split: dict[str, int] | None = None) -> dict:
     """Compile mandatory recovery context and ranked source within an estimated budget."""
     from impact_graph import _normalize_changed
-    from gravitas_repo import context_for, get_index
+    from gravitas_repo import _line_window, context_for, get_index
 
     if type(input_budget) is not int or input_budget <= 0 or type(output_budget) is not int or output_budget <= 0:
         raise ValueError("input and output budgets must be positive integers")
@@ -55,6 +109,10 @@ def compile_context(root: Path, session_dir: Path, changed: list[str], depth: st
         raise ValueError("instruction paths must be non-empty strings")
     if type(disclosure_lines) is not int or disclosure_lines <= 0:
         raise ValueError("disclosure_lines must be a positive integer")
+    if not isinstance(symptom, str):
+        raise ValueError("symptom must be a string")
+    if budget_split is not None:
+        _normalize_budget_split(budget_split, input_budget)
     root = Path(root).resolve()
     session = Path(session_dir).resolve()
     if not session.is_relative_to(root) or not (session / "contract.json").is_file():
@@ -104,32 +162,6 @@ def compile_context(root: Path, session_dir: Path, changed: list[str], depth: st
                            status="unavailable", reason=str(error))
     if recovery["state.json"] is not None and not isinstance(json.loads(recovery["state.json"]), dict):
         raise ValueError("session state must be an object")
-    if not unavailable_recovery:
-        def jsonl_snapshot(name: str) -> list:
-            entries = []
-            for line in recovery[name].splitlines():
-                try:
-                    entries.append(json.loads(line))
-                except json.JSONDecodeError:
-                    continue
-            return entries
-
-        summary = summarize_session(session, snapshot={
-            "contract": contract,
-            "state": json.loads(recovery["state.json"]),
-            "failures": jsonl_snapshot("failures.jsonl"),
-            "evidence": jsonl_snapshot("evidence.jsonl"),
-            "evidence_bytes": recovery_bytes["evidence.jsonl"],
-        })
-    else:
-        summary = {"evidence_integrity": {"valid": False, "reason": "recovery files unavailable"}}
-    summary_bytes = json.dumps(summary, sort_keys=True, separators=(",", ":"),
-                               ensure_ascii=False).encode("utf-8")
-    add_provenance("derived", "session summary", summary_bytes,
-                   status="included" if not unavailable_recovery else "incomplete",
-                   derived_from=[(session / name).relative_to(root).as_posix()
-                                 for name in ("contract.json", "state.json", "failures.jsonl", "evidence.jsonl")])
-    mandatory = {"contract": contract, "summary": summary, **recovery}
     try:
         with tempfile.TemporaryFile() as output:
             diff = subprocess.run(["git", "diff", "--no-ext-diff", "--no-textconv", "--no-color", "HEAD", "--"],
@@ -143,14 +175,14 @@ def compile_context(root: Path, session_dir: Path, changed: list[str], depth: st
         else:
             reason = "git diff command failed" if diff.returncode != 0 else "git diff exceeds 4000000 bytes"
             add_provenance("git_diff", "git diff HEAD", status="unavailable", reason=reason)
-        mandatory["git_diff"] = {"available": available,
-                                 "text": diff_text,
-                                 "scope": "tracked changes against HEAD; untracked files excluded"}
+        git_diff_entry = {"available": available,
+                          "text": diff_text,
+                          "scope": "tracked changes against HEAD; untracked files excluded"}
     except (OSError, UnicodeError, subprocess.TimeoutExpired):
         add_provenance("git_diff", "git diff HEAD", status="unavailable",
                        reason="git diff could not be captured")
-        mandatory["git_diff"] = {"available": False, "text": None,
-                                 "scope": "tracked changes against HEAD; untracked files excluded"}
+        git_diff_entry = {"available": False, "text": None,
+                          "scope": "tracked changes against HEAD; untracked files excluded"}
     targets, missing_targets = [], []
     for raw in dict.fromkeys(changed):
         try:
@@ -221,9 +253,9 @@ def compile_context(root: Path, session_dir: Path, changed: list[str], depth: st
         except (OSError, ValueError, UnicodeError, RuntimeError) as error:
             missing_instructions.append(f"{relative}: {error}")
             add_provenance("instruction", relative, status="unavailable", reason=str(error))
-    mandatory["instructions"] = instructions
     index = get_index(root)
-    ranked = context_for(index, targets, depth)
+    ranked = (context_for(index, targets, depth, symptom=symptom)
+              if symptom.strip() else context_for(index, targets, depth))
     ranked["index_limitations"] = index.get("limitations", [])
     index_bytes = json.dumps(index, sort_keys=True, separators=(",", ":"),
                              ensure_ascii=False).encode("utf-8")
@@ -234,6 +266,59 @@ def compile_context(root: Path, session_dir: Path, changed: list[str], depth: st
                if depth in ("dependency", "subsystem") else [])
     for path in configs:
         ranked["reasons"][path] = sorted(set(ranked["reasons"].get(path, [])) | {"configures-target"})
+
+    if budget_split is not None:
+        resolved_split = _normalize_budget_split(budget_split, input_budget)
+    elif disclosure:
+        core_overhead = estimate_tokens({
+            "contract": contract,
+            "instructions": instructions,
+            "state": recovery.get("state.json"),
+            "provenance_sources": provenance_sources,
+            "retrieval": {"depth": depth, "index_sha256": index_source["sha256"]},
+        })
+        remaining_after_core = max(64, input_budget - core_overhead)
+        resolved_split = _normalize_budget_split(None, remaining_after_core)
+    else:
+        resolved_split = None
+
+    if not unavailable_recovery:
+        def jsonl_snapshot(name: str) -> list:
+            entries = []
+            for line in recovery[name].splitlines():
+                try:
+                    entries.append(json.loads(line))
+                except json.JSONDecodeError:
+                    continue
+            return entries
+
+        summary_budget = (
+            max(128, (resolved_split["evidence"] + resolved_split["history"]) // 2)
+            if resolved_split is not None
+            else None
+        )
+        summary = summarize_session(session, snapshot={
+            "contract": contract,
+            "state": json.loads(recovery["state.json"]),
+            "failures": jsonl_snapshot("failures.jsonl"),
+            "evidence": jsonl_snapshot("evidence.jsonl"),
+            "evidence_bytes": recovery_bytes["evidence.jsonl"],
+        }, max_tokens=summary_budget)
+    else:
+        summary = {"evidence_integrity": {"valid": False, "reason": "recovery files unavailable"}}
+    summary_bytes = json.dumps(summary, sort_keys=True, separators=(",", ":"),
+                               ensure_ascii=False).encode("utf-8")
+    add_provenance("derived", "session summary", summary_bytes,
+                   status="included" if not unavailable_recovery else "incomplete",
+                   derived_from=[(session / name).relative_to(root).as_posix()
+                                 for name in ("contract.json", "state.json", "failures.jsonl", "evidence.jsonl")])
+    mandatory = {
+        "contract": contract,
+        "summary": summary,
+        **recovery,
+        "git_diff": git_diff_entry,
+        "instructions": instructions,
+    }
     truncated_paths = ranked.get("omitted_files", [])
     truncated_but_selected = sorted(set(truncated_paths).intersection(configs))
     missing_mandatory = list(unavailable_recovery)
@@ -242,6 +327,37 @@ def compile_context(root: Path, session_dir: Path, changed: list[str], depth: st
     if not mandatory["git_diff"]["available"]:
         missing_mandatory.append("git diff against HEAD unavailable")
     missing_mandatory.extend(missing_instructions)
+    budget_meta = {"input_tokens": input_budget, "output_tokens": output_budget,
+                   "estimator": "JSON UTF-8 bytes divided by four; model tokenization varies",
+                   "estimated_input_tokens": 0}
+    if resolved_split is not None:
+        # Apply per-bucket graceful degradation for non-contract history/evidence
+        # while always retaining the contract and core summary verbatim.
+        evidence_elided = False
+        history_elided = False
+        if mandatory.get("evidence.jsonl"):
+            shrunk_ev, ev_info = _elide_text_to_tokens(mandatory["evidence.jsonl"], max(64, resolved_split["evidence"] // 2))
+            if ev_info["elided"]:
+                mandatory["evidence.jsonl"] = shrunk_ev
+                evidence_elided = True
+        if mandatory.get("failures.jsonl"):
+            shrunk_fail, fail_info = _elide_text_to_tokens(mandatory["failures.jsonl"], max(64, resolved_split["history"] // 4))
+            if fail_info["elided"]:
+                mandatory["failures.jsonl"] = shrunk_fail
+                history_elided = True
+        if mandatory.get("git_diff", {}).get("available") and mandatory["git_diff"].get("text"):
+            diff_budget = max(64, resolved_split["history"] // 4)
+            shrunk_diff, diff_info = _elide_text_to_tokens(mandatory["git_diff"]["text"], diff_budget)
+            if diff_info["elided"]:
+                mandatory["git_diff"]["text"] = shrunk_diff
+                mandatory["git_diff"]["elided"] = True
+                history_elided = True
+        budget_meta["split"] = {
+            "allocated": resolved_split,
+            "evidence_elided": evidence_elided,
+            "history_elided": history_elided,
+        }
+
     result = {"mandatory": mandatory, "files": [], "omitted": [], "missing_targets": missing_targets,
               "retrieval": {"depth": depth, "index_sha256": index_source["sha256"],
                             "truncated_paths": ranked.get("omitted_files", []),
@@ -254,9 +370,7 @@ def compile_context(root: Path, session_dir: Path, changed: list[str], depth: st
                                              "selected_via_config": truncated_but_selected,
                                              "index_limitations": index.get("limitations", [])}},
               "missing_mandatory": missing_mandatory,
-              "budget": {"input_tokens": input_budget, "output_tokens": output_budget,
-                         "estimator": "JSON UTF-8 bytes divided by four; model tokenization varies",
-                         "estimated_input_tokens": 0}, "status": "ok", "next_action": None}
+              "budget": budget_meta, "status": "ok", "next_action": None}
     for relative in truncated_paths:
         if relative in configs:
             continue
@@ -282,16 +396,36 @@ def compile_context(root: Path, session_dir: Path, changed: list[str], depth: st
         else:
             content_text = data.decode("utf-8")
             if disclosure and not required:
-                disclosed = disclose_output(content_text, chunk=1, chunk_lines=disclosure_lines)
-                item["content"] = disclosed["text"]
-                if disclosed["has_more"]:
+                lines = content_text.splitlines()
+                win_start, win_end = (1, min(len(lines), disclosure_lines))
+                if symptom.strip() and lines:
+                    win_start, win_end = _line_window(lines, symptom, disclosure_lines)
+                if win_start > 1 and win_end >= win_start:
+                    window_text = "\n".join(lines[win_start - 1 : win_end])
+                    remaining_after = max(0, len(lines) - win_end)
+                    before_note = f"... ({win_start - 1} earlier lines; ask for lines 1..{win_start - 1})"
+                    after_note = f"... ({remaining_after} later lines; ask for continuation_token or lines {win_end + 1}..{len(lines)})"
+                    parts = [before_note, window_text] + ([after_note] if remaining_after else [])
+                    item["content"] = "\n".join(parts)
                     item["disclosure"] = {
-                        "chunk": disclosed["chunk"],
-                        "total_chunks": disclosed["total_chunks"],
-                        "has_more": disclosed["has_more"],
-                        "next_chunk": disclosed["next_chunk"],
-                        "continuation_token": disclosed["continuation_token"],
+                        "mode": "scout_window",
+                        "start_line": win_start,
+                        "end_line": win_end,
+                        "total_lines": len(lines),
+                        "has_more": True,
+                        "continuation_token": f"lines:{win_start}-{win_end}:{item['sha256'][:12]}",
                     }
+                else:
+                    disclosed = disclose_output(content_text, chunk=1, chunk_lines=disclosure_lines)
+                    item["content"] = disclosed["text"]
+                    if disclosed["has_more"]:
+                        item["disclosure"] = {
+                            "chunk": disclosed["chunk"],
+                            "total_chunks": disclosed["total_chunks"],
+                            "has_more": disclosed["has_more"],
+                            "next_chunk": disclosed["next_chunk"],
+                            "continuation_token": disclosed["continuation_token"],
+                        }
             else:
                 item["content"] = content_text
         return item, data
@@ -310,7 +444,9 @@ def compile_context(root: Path, session_dir: Path, changed: list[str], depth: st
             result["missing_targets"].append(f"{relative}: {error}")
             retrieved_provenance[relative] = add_provenance(
                 "retrieved_file", relative, status="unavailable", reason=str(error))
-    for relative in dict.fromkeys([*configs, *ranked["files"]]):
+    # Prioritize higher-reason retrieved files before low-reason config files
+    # so budget trimming drops lowest-reason items first.
+    for relative in dict.fromkeys([*ranked["files"], *configs]):
         if relative in targets:
             continue
         try:
@@ -361,6 +497,14 @@ def compile_context(root: Path, session_dir: Path, changed: list[str], depth: st
             result["budget"]["estimated_input_tokens"] = estimate_tokens(result)
     result["provenance"]["sources"] = sorted(
         provenance_sources, key=lambda item: (item["kind"], item["path"]))
+    if resolved_split is not None:
+        budget_meta["split"]["observed"] = {
+            "evidence": estimate_tokens(mandatory.get("evidence.jsonl") or ""),
+            "history": estimate_tokens({"state": mandatory.get("state.json"),
+                                        "failures": mandatory.get("failures.jsonl"),
+                                        "git_diff": mandatory.get("git_diff")}),
+            "retrieval": estimate_tokens(result["files"]),
+        }
     for _ in range(3):
         result["budget"]["estimated_input_tokens"] = estimate_tokens(result)
     return result
@@ -436,8 +580,9 @@ def disclose_file(
     end_line: int | None = None,
     chunk: int = 1,
     chunk_lines: int = 60,
+    continuation_token: str | None = None,
 ) -> dict:
-    """Disclose a symbol or line range from a workspace file with continuation support."""
+    """Disclose a symbol, line range, or continuation token from a workspace file."""
     root_resolved = Path(root).resolve()
     target = (root_resolved / relative).resolve()
     if not target.is_relative_to(root_resolved) or not target.is_file():
@@ -447,7 +592,31 @@ def disclose_file(
     if len(data) > 1_000_000:
         raise ValueError("file exceeds one megabyte")
     text = data.decode("utf-8")
+    file_digest = hashlib.sha256(text.encode("utf-8")).hexdigest()
     lines = text.splitlines()
+
+    if continuation_token is not None:
+        chunk_match = re.fullmatch(r"chunk:(\d+):([0-9a-f]{12})", continuation_token)
+        lines_match = re.fullmatch(r"lines:(\d+)-(\d+):([0-9a-f]{12})", continuation_token)
+        if chunk_match:
+            token_chunk, token_digest = int(chunk_match.group(1)), chunk_match.group(2)
+            if token_digest != file_digest[:12]:
+                raise ValueError("continuation_token does not match current file content; re-read from start")
+            chunk = token_chunk
+        elif lines_match:
+            prev_start, prev_end, token_digest = int(lines_match.group(1)), int(lines_match.group(2)), lines_match.group(3)
+            if token_digest != file_digest[:12]:
+                raise ValueError("continuation_token does not match current file content; re-read from start")
+            if prev_end < len(lines):
+                start_line = prev_end + 1
+                end_line = min(len(lines), prev_end + chunk_lines)
+            elif prev_start > 1:
+                start_line = 1
+                end_line = prev_start - 1
+            else:
+                raise ValueError("continuation_token has no remaining lines")
+        else:
+            raise ValueError("invalid continuation_token format")
 
     if symbol is not None:
         if target.suffix != ".py":
@@ -484,6 +653,7 @@ def disclose_file(
             "symbol": symbol,
             "start_line": s_line,
             "end_line": min(e_line, len(lines)),
+            "total_lines": len(lines),
         }
     )
     return disclosed
@@ -537,14 +707,19 @@ def _truncate(value: object, limit: int = 500) -> object:
     return value
 
 
-def summarize_session(session_dir: Path, *, snapshot: dict | None = None) -> dict:
+def summarize_session(session_dir: Path, *, snapshot: dict | None = None,
+                      max_tokens: int | None = None) -> dict:
     """Build the durable compact state for handoff or resume.
 
     Fields: objective, mode, acceptance criteria + statuses, allowed
     scope, phase, files inspected/modified, findings, decisions, failed
     approaches + root causes, validators executed, latest evidence,
-    unresolved risks, next action. Verbatim values only.
+    unresolved risks, next action. Verbatim values only. When ``max_tokens``
+    is provided, lowest-priority history fields degrade gracefully while
+    retaining the contract objective, criteria, scope, and next action.
     """
+    if max_tokens is not None and (type(max_tokens) is not int or max_tokens <= 0):
+        raise ValueError("max_tokens must be a positive integer")
     session_dir = Path(session_dir)
     if snapshot is None:
         contract = _read_json(session_dir / "contract.json", {})
@@ -631,7 +806,7 @@ def summarize_session(session_dir: Path, *, snapshot: dict | None = None) -> dic
 
     decisions = state.get("decisions", [])
     risks = state.get("unresolved_risks", state.get("known_risks", []))
-    return {
+    summary = {
         "session": session_dir.name,
         "objective": contract.get("objective"),
         "mode": contract.get("mode"),
@@ -649,3 +824,33 @@ def summarize_session(session_dir: Path, *, snapshot: dict | None = None) -> dic
         "unresolved_risks": risks if isinstance(risks, list) else [],
         "next_action": state.get("next_action"),
     }
+    if max_tokens is None:
+        return summary
+
+    # Never drop the core contract/criteria/scope/next_action; degrade history lists first.
+    omitted_fields: list[str] = []
+    degrade_order = (
+        "files_inspected",
+        "findings",
+        "decisions",
+        "unresolved_risks",
+        "validators_executed",
+        "failed_approaches",
+        "files_modified",
+    )
+    for field in degrade_order:
+        if estimate_tokens(summary) <= max_tokens:
+            break
+        if summary[field]:
+            summary[field] = []
+            omitted_fields.append(field)
+    status = "ok" if estimate_tokens(summary) <= max_tokens else "budget_conflict"
+    if status == "ok" and omitted_fields:
+        status = "trimmed"
+    summary["budget"] = {
+        "max_tokens": max_tokens,
+        "estimated_tokens": estimate_tokens(summary),
+        "status": status,
+        "omitted_fields": omitted_fields,
+    }
+    return summary

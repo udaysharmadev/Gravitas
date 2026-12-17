@@ -768,6 +768,13 @@ class SummaryTests(unittest.TestCase):
 
 
 class ProgressiveDisclosureTests(unittest.TestCase):
+    def _init_session(self, cwd, contract):
+        result = test_runtime.run_script(
+            "init_session.py", None, "--task-id", "t81",
+            "--contract-json", json.dumps(contract), cwd=cwd)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return cwd / ".gravitas/sessions/t81"
+
     def test_disclose_output_chunks_and_continuation_tokens(self):
         text = "\n".join(f"line {i}" for i in range(1, 12))
         c1 = disclose_output(text, chunk=1, chunk_lines=5)
@@ -864,6 +871,159 @@ class ProgressiveDisclosureTests(unittest.TestCase):
         self.assertEqual(constrained["status"], "budget_conflict")
         self.assertGreater(constrained["budget"]["estimated_input_tokens"], tight_budget)
         self.assertEqual(constrained["task_reminder"]["objective"], contract["objective"])
+
+    def test_compile_context_symptom_scout_window_and_bucket_budget_and_drop_order(self):
+        temp, root = make_repo()
+        self.addCleanup(temp.cleanup)
+        write_lf(root / "module.py", "def connect():\n    return 1\n")
+        filler = "\n".join(f"pad_{i} = {i}" for i in range(60))
+        write_lf(
+            root / "consumer.py",
+            f"from module import connect\n{filler}\n\ndef settle_invoice():\n    return connect()\n",
+        )
+        write_lf(root / "z_same_dir_extra.py", "EXTRA = " + ("'x' * 50\n" * 40))
+        session = self._init_session(root, {
+            "mode": "implement",
+            "objective": "keep contract objective",
+            "acceptance_criteria": [{"id": "AC-1", "statement": "fix settle_invoice"}],
+            "allowed_write_scope": ["module.py"],
+        })
+        (session / "failures.jsonl").write_text(
+            "\n".join(json.dumps({"error": f"failure line {i} " + ("x" * 80)}) for i in range(40)) + "\n"
+        )
+        (session / "evidence.jsonl").write_text(
+            "\n".join(json.dumps({"note": f"evidence line {i} " + ("y" * 80)}) for i in range(40)) + "\n"
+        )
+
+        fixed_split = {"retrieval": 3000, "evidence": 500, "history": 500}
+        scoped = compile_context(
+            root, session, ["module.py"], "dependency", 4000, 500,
+            disclosure=True, disclosure_lines=6, symptom="settle_invoice",
+            budget_split=fixed_split,
+        )
+        self.assertIn("split", scoped["budget"])
+        self.assertTrue(scoped["budget"]["split"]["evidence_elided"])
+        self.assertTrue(scoped["budget"]["split"]["history_elided"])
+        consumer_entry = next(item for item in scoped["files"] if item["path"] == "consumer.py")
+        self.assertEqual(consumer_entry["disclosure"]["mode"], "scout_window")
+        self.assertIn("settle_invoice", consumer_entry["content"])
+        self.assertGreater(consumer_entry["disclosure"]["start_line"], 1)
+
+        # Tight budget must drop lowest-reason file (z_same_dir_extra.py) before higher-reason consumer.py
+        baseline_tokens = scoped["budget"]["estimated_input_tokens"]
+        tight_budget = baseline_tokens - 60
+        tight = compile_context(
+            root, session, ["module.py"], "dependency",
+            tight_budget, 500,
+            disclosure=True, disclosure_lines=6, symptom="settle_invoice",
+            budget_split={"retrieval": tight_budget - 1000, "evidence": 500, "history": 500},
+        )
+        included_paths = {item["path"] for item in tight["files"]}
+        omitted_paths = {item["path"] for item in tight["omitted"]}
+        self.assertIn("consumer.py", included_paths)
+        self.assertIn("z_same_dir_extra.py", omitted_paths)
+
+    def test_summarize_budget_and_disclose_cli(self):
+        temp, root = make_repo()
+        self.addCleanup(temp.cleanup)
+        write_lf(
+            root / "long_mod.py",
+            "def first():\n    return 1\n\ndef target_fn(x):\n"
+            + "\n".join(f"    v{i} = {i}" for i in range(12))
+            + "\n    return x\n",
+        )
+        session = self._init_session(root, {
+            "mode": "implement",
+            "objective": "retain core objective",
+            "acceptance_criteria": [{"id": "AC-1", "statement": "pass"}],
+            "allowed_write_scope": ["long_mod.py"],
+        })
+        (session / "state.json").write_text(json.dumps({
+            "phase": "verify",
+            "read_files": [f"file_{i}.py" for i in range(40)],
+            "findings": [f"finding_{i} " + ("z" * 40) for i in range(20)],
+            "next_action": "run tests",
+        }))
+
+        full_summary = summarize_session(session)
+        trimmed = summarize_session(session, max_tokens=max(120, estimate_tokens(full_summary) // 2))
+        self.assertEqual(trimmed["objective"], "retain core objective")
+        self.assertEqual(trimmed["next_action"], "run tests")
+        self.assertEqual(trimmed["budget"]["status"], "trimmed")
+        self.assertIn("files_inspected", trimmed["budget"]["omitted_fields"])
+
+        conflict = subprocess.run([
+            sys.executable, str(ROOT / "gravitas_cli.py"), "summarize",
+            "--session-dir", str(session), "--max-tokens", "5",
+        ], text=True, capture_output=True, cwd=root, check=False)
+        self.assertEqual(conflict.returncode, 1)
+        self.assertEqual(json.loads(conflict.stdout)["budget"]["status"], "budget_conflict")
+
+        sym_cli = subprocess.run([
+            sys.executable, str(ROOT / "gravitas_cli.py"), "disclose",
+            "--root", str(root), "--path", "long_mod.py", "--symbol", "target_fn",
+            "--chunk", "1", "--chunk-lines", "4",
+        ], text=True, capture_output=True, cwd=root, check=False)
+        self.assertEqual(sym_cli.returncode, 0, sym_cli.stderr)
+        sym_data = json.loads(sym_cli.stdout)
+        self.assertEqual(sym_data["symbol"], "target_fn")
+        self.assertTrue(sym_data["has_more"])
+        self.assertIn("ask for chunk 2", sym_data["text"])
+
+        esc_cli = subprocess.run([
+            sys.executable, str(ROOT / "gravitas_cli.py"), "disclose",
+            "--root", str(root), "--path", "../outside.py",
+        ], text=True, capture_output=True, cwd=root, check=False)
+        self.assertEqual(esc_cli.returncode, 1)
+        self.assertIn("error", json.loads(esc_cli.stdout))
+
+    def test_continuation_token_round_trip_and_post_overhead_budget_split(self):
+        temp, root = make_repo()
+        self.addCleanup(temp.cleanup)
+        write_lf(root / "module.py", "def connect():\n    return 1\n")
+        filler = "\n".join(f"pad_{i} = {i}" for i in range(45))
+        write_lf(
+            root / "consumer.py",
+            f"from module import connect\n{filler}\n\ndef settle_invoice():\n    return connect()\n\n"
+            + "\n".join(f"tail_{i} = {i}" for i in range(15))
+            + "\n",
+        )
+        session = self._init_session(root, {
+            "mode": "implement",
+            "objective": "verify token resume and post-overhead split",
+            "acceptance_criteria": [{"id": "AC-1", "statement": "pass"}],
+            "allowed_write_scope": ["module.py"],
+        })
+
+        compiled = compile_context(
+            root, session, ["module.py"], "dependency", 6000, 500,
+            disclosure=True, disclosure_lines=6, symptom="settle_invoice",
+        )
+        allocated = compiled["budget"]["split"]["allocated"]
+        # Split reflects post-contract/provenance remaining headroom, not raw input_budget.
+        self.assertLess(sum(allocated.values()), 6000)
+
+        consumer_entry = next(item for item in compiled["files"] if item["path"] == "consumer.py")
+        token = consumer_entry["disclosure"]["continuation_token"]
+        self.assertTrue(token.startswith("lines:"))
+
+        resumed_cli = subprocess.run([
+            sys.executable, str(ROOT / "gravitas_cli.py"), "disclose",
+            "--root", str(root), "--path", "consumer.py",
+            "--continuation-token", token, "--chunk-lines", "8",
+        ], text=True, capture_output=True, cwd=root, check=False)
+        self.assertEqual(resumed_cli.returncode, 0, resumed_cli.stderr)
+        resumed = json.loads(resumed_cli.stdout)
+        self.assertEqual(resumed["start_line"], consumer_entry["disclosure"]["end_line"] + 1)
+        self.assertIn("tail_1 = 1", resumed["text"])
+
+        # Chunk continuation token also resumes and rejects stale file edits.
+        c1 = disclose_file(root, "consumer.py", chunk=1, chunk_lines=10)
+        c2 = disclose_file(root, "consumer.py", continuation_token=c1["continuation_token"], chunk_lines=10)
+        self.assertEqual(c2["chunk"], 2)
+        write_lf(root / "consumer.py", "# changed\n")
+        with self.assertRaisesRegex(ValueError, "does not match current file content"):
+            disclose_file(root, "consumer.py", continuation_token=c1["continuation_token"], chunk_lines=10)
 
     def test_iter_source_files_prunes_skipped_dirs_and_respects_symbol_boundaries(self):
         temp, root = make_repo()
