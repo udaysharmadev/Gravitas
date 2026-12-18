@@ -33,7 +33,6 @@ from evidence_chain import (
     active_failures,
     append_evidence,
     anchor_path,
-    archive_stale_anchor,
     file_sha256,
     load_failures,
     native_operation_id,
@@ -331,16 +330,6 @@ def main():
                 intent.update({"mutation_kind": kind, "mutation_id": operation})
             append_evidence(session_dir, intent)
             valid, _ = verify_with_anchor(session_dir)
-            if not valid and contract.get("provisional") is True:
-                state_path = session_dir / "state.json"
-                if state_path.is_file():
-                    try:
-                        state_data = json.loads(state_path.read_text(encoding="utf-8"))
-                        created_at = state_data.get("created_at") if isinstance(state_data, dict) else None
-                        if isinstance(created_at, str) and archive_stale_anchor(session_dir, created_at=created_at) is not None:
-                            valid, _ = verify_with_anchor(session_dir)
-                    except (OSError, ValueError):
-                        pass
         except (OSError, ValueError) as error:
             valid = False
             anchor_error = error

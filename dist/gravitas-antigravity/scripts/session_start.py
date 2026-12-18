@@ -53,11 +53,10 @@ def bootstrap_root_session(payload: dict) -> None:
     if session_dir is None or (session_dir / "contract.json").exists():
         return
 
-    if not (session_dir / "evidence.jsonl").exists():
-        try:
-            archive_stale_anchor(session_dir)
-        except OSError:
-            pass
+    try:
+        archive_stale_anchor(session_dir)
+    except OSError:
+        pass
 
     now = datetime.now(timezone.utc).isoformat()
     contract = {

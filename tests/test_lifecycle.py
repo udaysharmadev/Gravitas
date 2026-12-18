@@ -231,7 +231,7 @@ class RootSessionBootstrapTests(unittest.TestCase):
             self.assertEqual(len(archived), 1, list(anchors_dir.iterdir()))
             self.assertEqual(archived[0].read_bytes(), original_anchor)
 
-    def test_provisional_session_recovers_pre_session_anchor_while_formal_fails_closed(self):
+    def test_mid_session_ledger_reset_fails_closed_even_with_new_state_timestamp(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             workspace, plugin = root / "workspace", root / "plugin"
@@ -246,25 +246,33 @@ class RootSessionBootstrapTests(unittest.TestCase):
             cmd = {**payload, "stepIdx": 1, "toolCall": {"name": "run_command", "args": {"CommandLine": "python -c \"print('first')\""}}}
             self.assertEqual(json.loads(run_script("pre_tool.py", json.dumps(cmd), plugin, home_root=workspace).stdout)["decision"], "allow")
 
-            # Reset the workspace evidence ledger and bump state.json created_at to simulate a new provisional session
-            # created after the old anchor was written.
             conv_key = conversation_key(payload)
             assert conv_key is not None
             session = workspace / ".gravitas" / "sessions" / conv_key
+            anchors_dir = workspace / ".test-user-home" / ".gravitas" / "anchors"
+            anchor_file = next(anchors_dir.glob("*.jsonl"))
+            original_anchor = anchor_file.read_bytes()
+            original_anchor_head = original_anchor.splitlines()[0]
+
+            # Workspace state is editable, so advancing created_at cannot
+            # authorize rotating an anchor after the session has started.
             (session / "evidence.jsonl").write_text("", encoding="utf-8")
             state_path = session / "state.json"
             state = json.loads(state_path.read_text(encoding="utf-8"))
             state["created_at"] = "2099-01-01T00:00:00+00:00"
             state_path.write_text(json.dumps(state), encoding="utf-8")
 
-            cmd2 = {**payload, "stepIdx": 2, "toolCall": {"name": "run_command", "args": {"CommandLine": "python -c \"print('recovered')\""}}}
-            recovered = json.loads(run_script("pre_tool.py", json.dumps(cmd2), plugin, home_root=workspace).stdout)
-            self.assertEqual(recovered["decision"], "allow", recovered)
+            cmd2 = {**payload, "stepIdx": 2, "toolCall": {"name": "write_to_file", "args": {"TargetFile": "must-not-write.py"}}}
+            provisional_denial = json.loads(run_script("pre_tool.py", json.dumps(cmd2), plugin, home_root=workspace).stdout)
+            self.assertEqual(provisional_denial["decision"], "deny", provisional_denial)
+            self.assertEqual(anchor_file.read_bytes().splitlines()[0], original_anchor_head)
+            self.assertEqual(list(anchors_dir.glob("*.archived.*")), [])
 
             stop = json.loads(run_script("stop_gate.py", json.dumps({**payload, "fullyIdle": True}), plugin, home_root=workspace).stdout)
-            self.assertEqual(stop["decision"], "allow", stop)
+            self.assertEqual(stop["decision"], "continue", stop)
+            self.assertEqual(anchor_file.read_bytes().splitlines()[0], original_anchor_head)
+            self.assertEqual(list(anchors_dir.glob("*.archived.*")), [])
 
-            # A formal (non-provisional) session must still fail closed if its evidence ledger is wiped.
             contract_path = session / "contract.json"
             contract = json.loads(contract_path.read_text(encoding="utf-8"))
             contract["provisional"] = False
@@ -273,6 +281,8 @@ class RootSessionBootstrapTests(unittest.TestCase):
             cmd3 = {**payload, "stepIdx": 3, "toolCall": {"name": "run_command", "args": {"CommandLine": "python -c \"print('tampered')\""}}}
             tampered = json.loads(run_script("pre_tool.py", json.dumps(cmd3), plugin, home_root=workspace).stdout)
             self.assertEqual(tampered["decision"], "deny", tampered)
+            self.assertEqual(anchor_file.read_bytes().splitlines()[0], original_anchor_head)
+            self.assertEqual(list(anchors_dir.glob("*.archived.*")), [])
 
     def test_session_start_bootstraps_without_prompt_and_with_multi_root_workspace(self):
         with tempfile.TemporaryDirectory() as directory:
