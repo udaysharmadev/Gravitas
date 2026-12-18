@@ -57,6 +57,15 @@ options to `gravitas decide --signals '{...}'` lets the selected dependency
 count inform `context_depth`; without `--changed`, policy behavior is unchanged.
 Scouting is deterministic retrieval, not a model evaluation.
 
+Passing `--disclosure`, `--disclosure-lines`, and `--symptom` to
+`gravitas context` enables opt-in progressive disclosure: non-required files
+start at their scout-indexed line window or chunk 1 with continuation tokens,
+input budgets split across retrieval/evidence/history while retaining the
+contract, and a compact `task_reminder` is attached. Use
+`gravitas disclose --path <file> [--symbol <name> | --start-line N --end-line M | --chunk K | --continuation-token TOKEN]`
+to read subsequent ranges, and `gravitas summarize --session-dir <session> --max-tokens N`
+to degrade lower-priority session history fields within a token cap.
+
 ## Evidence
 
 Every criterion is PENDING, SUPPORTED, PASS, FAIL, BLOCKED, or
