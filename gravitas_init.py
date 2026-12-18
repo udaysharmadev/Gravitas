@@ -16,6 +16,22 @@ AGENTS_START = "<!-- GRAVITAS-OPENCODE-START"
 AGENTS_END = "GRAVITAS-OPENCODE-END -->"
 
 
+def _check_targets(root: Path, trees: list[tuple[Path, Path]], paths: list[Path]) -> str | None:
+    """Reject project symlinks before scaffolding can write through them."""
+    from gravitas_manage import safe_path
+
+    targets = list(paths)
+    for source, destination in trees:
+        if source.is_dir():
+            targets.extend(destination / item.relative_to(source) for item in source.rglob("*"))
+    try:
+        for target in targets:
+            safe_path(root, target.relative_to(root).as_posix())
+    except ValueError as error:
+        return str(error)
+    return None
+
+
 def detect_hosts(root: Path) -> list[str]:
     """Detect configured hosts from project markers (no guessing)."""
     root = Path(root)
@@ -83,17 +99,20 @@ def _merge_json(target: Path, fragment: dict, installed: list, skipped: list,
         skipped.append(str(target))
 
 
-def _ensure_agents_block(agents_md: Path, snippet: str, installed: list, skipped: list) -> None:
+def _ensure_agents_block(agents_md: Path, snippet: str, installed: list, skipped: list) -> bool:
     if agents_md.exists():
         text = agents_md.read_text(encoding="utf-8")
         if AGENTS_START in text:
             skipped.append(str(agents_md))
-            return
+            return False
         text = text.rstrip("\n") + "\n\n" + snippet
+        created = False
     else:
         text = "# Project Instructions\n\n" + snippet
+        created = True
     agents_md.write_text(text, encoding="utf-8")
     installed.append(str(agents_md))
+    return created
 
 
 def opencode_plugin_api(version: str | None) -> str:
@@ -144,6 +163,15 @@ def init_opencode(root: Path, *, profile: str = "balanced", source_root: Path,
             return {"ok": False, "error": f"adapter template missing: {required.name}",
                     "installed": [], "skipped": [], "warnings": []}
 
+    trees = [(source_root / "skills" / skill, root / ".agents" / "skills" / skill)
+             for skill in ("gravitas", "gravitas-highstakes")]
+    trees.append((adapter / "agents", root / ".opencode" / "agents"))
+    error = _check_targets(root, trees, [root / name for name in (
+        ".opencode/plugins/gravitas.js", ".opencode/plugins/gravitas-core.mjs",
+        "opencode.json", "opencode.jsonc", "AGENTS.md", ".gravitas/opencode-contract.json")])
+    if error:
+        return {"ok": False, "error": error, "installed": [], "skipped": [], "warnings": []}
+
     for skill in ("gravitas", "gravitas-highstakes"):
         skill_src = source_root / "skills" / skill
         if not skill_src.is_dir():
@@ -192,7 +220,7 @@ def init_opencode(root: Path, *, profile: str = "balanced", source_root: Path,
                 "Merge the Gravitas permission profile manually if needed.")
 
     snippet = (adapter / "AGENTS-snippet.md").read_text(encoding="utf-8")
-    _ensure_agents_block(root / "AGENTS.md", snippet, installed, skipped)
+    owns_agents = _ensure_agents_block(root / "AGENTS.md", snippet, installed, skipped)
 
     contract_target = root / ".gravitas" / "opencode-contract.json"
     if contract_target.exists():
@@ -208,6 +236,7 @@ def init_opencode(root: Path, *, profile: str = "balanced", source_root: Path,
     return {"ok": True, "host": "opencode", "profile": profile,
             "plugin_api": plugin_api,
             "root": str(root), "installed": installed, "skipped": skipped,
+            "managed_files": [str(root / "AGENTS.md")] if owns_agents else [],
             "detected_validators": [v["id"] for v in ecosystem["validators"]],
             "detected_ci": ecosystem["ci"], "warnings": warnings}
 
@@ -218,6 +247,11 @@ def init_antigravity(root: Path, *, source_root: Path) -> dict:
     source_root = Path(source_root).resolve()
     installed: list[str] = []
     skipped: list[str] = []
+    trees = [(source_root / "skills" / skill, root / ".agents" / "skills" / skill)
+             for skill in ("gravitas", "gravitas-highstakes")]
+    error = _check_targets(root, trees, [])
+    if error:
+        return {"ok": False, "error": error, "installed": [], "skipped": []}
     for skill in ("gravitas", "gravitas-highstakes"):
         _copy_tree(source_root / "skills" / skill, root / ".agents" / "skills" / skill,
                    installed, skipped)

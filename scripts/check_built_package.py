@@ -137,9 +137,9 @@ def assert_uninstalled(python: Path, temporary_root: Path) -> None:
         "    legacy_distribution = True",
         "except PackageNotFoundError:",
         "    legacy_distribution = False",
-        "result = {'distribution': installed_distribution, 'legacy': legacy_distribution, 'module': importlib.util.find_spec('gravitas_cli'), 'cli': (scripts / executable).exists(), 'assets': remaining_assets}",
+        "result = {'distribution': installed_distribution, 'legacy': legacy_distribution, 'module': importlib.util.find_spec('gravitas_cli'), 'management_module': importlib.util.find_spec('gravitas_manage'), 'cli': (scripts / executable).exists(), 'assets': remaining_assets}",
         "print(json.dumps(result, sort_keys=True, default=str))",
-        "if result['distribution'] or result['legacy'] or result['module'] is not None or result['cli'] or result['assets']:",
+        "if result['distribution'] or result['legacy'] or result['module'] is not None or result['management_module'] is not None or result['cli'] or result['assets']:",
         "    raise SystemExit('package files remain after pip uninstall')",
     ))
     blank = temporary_root / "uninstalled-probe"

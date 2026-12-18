@@ -1,10 +1,6 @@
 # Gravitas 5.0 implementation status
 
-Reviewed against `main` at `c945a3c36b3f58ff3979c7532cfbce9665454773` (2026-12-14), including the 5.0 research coverage merged in PR #207, PR #188's runtime baseline,
-PR #189's provisional session fixes, PR #192's versioned OpenCode V2 lifecycle,
-PR #193's mutation-generation freshness checks, PRs #209–#212's installation
-and readiness updates, PR #213's documentation synchronization, and PR #214's
-community-link verification record, PR #216's dated adoption snapshot, PR #217's safer release update check, readiness-index syncs in PRs #218 and #219, PR #220's Python distribution rename, PR #221's macOS package tests, PR #222's recorded package evidence, and PR #223's installed-version update fix.
+Reviewed against `main` at `4fdca8da450f2bdfbce6c0addad5e55dee509861` (2026-12-16), including PR #229's anchored interrupted-session recovery and PR #230's task-clustered paired inference, alongside the earlier runtime, research, host, packaging, and community work listed below. The package lifecycle addition under review is described separately.
 This page is a concise index of merged scope and evidence still required; issue
 closure by itself is not a release-readiness signal.
 
