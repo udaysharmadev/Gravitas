@@ -14,6 +14,7 @@ Output (stdout): JSON with decision: allow|deny|force_ask and an optional reason
 """
 from __future__ import annotations
 import json
+import os
 import secrets
 import shlex
 import sys
@@ -23,6 +24,7 @@ from hook_runtime import ensure_jsonschema_runtime
 from gravitas_action import antigravity_envelope, canonical_path, workspace_roots
 from child_session import (
     claim_pending_child,
+    has_child_marker,
     register_pending_spawns,
     subagent_specs,
     validate_child_authority,
@@ -30,6 +32,7 @@ from child_session import (
 from evidence_chain import (
     active_failures,
     append_evidence,
+    anchor_path,
     archive_stale_anchor,
     file_sha256,
     load_failures,
@@ -47,7 +50,13 @@ from gravitas_policy import (
     normalize,
     normalize_mode,
 )
-from session_context import conversation_key, enter_workspace, session_dir_for_payload
+from session_context import (
+    SESSION_ROOT,
+    conversation_key,
+    enter_workspace,
+    session_dir_for_payload,
+)
+from session_start import bootstrap_root_session
 
 
 def load_contract(session_dir: Path) -> dict:
@@ -147,6 +156,27 @@ def main():
         claimed = claim_pending_child(payload)
         if claimed is not None:
             session_dir = claimed
+        elif conversation_key(payload) and not has_child_marker(payload):
+            # Derive the expected path without creating a directory when the
+            # session was removed, so a user-local anchor remains visible.
+            anchor_session_dir = session_dir or SESSION_ROOT / conversation_key(payload)
+            has_prior_anchor = anchor_path(anchor_session_dir).exists()
+            if has_prior_anchor:
+                # A surviving user-local anchor proves this conversation key
+                # had a prior lifecycle. PreToolUse cannot rotate it or
+                # recreate a missing contract; only a new SessionStart may.
+                if action.kind != "read":
+                    deny("Gravitas found a prior session anchor without its workspace contract; mutation denied fail-closed.")
+                    return
+            elif os.environ.get("GRAVITAS_STRICT_UNINITIALIZED") != "1":
+                # A conversation that started before Gravitas was installed/enabled
+                # never received a SessionStart hook. Bootstrap a workspace-bounded
+                # provisional contract on demand instead of forcing a new session.
+                try:
+                    bootstrap_root_session(payload)
+                    session_dir = session_dir_for_payload(payload)
+                except (OSError, ValueError):
+                    pass
     contract = load_contract(session_dir) if session_dir else {}
     raw_mode = contract.get("mode", "implement")
     if raw_mode not in MODES and raw_mode not in MODE_ALIASES:

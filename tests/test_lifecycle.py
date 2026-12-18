@@ -103,6 +103,43 @@ class RootSessionBootstrapTests(unittest.TestCase):
             self.assertEqual(stop["decision"], "allow", stop)
             self.assertTrue(stop["unverified"])
 
+    def test_pre_tool_bootstraps_preexisting_root_session_without_session_start(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            workspace, outside, plugin = root / "workspace", root / "outside", root / "plugin"
+            for path in (workspace, outside, plugin):
+                path.mkdir()
+            payload = {
+                "conversationId": "preexisting-session",
+                "workspacePaths": [str(workspace)],
+                "lastUserInput": "Continue working in an already-open session.",
+                "stepIdx": 1,
+                "toolCall": {"name": "write_to_file", "args": {"TargetFile": "new.py"}},
+            }
+            allowed = json.loads(run_script("pre_tool.py", json.dumps(payload), plugin, home_root=workspace).stdout)
+            self.assertEqual(allowed["decision"], "allow", allowed)
+
+            conv_key = conversation_key(payload)
+            assert conv_key is not None
+            contract = json.loads((workspace / ".gravitas" / "sessions" / conv_key / "contract.json").read_text(encoding="utf-8"))
+            self.assertTrue(contract["provisional"])
+            self.assertEqual(contract["allowed_write_scope"], [str(workspace.resolve())])
+
+            outside_write = {**payload, "stepIdx": 2, "toolCall": {"name": "write_to_file", "args": {"TargetFile": str(outside / "new.py")}}}
+            denied = json.loads(run_script("pre_tool.py", json.dumps(outside_write), plugin, home_root=workspace).stdout)
+            self.assertEqual(denied["decision"], "deny", denied)
+
+            unregistered_child = {
+                "conversationId": "preexisting-unregistered-child",
+                "workspacePaths": [str(workspace)],
+                "lastUserInput": "Resume [GRAVITAS-CHILD:child-revoked]",
+                "stepIdx": 1,
+                "toolCall": {"name": "write_to_file", "args": {"TargetFile": "new.py"}},
+            }
+            child_denied = json.loads(run_script("pre_tool.py", json.dumps(unregistered_child), plugin, home_root=workspace).stdout)
+            self.assertEqual(child_denied["decision"], "deny", child_denied)
+            self.assertIn("no contract", child_denied["reason"])
+
     def test_post_tool_does_not_create_partial_native_root(self):
         with tempfile.TemporaryDirectory() as directory:
             workspace, plugin = Path(directory) / "workspace", Path(directory) / "plugin"
@@ -166,17 +203,33 @@ class RootSessionBootstrapTests(unittest.TestCase):
             assert conv_key is not None
             shutil.rmtree(workspace / ".gravitas" / "sessions" / conv_key)
 
+            # PreToolUse may bootstrap an old conversation that never had an
+            # anchor, but a surviving anchor means this conversation key has a
+            # prior lifecycle. Keep that evidence and deny until SessionStart.
+            anchors_dir = workspace / ".test-user-home" / ".gravitas" / "anchors"
+            anchor_file = next(anchors_dir.glob("*.jsonl"))
+            original_anchor = anchor_file.read_bytes()
+            stale_write = {
+                **payload,
+                "stepIdx": 2,
+                "toolCall": {"name": "write_to_file", "args": {"TargetFile": "must-not-write.py"}},
+            }
+            stale_denial = json.loads(run_script("pre_tool.py", json.dumps(stale_write), plugin, home_root=workspace).stdout)
+            self.assertEqual(stale_denial["decision"], "deny", stale_denial)
+            self.assertEqual(anchor_file.read_bytes(), original_anchor)
+            self.assertEqual(list(anchors_dir.glob("*.archived.*")), [])
+
             self.assertEqual(run_script("session_start.py", json.dumps(payload), plugin, home_root=workspace).returncode, 0)
-            cmd2 = {**payload, "stepIdx": 2, "toolCall": {"name": "run_command", "args": {"CommandLine": "python -c \"print('second')\""}}}
+            cmd2 = {**payload, "stepIdx": 3, "toolCall": {"name": "run_command", "args": {"CommandLine": "python -c \"print('second')\""}}}
             second = json.loads(run_script("pre_tool.py", json.dumps(cmd2), plugin, home_root=workspace).stdout)
             self.assertEqual(second["decision"], "allow", second)
 
             stop = json.loads(run_script("stop_gate.py", json.dumps({**payload, "fullyIdle": True}), plugin, home_root=workspace).stdout)
             self.assertEqual(stop["decision"], "allow", stop)
 
-            anchors_dir = workspace / ".test-user-home" / ".gravitas" / "anchors"
             archived = list(anchors_dir.glob("*.archived.*"))
             self.assertEqual(len(archived), 1, list(anchors_dir.iterdir()))
+            self.assertEqual(archived[0].read_bytes(), original_anchor)
 
     def test_provisional_session_recovers_pre_session_anchor_while_formal_fails_closed(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -412,7 +465,6 @@ class MalformedPayloadTests(unittest.TestCase):
     def test_uninitialized_mutation_is_denied_by_both_host_paths(self):
         fixture = json.loads(UNINITIALIZED_FIXTURE.read_text(encoding="utf-8"))
         native_payload = dict(fixture["antigravity"])
-        native_payload["workspacePaths"] = [str(self.cwd)]
         native = run_script("pre_tool.py", json.dumps(native_payload), self.cwd)
         native_decision = json.loads(native.stdout)
         self.assertEqual(native_decision["decision"], "deny")

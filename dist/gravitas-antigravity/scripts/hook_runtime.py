@@ -34,16 +34,38 @@ def ensure_jsonschema_runtime() -> None:
     else:
         candidates.extend((("python3", ()), ("python", ())))
 
+    home = Path.home()
+    rel_py = Path("Scripts/python.exe") if os.name == "nt" else Path("bin/python")
+    well_known = [
+        home / ".gravitas" / "venv" / rel_py,
+        home / ".local" / "share" / "uv" / "tools" / "gravitas-agent-runtime" / rel_py,
+        home / ".local" / "share" / "uv" / "tools" / "gravitas" / rel_py,
+        home / ".local" / "pipx" / "venvs" / "gravitas-agent-runtime" / rel_py,
+        home / ".local" / "pipx" / "venvs" / "gravitas" / rel_py,
+    ]
+    if os.name != "nt":
+        well_known.extend([
+            home / ".local" / "bin" / "python3",
+            Path("/opt/homebrew/bin/python3"),
+            Path("/usr/local/bin/python3"),
+        ])
+    for path in well_known:
+        if path.is_file():
+            candidates.append((str(path), ()))
+
     current = Path(sys.executable).resolve()
+    seen: set[tuple[Path, tuple[str, ...]]] = set()
     for name, prefix in candidates:
         executable = name if Path(name).is_absolute() else shutil.which(name)
         if not executable:
             continue
         try:
-            if Path(executable).resolve() == current:
-                continue
+            resolved = Path(executable).resolve()
         except OSError:
-            pass
+            resolved = Path(executable)
+        if resolved == current or (resolved, prefix) in seen:
+            continue
+        seen.add((resolved, prefix))
         probe = subprocess.run(
             [executable, *prefix, "-c", "import jsonschema"],
             stdout=subprocess.DEVNULL,
