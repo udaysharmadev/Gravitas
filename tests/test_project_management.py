@@ -1,12 +1,14 @@
 """Project lifecycle operations preserve user-owned files."""
 import json
+import os
 import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 
-from gravitas_manage import MANIFEST, load_manifest, manage, record_initialized
+from gravitas_manage import MANIFEST, load_manifest, manage, record_initialized, render_source
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -95,3 +97,10 @@ class ProjectManagementTests(unittest.TestCase):
             text = agents.read_text(encoding="utf-8")
             self.assertIn("User rules", text)
             self.assertIn("GRAVITAS-OPENCODE-START", text)
+
+    def test_generated_agents_upgrade_uses_platform_newlines(self):
+        source = b"line one\r\nline two\rline three\n"
+        expected_lines = [b"# Project Instructions", b"", b"line one", b"line two", b"line three", b""]
+        for separator in ("\n", "\r\n"):
+            with self.subTest(separator=repr(separator)), patch("gravitas_manage.os.linesep", separator):
+                self.assertEqual(render_source(source, "instructions"), separator.encode().join(expected_lines))

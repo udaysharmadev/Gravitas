@@ -44,6 +44,15 @@ def source_for(relative: str, api: str, kind: str = "template") -> str | None:
     return None
 
 
+def render_source(data: bytes, kind: str) -> bytes:
+    """Render generated instructions with the host's text-file newlines."""
+    if kind != "instructions":
+        return data
+    normalized = data.replace(b"\r\n", b"\n").replace(b"\r", b"\n")
+    body = normalized.replace(b"\n", os.linesep.encode("ascii"))
+    return b"# Project Instructions" + os.linesep.encode("ascii") * 2 + body
+
+
 def load_manifest(root: Path) -> dict:
     path = safe_path(root, MANIFEST)
     if not path.exists():
@@ -139,9 +148,7 @@ def manage(root: Path, source_root: Path, operation: str, *, apply: bool = False
             if not source.is_file():
                 skipped.append({"path": relative, "reason": "source missing"})
                 continue
-            data = source.read_bytes()
-            if entry.get("kind") == "instructions":
-                data = b"# Project Instructions\n\n" + data
+            data = render_source(source.read_bytes(), entry.get("kind", "template"))
             if digest(data) == entry["sha256"]:
                 continue
             actions.append({"path": relative, "action": "replace"})
