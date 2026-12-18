@@ -28,6 +28,7 @@ from child_session import (
 from evidence_chain import (
     active_failures,
     append_evidence,
+    archive_stale_anchor,
     load_failures,
     resolution_matches,
     resolution_records,
@@ -430,8 +431,22 @@ def main():
 
     # A host idle report permits recovery from ambiguous mutations, but only
     # by recording a write boundary and validating again.
+    def _verify_or_recover_provisional() -> tuple[bool, str]:
+        ok, why = verify_with_anchor(session_dir)
+        if not ok and contract.get("provisional") is True:
+            state_path = session_dir / "state.json"
+            if state_path.is_file():
+                try:
+                    state_data = json.loads(state_path.read_text(encoding="utf-8"))
+                    created_at = state_data.get("created_at") if isinstance(state_data, dict) else None
+                    if isinstance(created_at, str) and archive_stale_anchor(session_dir, created_at=created_at) is not None:
+                        return verify_with_anchor(session_dir)
+                except (OSError, ValueError):
+                    pass
+        return ok, why
+
     if payload.get("fullyIdle") is True:
-        valid, chain_reason = verify_with_anchor(session_dir)
+        valid, chain_reason = _verify_or_recover_provisional()
         if not valid:
             reason = f"Completion gate: evidence chain invalid ({chain_reason}); refusing completion"
             record_stop_gate_cycle(session_dir, "continue", reason)
@@ -465,7 +480,7 @@ def main():
     if contract.get("advisory") and (
         not isinstance(acceptance_criteria, list) or not acceptance_criteria
     ):
-        valid, chain_reason = verify_with_anchor(session_dir)
+        valid, chain_reason = _verify_or_recover_provisional()
         if not valid:
             reason = f"Completion gate: evidence chain invalid ({chain_reason}); refusing completion"
             record_stop_gate_cycle(session_dir, "continue", reason)

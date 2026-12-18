@@ -145,6 +145,82 @@ class RootSessionBootstrapTests(unittest.TestCase):
             events = [json.loads(line) for line in (session / "evidence.jsonl").read_text(encoding="utf-8").splitlines() if line]
             self.assertTrue(any(e.get("mutation_phase") == "reconciliation" for e in events))
 
+    def test_session_start_archives_stale_anchor_from_prior_lifecycle(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            workspace, plugin = root / "workspace", root / "plugin"
+            workspace.mkdir()
+            plugin.mkdir()
+            payload = {
+                "conversationId": "reinstalled-window",
+                "workspacePaths": [str(workspace)],
+                "lastUserInput": "Start a new session in the same window.",
+            }
+            self.assertEqual(run_script("session_start.py", json.dumps(payload), plugin, home_root=workspace).returncode, 0)
+            cmd = {**payload, "stepIdx": 1, "toolCall": {"name": "run_command", "args": {"CommandLine": "python -c \"print('first')\""}}}
+            first = json.loads(run_script("pre_tool.py", json.dumps(cmd), plugin, home_root=workspace).stdout)
+            self.assertEqual(first["decision"], "allow", first)
+
+            # Simulate uninstall/reset clearing the workspace session directory while the user-local anchor remains.
+            conv_key = conversation_key(payload)
+            assert conv_key is not None
+            shutil.rmtree(workspace / ".gravitas" / "sessions" / conv_key)
+
+            self.assertEqual(run_script("session_start.py", json.dumps(payload), plugin, home_root=workspace).returncode, 0)
+            cmd2 = {**payload, "stepIdx": 2, "toolCall": {"name": "run_command", "args": {"CommandLine": "python -c \"print('second')\""}}}
+            second = json.loads(run_script("pre_tool.py", json.dumps(cmd2), plugin, home_root=workspace).stdout)
+            self.assertEqual(second["decision"], "allow", second)
+
+            stop = json.loads(run_script("stop_gate.py", json.dumps({**payload, "fullyIdle": True}), plugin, home_root=workspace).stdout)
+            self.assertEqual(stop["decision"], "allow", stop)
+
+            anchors_dir = workspace / ".test-user-home" / ".gravitas" / "anchors"
+            archived = list(anchors_dir.glob("*.archived.*"))
+            self.assertEqual(len(archived), 1, list(anchors_dir.iterdir()))
+
+    def test_provisional_session_recovers_pre_session_anchor_while_formal_fails_closed(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            workspace, plugin = root / "workspace", root / "plugin"
+            workspace.mkdir()
+            plugin.mkdir()
+            payload = {
+                "conversationId": "pre-session-anchor-recovery",
+                "workspacePaths": [str(workspace)],
+                "lastUserInput": "Recover provisional session after anchor mismatch.",
+            }
+            self.assertEqual(run_script("session_start.py", json.dumps(payload), plugin, home_root=workspace).returncode, 0)
+            cmd = {**payload, "stepIdx": 1, "toolCall": {"name": "run_command", "args": {"CommandLine": "python -c \"print('first')\""}}}
+            self.assertEqual(json.loads(run_script("pre_tool.py", json.dumps(cmd), plugin, home_root=workspace).stdout)["decision"], "allow")
+
+            # Reset the workspace evidence ledger and bump state.json created_at to simulate a new provisional session
+            # created after the old anchor was written.
+            conv_key = conversation_key(payload)
+            assert conv_key is not None
+            session = workspace / ".gravitas" / "sessions" / conv_key
+            (session / "evidence.jsonl").write_text("", encoding="utf-8")
+            state_path = session / "state.json"
+            state = json.loads(state_path.read_text(encoding="utf-8"))
+            state["created_at"] = "2099-01-01T00:00:00+00:00"
+            state_path.write_text(json.dumps(state), encoding="utf-8")
+
+            cmd2 = {**payload, "stepIdx": 2, "toolCall": {"name": "run_command", "args": {"CommandLine": "python -c \"print('recovered')\""}}}
+            recovered = json.loads(run_script("pre_tool.py", json.dumps(cmd2), plugin, home_root=workspace).stdout)
+            self.assertEqual(recovered["decision"], "allow", recovered)
+
+            stop = json.loads(run_script("stop_gate.py", json.dumps({**payload, "fullyIdle": True}), plugin, home_root=workspace).stdout)
+            self.assertEqual(stop["decision"], "allow", stop)
+
+            # A formal (non-provisional) session must still fail closed if its evidence ledger is wiped.
+            contract_path = session / "contract.json"
+            contract = json.loads(contract_path.read_text(encoding="utf-8"))
+            contract["provisional"] = False
+            contract_path.write_text(json.dumps(contract), encoding="utf-8")
+            (session / "evidence.jsonl").write_text("", encoding="utf-8")
+            cmd3 = {**payload, "stepIdx": 3, "toolCall": {"name": "run_command", "args": {"CommandLine": "python -c \"print('tampered')\""}}}
+            tampered = json.loads(run_script("pre_tool.py", json.dumps(cmd3), plugin, home_root=workspace).stdout)
+            self.assertEqual(tampered["decision"], "deny", tampered)
+
     def test_session_start_bootstraps_without_prompt_and_with_multi_root_workspace(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

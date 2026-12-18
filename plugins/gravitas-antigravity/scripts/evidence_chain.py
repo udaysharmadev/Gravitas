@@ -290,6 +290,64 @@ def _append_anchor(session_dir: Path, ledger_head: str) -> None:
             os.fsync(handle.fileno())
 
 
+def _archive_anchor_file(path: Path) -> Path:
+    """Rename an anchor file to a timestamped archive path without deleting it."""
+    stamp = int(time.time())
+    candidate = path.with_name(f"{path.name}.archived.{stamp}")
+    suffix = 0
+    while candidate.exists():
+        suffix += 1
+        candidate = path.with_name(f"{path.name}.archived.{stamp}.{suffix}")
+    os.replace(path, candidate)
+    return candidate
+
+
+def archive_stale_anchor(session_dir: Path, *, created_at: str | None = None) -> Path | None:
+    """Archive a pre-existing anchor when a fresh provisional session starts.
+
+    When ``created_at`` is omitted, the caller must have verified that neither
+    ``contract.json`` nor ``evidence.jsonl`` exists yet in ``session_dir``.
+    When ``created_at`` is provided, the anchor is archived only if its first
+    record predates ``created_at``, that record's ``ledger_head`` is absent
+    from ``evidence.jsonl``, and ``evidence.jsonl`` has a valid hash chain.
+    """
+    path = anchor_path(session_dir)
+    if not path.exists():
+        return None
+    key = _session_key(session_dir)
+    ledger_path = session_dir / "evidence.jsonl"
+    with _evidence_lock(session_dir):
+        with file_lock(path.with_suffix(".lock"), mode=0o600):
+            if not path.exists():
+                return None
+            if created_at is None:
+                return _archive_anchor_file(path)
+            try:
+                created_dt = datetime.fromisoformat(created_at)
+                records, error = _parse_anchor_records(path.read_text(encoding="utf-8"), key)
+            except (OSError, ValueError):
+                return None
+            if error or not records:
+                return None
+            try:
+                first_dt = datetime.fromisoformat(str(records[0].get("timestamp", "")))
+            except ValueError:
+                return None
+            if first_dt >= created_dt:
+                return None
+            valid_chain, _ = _verify_chain_unlocked(ledger_path)
+            if not valid_chain:
+                return None
+            entries = _hashed_entries(ledger_path)
+            ledger_heads = {entry["event_hash"] for entry in entries}
+            if records[0]["ledger_head"] in ledger_heads:
+                return None
+            archived = _archive_anchor_file(path)
+        if entries:
+            _append_anchor(session_dir, entries[-1]["event_hash"])
+        return archived
+
+
 def resolution_links(
     session_dir: Path,
     *,
