@@ -1,0 +1,97 @@
+"""Project lifecycle operations preserve user-owned files."""
+import json
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+from gravitas_manage import MANIFEST, load_manifest, manage, record_initialized
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+class ProjectManagementTests(unittest.TestCase):
+    def cli(self, *args):
+        result = subprocess.run([sys.executable, "-B", str(ROOT / "gravitas_cli.py"), *args],
+                                cwd=ROOT, capture_output=True, text=True, check=True)
+        return json.loads(result.stdout)
+
+    def test_init_and_uninstall_preserve_existing_and_modified_files(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            existing = root / ".agents/skills/gravitas/SKILL.md"
+            existing.parent.mkdir(parents=True)
+            existing.write_text("user skill", encoding="utf-8")
+            self.cli("init", "--host", "antigravity", "--root", directory)
+            files = load_manifest(root)
+            self.assertNotIn(".agents/skills/gravitas/SKILL.md", files)
+            modified = root / next(iter(files))
+            modified.write_text("user edit", encoding="utf-8")
+            plan = self.cli("uninstall", "--root", directory)
+            self.assertTrue(plan["actions"])
+            self.assertTrue((root / MANIFEST).exists())
+            applied = self.cli("uninstall", "--root", directory, "--apply")
+            self.assertTrue(any(item["reason"] == "modified" for item in applied["skipped"]))
+            self.assertEqual(existing.read_text(encoding="utf-8"), "user skill")
+            self.assertEqual(modified.read_text(encoding="utf-8"), "user edit")
+
+    def test_upgrade_only_replaces_unchanged_managed_files(self):
+        with tempfile.TemporaryDirectory() as directory:
+            base = Path(directory)
+            root, source = base / "project", base / "source"
+            relative = ".agents/skills/gravitas/SKILL.md"
+            target = root / relative
+            template = source / "skills/gravitas/SKILL.md"
+            target.parent.mkdir(parents=True)
+            template.parent.mkdir(parents=True)
+            target.write_bytes(b"old")
+            template.write_bytes(b"new")
+            record_initialized(root, [{"installed": [str(target)]}])
+            self.assertEqual(manage(root, source, "upgrade")["actions"][0]["action"], "replace")
+            self.assertEqual(target.read_bytes(), b"old")
+            manage(root, source, "upgrade", apply=True)
+            self.assertEqual(target.read_bytes(), b"new")
+            self.assertEqual(manage(root, source, "upgrade")["actions"], [])
+            target.write_bytes(b"user change")
+            self.assertEqual(manage(root, source, "upgrade", apply=True)["skipped"][0]["reason"], "modified")
+            self.assertEqual(target.read_bytes(), b"user change")
+
+    def test_invalid_manifest_cannot_target_outside_project(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            manifest = root / MANIFEST
+            manifest.parent.mkdir()
+            manifest.write_text(json.dumps({"version": 1, "files": {
+                "../outside": {"api": "v1", "sha256": "0" * 64}}}), encoding="utf-8")
+            with self.assertRaises(ValueError):
+                manage(root, ROOT, "uninstall", apply=True)
+
+    def test_init_rejects_symlink_targets_before_writing(self):
+        from gravitas_init import init_antigravity, init_opencode
+
+        with tempfile.TemporaryDirectory() as directory:
+            base = Path(directory)
+            root, outside = base / "project", base / "outside"
+            root.mkdir()
+            outside.mkdir()
+            try:
+                (root / ".agents").symlink_to(outside, target_is_directory=True)
+            except OSError:
+                self.skipTest("symlinks unavailable")
+            self.assertFalse(init_antigravity(root, source_root=ROOT)["ok"])
+            self.assertFalse(init_opencode(root, source_root=ROOT)["ok"])
+            self.assertEqual(list(outside.iterdir()), [])
+
+    def test_uninstall_removes_new_agents_file_but_keeps_preexisting_file(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            agents = root / "AGENTS.md"
+            agents.write_text("User rules\n", encoding="utf-8")
+            self.cli("init", "--host", "opencode", "--root", directory)
+            manifest = load_manifest(root)
+            self.assertNotIn("AGENTS.md", manifest)
+            self.cli("uninstall", "--root", directory, "--apply")
+            text = agents.read_text(encoding="utf-8")
+            self.assertIn("User rules", text)
+            self.assertIn("GRAVITAS-OPENCODE-START", text)
