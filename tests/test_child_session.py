@@ -732,6 +732,98 @@ class ParentGateTests(unittest.TestCase):
         decision = json.loads(run_script("stop_gate.py", {}, cwd=self.cwd).stdout)
         self.assertEqual(decision["decision"], "allow")
 
+    def test_antigravity_system_message_transcript_claims_after_provisional_session_start(self):
+        cmd = [sys.executable, "-c", "pass"]
+        parent_contract = {
+            "mode": "implement",
+            "objective": "parent task",
+            "allowed_write_scope": [str(self.cwd)],
+            "acceptance_criteria": [{"id": "AC1", "statement": "pass", "validators": ["unit"]}],
+            "validators": [{"id": "unit", "command": cmd, "criterion_ids": ["AC1"]}],
+            "required_validators": ["unit"],
+        }
+        res = run_script(
+            "init_session.py",
+            None,
+            "--task-id", "parent-live-shape",
+            "--conversation-id", "parent-live-conv",
+            "--contract-json", json.dumps(parent_contract),
+            cwd=self.cwd,
+        )
+        self.assertEqual(res.returncode, 0, res.stderr)
+        parent = self.cwd / json.loads(res.stdout)["session_dir"]
+
+        spawn = {
+            "conversationId": "parent-live-conv",
+            "workspacePaths": [str(self.cwd)],
+            "toolCall": {
+                "name": "invoke_subagent",
+                "args": {
+                    "TypeName": "investigator",
+                    "Role": "Read-only Investigator",
+                    "Prompt": "Inspect repo safely",
+                    "Model": "inherit",
+                    "Workspace": "inherit",
+                },
+            },
+        }
+        pre_spawn = json.loads(run_script("pre_tool.py", spawn, cwd=self.cwd).stdout)
+        self.assertEqual(pre_spawn["decision"], "allow")
+        injected_prompt = pre_spawn["overwrite"]["Prompt"]
+
+        transcript = self.cwd / "child_transcript.jsonl"
+        transcript.write_text(
+            json.dumps({"step_index": 0, "source": "SYSTEM_SDK", "type": "SYSTEM_MESSAGE",
+                        "content": "SessionStart provisional"}) + "\n",
+            encoding="utf-8",
+        )
+        child_base = {
+            "conversationId": "child-live-conv",
+            "workspacePaths": [str(self.cwd)],
+            "transcriptPath": str(transcript),
+        }
+        # Simulate Antigravity running SessionStart before the [Message] prompt arrives.
+        start = run_script("session_start.py", child_base, cwd=self.cwd)
+        self.assertEqual(start.returncode, 0, start.stderr)
+
+        # Now Antigravity delivers the subagent prompt as source=SYSTEM, type=SYSTEM_MESSAGE.
+        with transcript.open("a", encoding="utf-8") as handle:
+            handle.write(json.dumps({
+                "step_index": 1,
+                "source": "SYSTEM",
+                "type": "SYSTEM_MESSAGE",
+                "content": (
+                    "The following is a <SYSTEM_MESSAGE> not actually sent by the user.\n\n"
+                    "<SYSTEM_MESSAGE>\n"
+                    f"[Message] timestamp=2026-12-20T00:00:00Z sender=parent-live-conv priority=MESSAGE_PRIORITY_HIGH content={injected_prompt}\n"
+                    "</SYSTEM_MESSAGE>"
+                ),
+            }) + "\n")
+
+        # First child tool call claims the pending child and enforces read-only restriction.
+        write_attempt = json.loads(run_script(
+            "pre_tool.py",
+            {**child_base, "stepIdx": 2, "toolCall": {"name": "write_to_file", "args": {"TargetFile": "evil.py"}}},
+            cwd=self.cwd,
+        ).stdout)
+        self.assertEqual(write_attempt["decision"], "deny")
+
+        from session_context import conversation_key
+        child_key = conversation_key(child_base)
+        assert child_key is not None
+        child_dir = self.cwd / ".gravitas" / "sessions" / child_key
+        child_contract = json.loads((child_dir / "contract.json").read_text(encoding="utf-8"))
+        self.assertEqual(child_contract["parent_session"], parent.name)
+        self.assertEqual(child_contract["mode"], "research")
+        self.assertEqual(child_contract["allowed_write_scope"], [])
+        self.assertFalse(list((self.cwd / ".gravitas" / "pending-children").glob("child-*.json")))
+
+        # Child Stop hands off cleanly and marks parent child_sessions status complete.
+        child_stop = json.loads(run_script("stop_gate.py", {**child_base, "fullyIdle": True}, cwd=self.cwd).stdout)
+        self.assertEqual(child_stop, {"decision": "allow"})
+        parent_state = json.loads((parent / "state.json").read_text(encoding="utf-8"))
+        self.assertEqual(parent_state["child_sessions"][0]["status"], "complete")
+
 
 if __name__ == "__main__":
     unittest.main()

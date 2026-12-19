@@ -17,8 +17,9 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-INSTALLED_SCRIPTS = (
-    Path.home() / ".gemini" / "config" / "plugins" / "gravitas-native" / "scripts"
+INSTALLED_SCRIPTS = Path(
+    os.environ.get("GRAVITAS_SCRIPTS_DIR")
+    or (Path.home() / ".gemini" / "config" / "plugins" / "gravitas-native" / "scripts")
 )
 if INSTALLED_SCRIPTS.is_dir() and str(INSTALLED_SCRIPTS) not in sys.path:
     sys.path.insert(0, str(INSTALLED_SCRIPTS))

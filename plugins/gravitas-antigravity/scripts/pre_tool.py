@@ -15,6 +15,7 @@ Output (stdout): JSON with decision: allow|deny|force_ask and an optional reason
 from __future__ import annotations
 import json
 import os
+import re
 import secrets
 import shlex
 import sys
@@ -88,6 +89,22 @@ def deny(reason: str):
     print(json.dumps({"decision": "deny", "reason": reason}))
 
 
+def _ps5_native_arg(value: str) -> str:
+    """Quote one argv item for Windows PowerShell 5.1 passing to a native executable."""
+    if value == "":
+        return "'\"\"'"
+    escaped = re.sub(r'(\\*)"', lambda m: m.group(1) * 2 + r'\"', value)
+    if any(ch.isspace() for ch in escaped):
+        escaped = re.sub(r'(\\*)$', lambda m: m.group(1) * 2, escaped)
+    return "'" + escaped.replace("'", "''") + "'"
+
+
+def _format_native_validator_command(launch: list[str]) -> str:
+    if os.name == "nt":
+        return "& " + " ".join(_ps5_native_arg(part) for part in launch)
+    return shlex.join(launch)
+
+
 def native_validator_request(command: object) -> dict | None:
     """Parse the explicit native-validator form; never execute shell syntax."""
     if not isinstance(command, str):
@@ -142,15 +159,22 @@ def main():
         return
 
     session_dir = session_dir_for_payload(payload)
+    contract = load_contract(session_dir) if session_dir else {}
     # A subagent's first hook can arrive before its SessionStart handler has
-    # created a contract. Claim the pending spawn here so the child is never
-    # denied merely because initialization raced the first tool call.
-    if session_dir is None or not (session_dir / "contract.json").exists():
+    # created a contract, or after SessionStart created a premature provisional
+    # bootstrap before the host delivered the subagent's SYSTEM message prompt.
+    if (
+        session_dir is None
+        or not (session_dir / "contract.json").exists()
+        or (contract.get("provisional") is True and not contract.get("parent_session"))
+    ):
         claimed = claim_pending_child(payload)
         if claimed is not None:
             session_dir = claimed
+            contract = load_contract(session_dir)
         elif (
-            conversation_key(payload)
+            (session_dir is None or not (session_dir / "contract.json").exists())
+            and conversation_key(payload)
             and not has_child_marker(payload)
             and os.environ.get("GRAVITAS_STRICT_UNINITIALIZED") != "1"
         ):
@@ -160,9 +184,9 @@ def main():
             try:
                 bootstrap_root_session(payload)
                 session_dir = session_dir_for_payload(payload)
+                contract = load_contract(session_dir) if session_dir else {}
             except (OSError, ValueError):
                 pass
-    contract = load_contract(session_dir) if session_dir else {}
     raw_mode = contract.get("mode", "implement")
     if raw_mode not in MODES and raw_mode not in MODE_ALIASES:
         deny(f"Unknown contract mode {raw_mode!r}; denied fail-closed.")
@@ -181,26 +205,6 @@ def main():
             deny("Child delegation authority is missing, changed, or exceeds its current parent; denied fail-closed.")
             return
 
-    # Register delegated children before the host creates their conversations.
-    # The marker is injected into each subagent prompt so SessionStart (or the
-    # first-hook fallback) can claim the matching pending contract. Spawning is
-    # still allowed when registration is impossible: Antigravity ignores a
-    # PreToolUse block for invoke_subagent, so denying here would only hide the
-    # missing contract instead of preventing the spawn.
-    overwrite = None
-    if action.tool == "invoke_subagent" and session_dir:
-        specs = subagent_specs(envelope.args)
-        if specs:
-            try:
-                _, modified = register_pending_spawns(session_dir, contract, specs)
-            except (OSError, ValueError):
-                modified = []
-            if modified:
-                original = envelope.args.get("Subagents", envelope.args.get("subagents"))
-                overwrite = {
-                    "Subagents": json.dumps(modified) if isinstance(original, str) else modified
-                }
-
     # A native conversation without an initialized contract is deliberately
     # unable to mutate. This prevents one task from inheriting another task's
     # policy via a "latest session" fallback.
@@ -210,6 +214,30 @@ def main():
                 or action.tool == "invoke_subagent"):
             deny("Native session has no contract; only read-only inspection is allowed until SessionStart initializes it.")
             return
+
+    # Register delegated children before the host creates their conversations.
+    # The marker is injected into each subagent prompt so SessionStart (or the
+    # first-hook fallback) can claim the matching pending contract.
+    overwrite = None
+    if action.tool == "invoke_subagent" and session_dir and contract:
+        specs = subagent_specs(envelope.args)
+        if specs:
+            try:
+                _, modified = register_pending_spawns(session_dir, contract, specs)
+            except (OSError, ValueError):
+                modified = []
+            if modified:
+                if "Subagents" in envelope.args or "subagents" in envelope.args:
+                    key = "Subagents" if "Subagents" in envelope.args else "subagents"
+                    original = envelope.args[key]
+                    overwrite = {
+                        key: json.dumps(modified) if isinstance(original, str) else modified
+                    }
+                else:
+                    prompt_key = "Prompt" if "Prompt" in envelope.args or "prompt" not in envelope.args else "prompt"
+                    prompt_value = modified[0].get("Prompt", modified[0].get("prompt", ""))
+                    if isinstance(prompt_value, str) and prompt_value:
+                        overwrite = {prompt_key: prompt_value}
 
     if action.kind == "write" and not session_dir:
         target = action.paths[0] if action.paths else ""
@@ -283,7 +311,7 @@ def main():
                     raise ValueError("native validator has an invalid asynchronous wait")
                 wait_ms = max(wait_ms, 310_000)
                 launch.extend(["--", *native_request["command"]])
-                rewritten = shlex.join(launch)
+                rewritten = _format_native_validator_command(launch)
                 rewritten_args = {**envelope.args, "CommandLine": rewritten,
                                   "WaitMsBeforeAsync": wait_ms, "RunPersistent": False}
                 native_intent = {"mutation_kind": "native_validator", "mutation_id": token,
