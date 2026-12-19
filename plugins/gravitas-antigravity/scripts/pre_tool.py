@@ -351,6 +351,7 @@ def main():
         # later hook or user approval prevents execution. It closes the gap
         # where a completed mutation has no PostToolUse event.
         anchor_error = None
+        verify_reason = ""
         try:
             intent = {"source": "write", "file": None, "mutation_phase": "intent"}
             if native_intent is not None:
