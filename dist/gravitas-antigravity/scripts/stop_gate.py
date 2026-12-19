@@ -26,9 +26,11 @@ from child_session import (
     validate_child_authority,
 )
 from evidence_chain import (
+    LockAcquisitionError,
     active_failures,
     append_evidence,
     load_failures,
+    read_text_retry,
     resolution_matches,
     resolution_records,
     verify_with_anchor,
@@ -101,8 +103,7 @@ def load_evidence(session_dir: Path) -> list:
 def load_state(session_dir: Path) -> dict:
     state_path = session_dir / "state.json"
     if state_path.exists():
-        with open(state_path, encoding="utf-8") as f:
-            return json.load(f)
+        return json.loads(read_text_retry(state_path, encoding="utf-8"))
     return {}
 
 
@@ -293,8 +294,12 @@ def handoff_child(session_dir: Path, contract: dict) -> tuple[str, str] | None:
         )
     try:
         complete_child_handoff(parent_dir, session_dir)
+    except LockAcquisitionError as error:
+        return ("continue", f"child handoff blocked by parent state lock: {error}")
     except ValueError as error:
         return ("continue", f"child handoff not ready: {error}")
+    except OSError as error:
+        return ("continue", f"child handoff failed due to I/O error: {error}")
     return None
 
 
@@ -315,7 +320,18 @@ def main():
                           "reason": "Completion gate: hook workspace unavailable; cannot verify completion"}))
         return
 
-    session_dir = claim_pending_child(payload) or session_dir_for_payload(payload)
+    try:
+        session_dir = claim_pending_child(payload) or session_dir_for_payload(payload)
+    except LockAcquisitionError as error:
+        session_dir = session_dir_for_payload(payload)
+        reason = (
+            f"Completion gate: could not acquire session state lock while claiming pending child ({error}); "
+            "retry once lock contention clears."
+        )
+        if session_dir and session_dir.is_dir():
+            record_stop_gate_cycle(session_dir, "continue", reason)
+        print(json.dumps({"decision": "continue", "reason": reason}))
+        return
 
     # Legacy hooks can run before Gravitas is initialized. A named native
     # conversation, however, must not silently fall back to verified stop.
@@ -346,6 +362,14 @@ def main():
 
     try:
         expire_children(session_dir)
+    except LockAcquisitionError as error:
+        reason = (
+            f"Completion gate: could not acquire session state lock while expiring children ({error}); "
+            "session state was not judged invalid. Retry once lock contention clears."
+        )
+        record_stop_gate_cycle(session_dir, "continue", reason)
+        print(json.dumps({"decision": "continue", "reason": reason}))
+        return
     except (OSError, ValueError):
         reason = "Completion gate: child session state is invalid; cannot verify completion."
         record_stop_gate_cycle(session_dir, "continue", reason)
@@ -365,6 +389,14 @@ def main():
 
     try:
         pending_children = incomplete_children(session_dir)
+    except LockAcquisitionError as error:
+        reason = (
+            f"Completion gate: could not acquire session state lock while checking children ({error}); "
+            "session state was not judged invalid. Retry once lock contention clears."
+        )
+        record_stop_gate_cycle(session_dir, "continue", reason)
+        print(json.dumps({"decision": "continue", "reason": reason}))
+        return
     except (OSError, ValueError):
         reason = "Completion gate: child session state is invalid; cannot verify completion."
         record_stop_gate_cycle(session_dir, "continue", reason)
@@ -379,7 +411,16 @@ def main():
         print(json.dumps({"decision": "continue", "reason": reason}))
         return
 
-    state = load_state(session_dir)
+    try:
+        state = load_state(session_dir)
+    except LockAcquisitionError as error:
+        reason = (
+            f"Completion gate: could not read session state due to lock/sharing contention ({error}); "
+            "retry once contention clears."
+        )
+        record_stop_gate_cycle(session_dir, "continue", reason)
+        print(json.dumps({"decision": "continue", "reason": reason}))
+        return
     running_tasks = [task for task in state.get("background_tasks", [])
                      if isinstance(task, dict) and task.get("status") == "running"]
     if running_tasks:
@@ -424,6 +465,14 @@ def main():
 
     try:
         validate_child_authority(session_dir, contract)
+    except LockAcquisitionError as error:
+        reason = (
+            f"Completion gate: could not acquire session state lock while validating delegation authority ({error}); "
+            "retry once lock contention clears."
+        )
+        record_stop_gate_cycle(session_dir, "continue", reason)
+        print(json.dumps({"decision": "continue", "reason": reason}))
+        return
     except (OSError, ValueError):
         reason = "Completion gate: session delegation authority is missing, changed, or revoked."
         record_stop_gate_cycle(session_dir, "continue", reason)

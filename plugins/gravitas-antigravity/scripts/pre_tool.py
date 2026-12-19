@@ -30,6 +30,7 @@ from child_session import (
     validate_child_authority,
 )
 from evidence_chain import (
+    LockAcquisitionError,
     active_failures,
     append_evidence,
     file_sha256,
@@ -151,7 +152,14 @@ def main():
     if (session_dir is None
             or not (session_dir / "contract.json").exists()
             or (contract.get("provisional") is True and not contract.get("parent_session"))):
-        claimed = claim_pending_child(payload)
+        try:
+            claimed = claim_pending_child(payload)
+        except LockAcquisitionError as error:
+            deny(
+                f"Delegated child claim blocked: could not acquire session state lock ({error}). "
+                "Refusing to bootstrap a standalone provisional session; retry once lock contention clears."
+            )
+            return
         if claimed is not None:
             session_dir = claimed
         elif (
@@ -204,24 +212,45 @@ def main():
                                       or action.tool == "invoke_subagent")):
         try:
             validate_child_authority(session_dir, contract)
+        except LockAcquisitionError as error:
+            deny(
+                f"Child delegation authority check blocked by session state lock ({error}); "
+                "retry once lock contention clears."
+            )
+            return
         except (OSError, ValueError):
             deny("Child delegation authority is missing, changed, or exceeds its current parent; denied fail-closed.")
             return
 
     # Register delegated children before the host creates their conversations.
     # The marker is injected into each subagent prompt so SessionStart (or the
-    # first-hook fallback) can claim the matching pending contract. Spawning is
-    # still allowed when registration is impossible: Antigravity ignores a
-    # PreToolUse block for invoke_subagent, so denying here would only hide the
-    # missing contract instead of preventing the spawn.
+    # first-hook fallback) can claim the matching pending contract. Registration
+    # failures fail closed instead of allowing an unregistered child to spawn
+    # and bootstrap as a standalone provisional session.
     overwrite = None
     if action.tool == "invoke_subagent" and session_dir:
         specs = subagent_specs(envelope.args)
         if specs:
             try:
                 _, modified = register_pending_spawns(session_dir, contract, specs)
-            except (OSError, ValueError):
-                modified = []
+            except LockAcquisitionError as error:
+                deny(
+                    f"Delegation registration failed: could not acquire parent session state lock ({error}). "
+                    "Retry once lock contention clears; refusing to spawn an unregistered child session."
+                )
+                return
+            except (OSError, ValueError) as error:
+                deny(
+                    f"Delegation registration failed ({type(error).__name__}: {error}); "
+                    "refusing to spawn an unregistered child session."
+                )
+                return
+            if not modified:
+                deny(
+                    "Delegation registration produced no child contracts; "
+                    "refusing to spawn an unregistered child session."
+                )
+                return
             if modified:
                 if "Subagents" in envelope.args or "subagents" in envelope.args:
                     original = envelope.args.get("Subagents", envelope.args.get("subagents"))

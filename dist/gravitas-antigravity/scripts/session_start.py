@@ -17,6 +17,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from child_session import claim_pending_child, has_child_marker
+from evidence_chain import LockAcquisitionError, atomic_write_text
 from session_context import conversation_key, enter_workspace, session_dir_for_payload
 
 
@@ -80,14 +81,13 @@ def bootstrap_root_session(payload: dict) -> None:
         "created_at": now,
         "last_updated": now,
     }
-    for name, value in (("contract.json", contract), ("state.json", state)):
-        target = session_dir / name
-        temporary = target.with_suffix(target.suffix + ".tmp")
-        temporary.write_text(json.dumps(value, indent=2), encoding="utf-8")
-        os.replace(temporary, target)
+    # Publish supporting state before contract.json so contract.json remains
+    # the atomic initialization marker for other hooks.
+    atomic_write_text(session_dir / "state.json", json.dumps(state, indent=2), fsync=False)
     (session_dir / "evidence.jsonl").touch(exist_ok=True)
     (session_dir / "failures.jsonl").touch(exist_ok=True)
-    (session_dir / "coverage.json").write_text("{}", encoding="utf-8")
+    atomic_write_text(session_dir / "coverage.json", "{}", fsync=False)
+    atomic_write_text(session_dir / "contract.json", json.dumps(contract, indent=2), fsync=False)
 
 
 def main():
@@ -100,9 +100,13 @@ def main():
         claimed = claim_pending_child(payload)
         if claimed is None and isinstance(payload, dict) and not has_child_marker(payload):
             bootstrap_root_session(payload)
+    except LockAcquisitionError as error:
+        # Never bootstrap a standalone provisional root session when claiming a
+        # delegated child failed due to lock contention; stay fail-closed.
+        print(f"Gravitas SessionStart lock error: {error}", file=sys.stderr)
     except (OSError, ValueError):
         # A host hook must not crash the session. A failed claim leaves the
-        # session remains fail-closed if initialization cannot be completed.
+        # session fail-closed if initialization cannot be completed.
         pass
     contract_path = None
     try:

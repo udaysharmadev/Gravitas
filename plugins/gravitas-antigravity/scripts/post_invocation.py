@@ -14,7 +14,15 @@ from pathlib import Path
 from datetime import datetime, timezone
 from impact_graph import build_impact_graph
 from child_session import claim_pending_child, save_state, state_lock
-from evidence_chain import active_failures, load_failures, verified_resolution_records, verify_with_anchor
+from evidence_chain import (
+    LockAcquisitionError,
+    active_failures,
+    atomic_write_text,
+    load_failures,
+    read_text_retry,
+    verified_resolution_records,
+    verify_with_anchor,
+)
 from session_context import conversation_key, enter_workspace, session_dir_for_payload
 from gravitas_evidence import criterion_states
 
@@ -22,8 +30,7 @@ from gravitas_evidence import criterion_states
 def load_state(session_dir: Path) -> dict:
     state_path = session_dir / "state.json"
     if state_path.exists():
-        with open(state_path) as f:
-            return json.load(f)
+        return json.loads(read_text_retry(state_path, encoding="utf-8"))
     return {
         "phase": "recon",
         "completed_criteria": [],
@@ -100,7 +107,7 @@ def update_state_from_evidence(
         state["known_failures"] = active_failures(failures, resolutions)
 
     coverage = {identifier: info["status"] for identifier, info in states.items()}
-    (session_dir / "coverage.json").write_text(json.dumps(coverage, indent=2) + "\n")
+    atomic_write_text(session_dir / "coverage.json", json.dumps(coverage, indent=2) + "\n", fsync=False)
     return state
 
 
@@ -117,9 +124,14 @@ def main():
         return
 
     has_conversation = bool(conversation_key(payload))
-    session_dir = claim_pending_child(payload) or session_dir_for_payload(
-        payload, create=not has_conversation
-    )
+    try:
+        session_dir = claim_pending_child(payload) or session_dir_for_payload(
+            payload, create=not has_conversation
+        )
+    except LockAcquisitionError as error:
+        print(f"Gravitas PostInvocation lock error during claim: {error}", file=sys.stderr)
+        print(json.dumps({"injectSteps": [], "terminationBehavior": ""}))
+        return
     if session_dir is None:
         print(json.dumps({"injectSteps": [], "terminationBehavior": ""}))
         return
@@ -137,11 +149,30 @@ def main():
         print(json.dumps({"injectSteps": [], "terminationBehavior": ""}))
         return
 
-    with state_lock(session_dir):
-        state = load_state(session_dir)
-        state = update_state_from_evidence(state, session_dir, contract)
-        state["last_updated"] = datetime.now(timezone.utc).isoformat()
-        save_state(session_dir, state)
+    # Compute expensive read-only evidence/impact-graph updates outside .state.lock
+    # so long repository scans never starve child handoff/expiry/registration hooks.
+    try:
+        snapshot = load_state(session_dir)
+        computed = update_state_from_evidence(dict(snapshot), session_dir, contract)
+        now = datetime.now(timezone.utc).isoformat()
+        with state_lock(session_dir):
+            latest = load_state(session_dir)
+            latest["files_touched"] = sorted(
+                set(latest.get("files_touched", [])) | set(computed.get("files_touched", []))
+            )
+            latest["read_files"] = sorted(
+                set(latest.get("read_files", [])) | set(computed.get("read_files", []))
+            )
+            for key in ("completed_criteria", "pending_criteria", "known_failures"):
+                latest[key] = computed.get(key, latest.get(key, []))
+            if "impact_graph" in computed:
+                latest["impact_graph"] = computed["impact_graph"]
+            if "verification_targets" in computed:
+                latest["verification_targets"] = computed["verification_targets"]
+            latest["last_updated"] = now
+            save_state(session_dir, latest)
+    except LockAcquisitionError as error:
+        print(f"Gravitas PostInvocation lock error: {error}", file=sys.stderr)
     print(json.dumps({"injectSteps": [], "terminationBehavior": ""}))
 
 

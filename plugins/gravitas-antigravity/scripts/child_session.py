@@ -42,9 +42,12 @@ from functools import wraps
 from pathlib import Path
 
 from evidence_chain import (
+    LockAcquisitionError,
     _thread_lock_for,
     append_evidence,
+    atomic_write_text,
     file_lock,
+    read_text_retry,
     sha256,
     verify_with_anchor,
 )
@@ -597,9 +600,7 @@ def write_pending_child(
         "expires_at": (created_at + timedelta(seconds=timeout_seconds)).isoformat(),
     }
     path = PENDING_ROOT / f"{child_key}.json"
-    temporary = path.with_suffix(".tmp")
-    temporary.write_text(json.dumps(pending, indent=2), encoding="utf-8")
-    os.replace(temporary, path)
+    atomic_write_text(path, json.dumps(pending, indent=2), fsync=False)
     return pending
 
 
@@ -611,9 +612,10 @@ def register_pending_spawns(
     """Register one pending child per spec and return marker-bearing specs."""
     pending_records = []
     modified = []
+    if specs:
+        expire_children(parent_session_dir)
     for index, spec in enumerate(specs):
         prompt = str(spec.get("Prompt") or spec.get("prompt") or "")
-        expire_children(parent_session_dir)
         try:
             contract = plan_child_contract(
                 parent_contract, spec, parent_session=parent_session_dir.name, index=index
@@ -645,9 +647,16 @@ def register_pending_spawns(
                 parent_contract, {**spec, "ReadOnly": True}, parent_session=parent_session_dir.name, index=index
             )
             pending = write_pending_child(parent_session_dir, child_key, contract, prompt)
-            register_child(parent_session_dir, child_key, [], label=contract.get("role", ""),
-                           status="pending", authority=authority_digest(contract), scope=[],
-                           expires_at=pending["expires_at"])
+            try:
+                register_child(parent_session_dir, child_key, [], label=contract.get("role", ""),
+                               status="pending", authority=authority_digest(contract), scope=[],
+                               expires_at=pending["expires_at"])
+            except BaseException:
+                _remove_pending(parent_session_dir, child_key)
+                raise
+        except BaseException:
+            _remove_pending(parent_session_dir, child_key)
+            raise
         marker = pending["marker"]
         updated = dict(spec)
         if marker not in prompt:
@@ -847,18 +856,17 @@ def _write_child_session(session_dir: Path, contract: dict, pending: dict) -> No
         "created_at": now,
         "last_updated": now,
     }
-    (session_dir / "state.json").write_text(json.dumps(state, indent=2), encoding="utf-8")
+    atomic_write_text(session_dir / "state.json", json.dumps(state, indent=2), fsync=False)
     (session_dir / "evidence.jsonl").touch()
     (session_dir / "failures.jsonl").touch()
-    (session_dir / "coverage.json").write_text(
+    atomic_write_text(
+        session_dir / "coverage.json",
         json.dumps({criterion: "PENDING" for criterion in criteria}, indent=2) + "\n",
-        encoding="utf-8",
+        fsync=False,
     )
     # The contract is the initialization marker used by other hooks. Publish
     # it only after the child's supporting state is present.
-    temporary = session_dir / "contract.tmp"
-    temporary.write_text(json.dumps(contract, indent=2), encoding="utf-8")
-    os.replace(temporary, session_dir / "contract.json")
+    atomic_write_text(session_dir / "contract.json", json.dumps(contract, indent=2), fsync=False)
 
 
 def _is_unclaimed_provisional(session_dir: Path) -> bool:
@@ -945,7 +953,10 @@ def claim_pending_child(payload: object) -> Path | None:
 def load_state(session_dir: Path) -> dict:
     state_path = session_dir / "state.json"
     try:
-        state = json.loads(state_path.read_text(encoding="utf-8"))
+        raw = read_text_retry(state_path, encoding="utf-8")
+        state = json.loads(raw)
+    except LockAcquisitionError:
+        raise
     except (OSError, ValueError) as error:
         raise ValueError("session state is missing or invalid") from error
     if not isinstance(state, dict):
@@ -955,15 +966,13 @@ def load_state(session_dir: Path) -> dict:
 
 def save_state(session_dir: Path, state: dict) -> None:
     state_path = session_dir / "state.json"
-    temporary = state_path.with_suffix(".tmp")
-    temporary.write_text(json.dumps(state, indent=2), encoding="utf-8")
-    os.replace(temporary, state_path)
+    atomic_write_text(state_path, json.dumps(state, indent=2), fsync=False)
 
 
 @contextmanager
-def state_lock(session_dir: Path):
+def state_lock(session_dir: Path, *, timeout: float | None = None):
     """Serialize state read-modify-write transactions across threads and hook processes."""
-    with file_lock(session_dir / ".state.lock"):
+    with file_lock(session_dir / ".state.lock", timeout=timeout):
         yield
 
 
@@ -1234,6 +1243,8 @@ def _propagate_child_evidence(
             copied["child_event_hash"] = child_event_hash
         try:
             append_evidence(parent_session_dir, copied)
+        except LockAcquisitionError:
+            raise
         except (OSError, ValueError) as error:
             raise ValueError(f"child evidence could not be propagated: {error}") from error
 

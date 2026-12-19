@@ -14,6 +14,7 @@ import tempfile
 import errno
 import threading
 import time
+from typing import Any
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from functools import lru_cache
@@ -57,8 +58,288 @@ def _session_key(session_dir: Path) -> str:
     return hashlib.sha256(str(session_dir.resolve()).encode("utf-8")).hexdigest()
 
 
+DEFAULT_LOCK_TIMEOUT = 5.0
+DEFAULT_REPLACE_TIMEOUT = 2.0
+DEFAULT_READ_RETRY_TIMEOUT = 0.5
 _THREAD_LOCKS_GUARD = threading.Lock()
 _THREAD_LOCKS: dict[Path, threading.Lock] = {}
+
+
+class LockAcquisitionError(TimeoutError):
+    """Raised when a cross-process lock cannot be acquired within its deadline."""
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        lock_path: Path | None = None,
+        timeout: float | None = None,
+        last_error: int | None = None,
+    ) -> None:
+        super().__init__(message)
+        self.lock_path = lock_path
+        self.timeout = timeout
+        self.last_error = last_error
+
+
+def _default_lock_timeout(timeout: float | None) -> float:
+    if timeout is not None:
+        return max(0.0, float(timeout))
+    raw = os.environ.get("GRAVITAS_LOCK_TIMEOUT")
+    if raw is not None:
+        try:
+            parsed = float(raw)
+        except ValueError:
+            parsed = -1.0
+        if parsed > 0:
+            return parsed
+    return DEFAULT_LOCK_TIMEOUT
+
+
+def _is_transient_windows_sharing_error(error: OSError) -> bool:
+    winerror = getattr(error, "winerror", None)
+    if winerror in (5, 32, 33):
+        return True
+    return os.name == "nt" and error.errno in (errno.EACCES, errno.EAGAIN)
+
+
+def _sleep_backoff(delay: float, deadline: float) -> float:
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        return delay
+    time.sleep(min(delay, remaining))
+    return min(delay * 2.0, 0.05)
+
+
+if os.name == "nt":
+    import ctypes
+    from ctypes import wintypes
+
+    _kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+
+    class _OVERLAPPED(ctypes.Structure):
+        _fields_ = [
+            ("Internal", ctypes.c_void_p),
+            ("InternalHigh", ctypes.c_void_p),
+            ("Offset", wintypes.DWORD),
+            ("OffsetHigh", wintypes.DWORD),
+            ("hEvent", wintypes.HANDLE),
+        ]
+
+    _kernel32.CreateFileW.argtypes = [
+        wintypes.LPCWSTR,
+        wintypes.DWORD,
+        wintypes.DWORD,
+        ctypes.c_void_p,
+        wintypes.DWORD,
+        wintypes.DWORD,
+        wintypes.HANDLE,
+    ]
+    _kernel32.CreateFileW.restype = wintypes.HANDLE
+
+    _kernel32.LockFileEx.argtypes = [
+        wintypes.HANDLE,
+        wintypes.DWORD,
+        wintypes.DWORD,
+        wintypes.DWORD,
+        wintypes.DWORD,
+        ctypes.POINTER(_OVERLAPPED),
+    ]
+    _kernel32.LockFileEx.restype = wintypes.BOOL
+
+    _kernel32.UnlockFileEx.argtypes = [
+        wintypes.HANDLE,
+        wintypes.DWORD,
+        wintypes.DWORD,
+        wintypes.DWORD,
+        ctypes.POINTER(_OVERLAPPED),
+    ]
+    _kernel32.UnlockFileEx.restype = wintypes.BOOL
+
+    _kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+    _kernel32.CloseHandle.restype = wintypes.BOOL
+
+    _INVALID_HANDLE_VALUE = ctypes.c_void_p(-1).value
+    _GENERIC_READ = 0x80000000
+    _GENERIC_WRITE = 0x40000000
+    _FILE_SHARE_READ = 0x00000001
+    _FILE_SHARE_WRITE = 0x00000002
+    _FILE_SHARE_DELETE = 0x00000004
+    _OPEN_EXISTING = 3
+    _OPEN_ALWAYS = 4
+    _FILE_ATTRIBUTE_NORMAL = 0x00000080
+    _LOCKFILE_FAIL_IMMEDIATELY = 0x00000001
+    _LOCKFILE_EXCLUSIVE_LOCK = 0x00000002
+    _ERROR_ACCESS_DENIED = 5
+    _ERROR_SHARING_VIOLATION = 32
+    _ERROR_LOCK_VIOLATION = 33
+    _ERROR_IO_PENDING = 997
+    _SHARE_ALL = _FILE_SHARE_READ | _FILE_SHARE_WRITE | _FILE_SHARE_DELETE
+
+
+def _acquire_windows_file_lock(
+    lock_path: Path, deadline: float, timeout: float
+) -> tuple[int, Any]:
+    """Open lock_path with full sharing and lock byte range [0, 1) via LockFileEx."""
+    delay = 0.005
+    handle = _INVALID_HANDLE_VALUE
+    path_str = str(lock_path)
+    while True:
+        handle = _kernel32.CreateFileW(
+            path_str,
+            _GENERIC_READ | _GENERIC_WRITE,
+            _SHARE_ALL,
+            None,
+            _OPEN_ALWAYS,
+            _FILE_ATTRIBUTE_NORMAL,
+            None,
+        )
+        if handle == _INVALID_HANDLE_VALUE:
+            win_err = ctypes.get_last_error()
+            if win_err in (_ERROR_SHARING_VIOLATION, _ERROR_ACCESS_DENIED) and lock_path.exists():
+                handle = _kernel32.CreateFileW(
+                    path_str,
+                    _GENERIC_READ,
+                    _SHARE_ALL,
+                    None,
+                    _OPEN_EXISTING,
+                    _FILE_ATTRIBUTE_NORMAL,
+                    None,
+                )
+            if handle == _INVALID_HANDLE_VALUE:
+                win_err_final = ctypes.get_last_error() if win_err in (_ERROR_SHARING_VIOLATION, _ERROR_ACCESS_DENIED) else win_err
+                if win_err in (_ERROR_SHARING_VIOLATION, _ERROR_ACCESS_DENIED) and time.monotonic() < deadline:
+                    delay = _sleep_backoff(delay, deadline)
+                    continue
+                if win_err in (_ERROR_SHARING_VIOLATION, _ERROR_ACCESS_DENIED):
+                    raise LockAcquisitionError(
+                        f"timed out after {timeout:.2f}s opening lock {lock_path} (WinError {win_err_final})",
+                        lock_path=lock_path,
+                        timeout=timeout,
+                        last_error=win_err_final,
+                    )
+                raise ctypes.WinError(win_err)
+        break
+
+    ov = _OVERLAPPED()
+    delay = 0.005
+    try:
+        while True:
+            ok = _kernel32.LockFileEx(
+                handle,
+                _LOCKFILE_EXCLUSIVE_LOCK | _LOCKFILE_FAIL_IMMEDIATELY,
+                0,
+                1,
+                0,
+                ctypes.byref(ov),
+            )
+            if ok:
+                return handle, ov
+            win_err = ctypes.get_last_error()
+            if win_err in (
+                _ERROR_LOCK_VIOLATION,
+                _ERROR_IO_PENDING,
+                _ERROR_SHARING_VIOLATION,
+                _ERROR_ACCESS_DENIED,
+            ):
+                if time.monotonic() >= deadline:
+                    raise LockAcquisitionError(
+                        f"timed out after {timeout:.2f}s acquiring lock {lock_path} (WinError {win_err})",
+                        lock_path=lock_path,
+                        timeout=timeout,
+                        last_error=win_err,
+                    )
+                delay = _sleep_backoff(delay, deadline)
+                continue
+            raise ctypes.WinError(win_err)
+    except BaseException:
+        _kernel32.CloseHandle(handle)
+        raise
+
+
+def _release_windows_file_lock(handle: int, ov: Any) -> None:
+    try:
+        _kernel32.UnlockFileEx(handle, 0, 1, 0, ctypes.byref(ov))
+    except Exception:
+        pass
+    finally:
+        _kernel32.CloseHandle(handle)
+
+
+def atomic_write_text(
+    target: Path,
+    content: str,
+    *,
+    encoding: str = "utf-8",
+    newline: str | None = None,
+    fsync: bool = True,
+    replace_timeout: float = DEFAULT_REPLACE_TIMEOUT,
+) -> None:
+    """Atomically write text to target with bounded retries on Windows sharing conflicts."""
+    target = Path(target)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    descriptor, name = tempfile.mkstemp(
+        prefix=f".{target.name}.", suffix=".tmp", dir=target.parent
+    )
+    temporary = Path(name)
+    replaced = False
+    try:
+        with os.fdopen(descriptor, "w", encoding=encoding, newline=newline) as handle:
+            handle.write(content)
+            handle.flush()
+            if fsync:
+                os.fsync(handle.fileno())
+        deadline = time.monotonic() + max(0.0, float(replace_timeout))
+        delay = 0.002
+        while True:
+            try:
+                os.replace(temporary, target)
+                replaced = True
+                temporary = None
+                break
+            except PermissionError as error:
+                if not _is_transient_windows_sharing_error(error):
+                    raise
+                if time.monotonic() >= deadline:
+                    raise LockAcquisitionError(
+                        f"timed out after {replace_timeout:.2f}s replacing {target} ({error})",
+                        lock_path=target,
+                        timeout=replace_timeout,
+                        last_error=getattr(error, "winerror", None),
+                    ) from error
+                delay = _sleep_backoff(delay, deadline)
+    finally:
+        if not replaced and temporary is not None:
+            try:
+                temporary.unlink()
+            except OSError:
+                pass
+
+
+def read_text_retry(
+    path: Path,
+    *,
+    encoding: str = "utf-8",
+    retry_timeout: float = DEFAULT_READ_RETRY_TIMEOUT,
+) -> str:
+    """Read UTF-8 text retrying transient Windows sharing conflicts."""
+    path = Path(path)
+    deadline = time.monotonic() + max(0.0, float(retry_timeout))
+    delay = 0.002
+    while True:
+        try:
+            return path.read_text(encoding=encoding)
+        except PermissionError as error:
+            if not _is_transient_windows_sharing_error(error):
+                raise
+            if time.monotonic() >= deadline:
+                raise LockAcquisitionError(
+                    f"timed out after {retry_timeout:.2f}s reading {path} ({error})",
+                    lock_path=path,
+                    timeout=retry_timeout,
+                    last_error=getattr(error, "winerror", None),
+                ) from error
+            delay = _sleep_backoff(delay, deadline)
 
 
 def _thread_lock_for(lock_path: Path) -> threading.Lock:
@@ -73,33 +354,26 @@ def _thread_lock_for(lock_path: Path) -> threading.Lock:
 
 
 @contextmanager
-def file_lock(lock_path: Path, *, mode: int | None = None, timeout: float = 30.0):
+def file_lock(lock_path: Path, *, mode: int | None = None, timeout: float | None = None):
     """Lock a sidecar file across threads and processes on POSIX and Windows."""
     lock_path = Path(lock_path)
-    with _thread_lock_for(lock_path):
+    effective_timeout = _default_lock_timeout(timeout)
+    deadline = time.monotonic() + effective_timeout
+    thread_lock = _thread_lock_for(lock_path)
+    if not thread_lock.acquire(timeout=effective_timeout):
+        raise LockAcquisitionError(
+            f"timed out after {effective_timeout:.2f}s acquiring in-process lock {lock_path}",
+            lock_path=lock_path,
+            timeout=effective_timeout,
+        )
+    try:
         lock_path.parent.mkdir(parents=True, exist_ok=True)
         if os.name == "nt":
-            import msvcrt
-
-            with lock_path.open("a+b") as handle:
-                # Windows can lock beyond EOF. Writing a sentinel before the
-                # lock races another process that already holds this byte.
-                deadline = time.monotonic() + timeout
-                while True:
-                    handle.seek(0)
-                    try:
-                        msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
-                        break
-                    except OSError as error:
-                        if (error.errno not in (errno.EACCES, errno.EDEADLK, errno.EAGAIN)
-                                or time.monotonic() >= deadline):
-                            raise
-                        time.sleep(0.01)
-                try:
-                    yield
-                finally:
-                    handle.seek(0)
-                    msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+            handle, ov = _acquire_windows_file_lock(lock_path, deadline, effective_timeout)
+            try:
+                yield
+            finally:
+                _release_windows_file_lock(handle, ov)
         else:
             import fcntl
 
@@ -116,11 +390,39 @@ def file_lock(lock_path: Path, *, mode: int | None = None, timeout: float = 30.0
                     raise
                 stream = os.fdopen(descriptor, "a+b")
             with stream as handle:
-                fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+                delay = 0.005
+                while True:
+                    try:
+                        fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                        break
+                    except BlockingIOError as error:
+                        if time.monotonic() >= deadline:
+                            raise LockAcquisitionError(
+                                f"timed out after {effective_timeout:.2f}s acquiring lock {lock_path}",
+                                lock_path=lock_path,
+                                timeout=effective_timeout,
+                            ) from error
+                        delay = _sleep_backoff(delay, deadline)
+                    except OSError as error:
+                        if error.errno in (errno.EAGAIN, errno.EACCES) and time.monotonic() < deadline:
+                            delay = _sleep_backoff(delay, deadline)
+                            continue
+                        if error.errno in (errno.EAGAIN, errno.EACCES):
+                            raise LockAcquisitionError(
+                                f"timed out after {effective_timeout:.2f}s acquiring lock {lock_path}",
+                                lock_path=lock_path,
+                                timeout=effective_timeout,
+                            ) from error
+                        raise
                 try:
                     yield
                 finally:
-                    fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+                    try:
+                        fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+                    except OSError:
+                        pass
+    finally:
+        thread_lock.release()
 
 
 @contextmanager
@@ -224,9 +526,18 @@ def _mark_anchor_pending(path: Path, event_hash: str, error: str) -> dict | None
             handle.write("\n".join(lines) + "\n")
             handle.flush()
             os.fsync(handle.fileno())
-        os.replace(temporary, path)
-        replaced = True
-        temporary = None
+        replace_deadline = time.monotonic() + DEFAULT_REPLACE_TIMEOUT
+        replace_delay = 0.002
+        while True:
+            try:
+                os.replace(temporary, path)
+                replaced = True
+                temporary = None
+                break
+            except PermissionError as error:
+                if not _is_transient_windows_sharing_error(error) or time.monotonic() >= replace_deadline:
+                    raise
+                replace_delay = _sleep_backoff(replace_delay, replace_deadline)
         if os.name != "nt":
             try:
                 directory_fd = os.open(

@@ -15,7 +15,7 @@ import os
 import re
 from datetime import datetime, timezone, date
 from pathlib import Path
-from evidence_chain import file_lock
+from evidence_chain import atomic_write_text, file_lock
 from gravitas_policy import MODE_ALIASES, MODES, READ_ONLY_MODES, normalize_mode
 from session_context import conversation_key
 
@@ -127,9 +127,7 @@ def validate_formal_contract(contract: object) -> dict:
 
 
 def _atomic_write_json(target: Path, data: dict) -> None:
-    temporary = target.with_suffix(target.suffix + ".tmp")
-    temporary.write_text(json.dumps(data, indent=2), encoding="utf-8")
-    os.replace(temporary, target)
+    atomic_write_text(target, json.dumps(data, indent=2), fsync=False)
 
 
 def formalize_session(

@@ -20,7 +20,14 @@ from pathlib import Path
 from hook_runtime import ensure_jsonschema_runtime
 from session_context import conversation_key, enter_workspace, session_dir_for_payload
 from child_session import claim_pending_child
-from evidence_chain import append_evidence, file_sha256, native_operation_id, resolution_links, verify_with_anchor
+from evidence_chain import (
+    LockAcquisitionError,
+    append_evidence,
+    file_sha256,
+    native_operation_id,
+    resolution_links,
+    verify_with_anchor,
+)
 from gravitas_action import (
     READ_TOOLS,
     WRITE_TOOLS,
@@ -132,7 +139,11 @@ def main():
     timestamp = datetime.now(timezone.utc).isoformat()
     roots = workspace_roots(antigravity_envelope(payload)[0])
 
-    session_dir = claim_pending_child(payload) or session_dir_for_payload(payload)
+    try:
+        session_dir = claim_pending_child(payload) or session_dir_for_payload(payload)
+    except LockAcquisitionError as error:
+        print(f"Gravitas PostToolUse lock error during claim: {error}", file=sys.stderr)
+        session_dir = session_dir_for_payload(payload)
     if conversation_key(payload):
         # PostToolUse is telemetry only. It must not create half-initialized
         # root sessions; SessionStart owns root initialization.
@@ -181,7 +192,12 @@ def main():
         command = tool_input.get("CommandLine", tool_input.get("command", ""))
         # A native validator wrapper is exempt from the generic shell post
         # write only when this exact host call matches an anchored pre-intent.
-        call_hash = native_operation_id(conversation_key(payload), payload.get("stepIdx"), tool_name, tool_input)
+        conv_key = conversation_key(payload)
+        call_hash = (
+            native_operation_id(conv_key, payload.get("stepIdx"), tool_name, tool_input)
+            if conv_key is not None
+            else None
+        )
         if call_hash and success is True:
             valid, _ = verify_with_anchor(session_dir)
             if valid:
@@ -236,7 +252,12 @@ def main():
     # Record file writes
     if tool_name in WRITE_TOOLS:
         target = target_file(tool_name, tool_input)
-        operation = native_operation_id(conversation_key(payload), payload.get("stepIdx"), tool_name, tool_input)
+        conv_key = conversation_key(payload)
+        operation = (
+            native_operation_id(conv_key, payload.get("stepIdx"), tool_name, tool_input)
+            if conv_key is not None
+            else None
+        )
         record_evidence(session_dir, {
             "source": "write",
             "file": str(canonical_path(target, roots)) if target else "",
