@@ -970,16 +970,27 @@ def cmd_guard(args: argparse.Namespace) -> int:
     return 0
 
 
+def find_source_root() -> Path | None:
+    # Templates ship with the checkout and inside the wheel (share/gravitas).
+    for candidate in (MODULE_ROOT, installed_assets_root(), ROOT):
+        if candidate is not None and (candidate / "adapters" / "opencode" / "contract-template.json").exists():
+            return candidate
+    return None
+
+
 def cmd_init(args: argparse.Namespace) -> int:
     """Scaffold host configuration in a project directory."""
+    from gravitas_manage import load_manifest, record_initialized
+
     root = Path(args.root).resolve()
-    # Templates ship with the checkout and inside the wheel (share/gravitas).
-    for candidate in (Path.cwd(), MODULE_ROOT, ROOT):
-        if (candidate / "adapters" / "opencode" / "contract-template.json").exists():
-            source_root = candidate
-            break
-    else:
+    source_root = find_source_root()
+    if source_root is None:
         print(json.dumps({"ok": False, "error": "adapter templates not found; reinstall gravitas"}))
+        return 1
+    try:
+        load_manifest(root)
+    except (OSError, ValueError) as error:
+        print(json.dumps({"ok": False, "error": str(error)}))
         return 1
 
     def initialize_opencode() -> dict:
@@ -1008,8 +1019,29 @@ def cmd_init(args: argparse.Namespace) -> int:
             else:
                 results.append(init_antigravity(root, source_root=source_root))
         result = {"ok": all(r.get("ok") for r in results), "hosts": hosts, "results": results}
+    try:
+        record_initialized(root, result.get("results", [result]))
+    except (OSError, ValueError) as error:
+        print(json.dumps({"ok": False, "error": f"could not record managed files: {error}"}))
+        return 1
     print(json.dumps(result, indent=2))
     return 0 if result.get("ok") else 1
+
+
+def cmd_manage(args: argparse.Namespace) -> int:
+    from gravitas_manage import manage
+
+    source = find_source_root()
+    if source is None and args.subcommand == "upgrade":
+        print(json.dumps({"ok": False, "error": "adapter templates not found; reinstall gravitas"}))
+        return 1
+    try:
+        result = manage(Path(args.root), source or ROOT, args.subcommand, apply=args.apply)
+    except (OSError, ValueError) as error:
+        print(json.dumps({"ok": False, "error": str(error)}))
+        return 1
+    print(json.dumps(result, indent=2))
+    return 0
 
 
 def cmd_explain(args: argparse.Namespace) -> int:
@@ -1167,27 +1199,98 @@ def cmd_migrate(args: argparse.Namespace) -> int:
     return 0
 
 
+def _stable_release_version(value: str) -> tuple[int, int, int] | None:
+    """Parse a stable X.Y.Z version or vX.Y.Z GitHub release tag."""
+    normalized = value.removeprefix("v")
+    parts = normalized.split(".")
+    if len(parts) != 3 or any(not part.isdecimal() for part in parts):
+        return None
+    return tuple(int(part) for part in parts)
+
+
 def cmd_update(args: argparse.Namespace) -> int:
-    """Report installed vs latest release (offline-tolerant)."""
+    """Report the installed version and latest stable GRAVITAS GitHub release."""
     try:
         from importlib.metadata import version as package_version
-        installed = package_version("gravitas")
+        installed = package_version("gravitas-agent-runtime")
     except Exception:  # noqa: BLE001 -- metadata may be absent in checkouts
         installed = "checkout"
     if not args.check:
-        print(json.dumps({"installed": installed,
-                          "hint": "run `gravitas update --check` to query PyPI, then `pip install -U gravitas`"}))
+        print(json.dumps({
+            "installed": installed,
+            "hint": "See docs/install.md for host updates; --check reads this repository's latest stable GitHub Release.",
+        }))
         return 0
+
+    import urllib.error
     import urllib.request
+
+    release_url = "https://api.github.com/repos/udaysharmadev/Gravitas/releases/latest"
     try:
-        with urllib.request.urlopen("https://pypi.org/pypi/gravitas/json", timeout=10) as response:
-            latest = json.loads(response.read())["info"]["version"]
-    except Exception as error:  # noqa: BLE001 -- offline is an expected state
-        print(json.dumps({"installed": installed, "latest": "unknown",
-                          "reason": f"offline or unreachable: {error}"}))
+        with urllib.request.urlopen(release_url, timeout=10) as response:
+            release = json.loads(response.read())
+    except urllib.error.HTTPError as error:
+        if error.code == 404:
+            print(json.dumps({
+                "installed": installed,
+                "latest": None,
+                "update_available": False,
+                "reason": "No stable GitHub Release has been published.",
+            }))
+        else:
+            print(json.dumps({
+                "installed": installed,
+                "latest": "unknown",
+                "update_available": None,
+                "reason": f"offline or unreachable: {error}",
+            }))
         return 0
-    print(json.dumps({"installed": installed, "latest": latest,
-                      "update_available": installed != "checkout" and installed != latest}))
+    except Exception as error:  # noqa: BLE001 -- offline is an expected state
+        print(json.dumps({
+            "installed": installed,
+            "latest": "unknown",
+            "update_available": None,
+            "reason": f"offline or unreachable: {error}",
+        }))
+        return 0
+
+    if not isinstance(release, dict):
+        print(json.dumps({
+            "installed": installed,
+            "latest": "unknown",
+            "update_available": None,
+            "reason": "GitHub's latest-release response is not a JSON object.",
+        }))
+        return 0
+
+    tag = release.get("tag_name")
+    if not isinstance(tag, str) or not tag:
+        print(json.dumps({
+            "installed": installed,
+            "latest": "unknown",
+            "update_available": None,
+            "reason": "GitHub's latest-release response has no tag_name.",
+        }))
+        return 0
+
+    latest = tag.removeprefix("v")
+    installed_key = _stable_release_version(installed)
+    latest_key = _stable_release_version(tag)
+    update_available = None
+    reason = None
+    if installed_key is None or latest_key is None:
+        reason = "A stable X.Y.Z version could not be determined."
+    else:
+        update_available = latest_key > installed_key
+
+    result = {
+        "installed": installed,
+        "latest": latest,
+        "update_available": update_available,
+    }
+    if reason:
+        result["reason"] = reason
+    print(json.dumps(result))
     return 0
 
 
@@ -1325,9 +1428,14 @@ def main() -> int:
     migrate = sub.add_parser("migrate", help="Migrate legacy session contracts (mode aliases and safe validator argv)")
     migrate.add_argument("--root", default=".")
     migrate.set_defaults(func=cmd_migrate)
-    update = sub.add_parser("update", help="Check for a newer gravitas release (offline-tolerant)")
-    update.add_argument("--check", action="store_true", help="Query PyPI for the latest version")
+    update = sub.add_parser("update", help="Check for a newer GRAVITAS release (offline-tolerant)")
+    update.add_argument("--check", action="store_true", help="Query this repository for its latest stable GitHub Release")
     update.set_defaults(func=cmd_update)
+    for name in ("upgrade", "uninstall"):
+        command = sub.add_parser(name, help=f"Plan {name} of managed project files")
+        command.add_argument("--root", default=".")
+        command.add_argument("--apply", action="store_true", help="Apply the displayed plan")
+        command.set_defaults(func=cmd_manage)
     bench = sub.add_parser("bench", help="GravitasBench reproducibility CLI (doctor, build-corpus, pilot, run, report)")
     bench.add_argument("bench_args", nargs=argparse.REMAINDER)
     bench.set_defaults(func=cmd_bench)

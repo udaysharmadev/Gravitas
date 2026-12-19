@@ -14,6 +14,7 @@ Output (stdout): JSON with decision: allow|deny|force_ask and an optional reason
 """
 from __future__ import annotations
 import json
+import os
 import secrets
 import shlex
 import sys
@@ -23,11 +24,21 @@ from hook_runtime import ensure_jsonschema_runtime
 from gravitas_action import antigravity_envelope, canonical_path, workspace_roots
 from child_session import (
     claim_pending_child,
+    has_child_marker,
     register_pending_spawns,
     subagent_specs,
     validate_child_authority,
 )
-from evidence_chain import append_evidence, file_sha256, native_operation_id, resolution_matches, sha256, verified_resolution_records, verify_with_anchor
+from evidence_chain import (
+    active_failures,
+    append_evidence,
+    file_sha256,
+    load_failures,
+    native_operation_id,
+    sha256,
+    verified_resolution_records,
+    verify_with_anchor,
+)
 from gravitas_policy import (
     MODE_ALIASES,
     MODES,
@@ -38,6 +49,7 @@ from gravitas_policy import (
     normalize_mode,
 )
 from session_context import conversation_key, enter_workspace, session_dir_for_payload
+from session_start import bootstrap_root_session
 
 
 def load_contract(session_dir: Path) -> dict:
@@ -46,41 +58,6 @@ def load_contract(session_dir: Path) -> dict:
         with open(contract_path) as f:
             return json.load(f)
     return {}
-
-
-def load_failures(session_dir: Path) -> list:
-    failures_path = session_dir / "failures.jsonl"
-    if not failures_path.exists():
-        return []
-    failures = []
-    with open(failures_path) as f:
-        for line in f:
-            line = line.strip()
-            if line:
-                try:
-                    failures.append(json.loads(line))
-                except json.JSONDecodeError:
-                    pass
-    return failures
-
-
-def active_failures(failures: list, resolutions: dict) -> list:
-    """Apply resolution markers in order so a later failure re-arms its ban."""
-    latest_by_fingerprint = {}
-    unkeyed = []
-    for entry in failures:
-        if not isinstance(entry, dict):
-            continue
-        fingerprint = entry.get("fingerprint")
-        if not fingerprint:
-            if not resolution_matches(entry, resolutions.get(entry.get("resolution_id"))):
-                unkeyed.append(entry)
-            continue
-        latest_by_fingerprint[fingerprint] = entry
-    return unkeyed + [
-        entry for entry in latest_by_fingerprint.values()
-        if not resolution_matches(entry, resolutions.get(entry.get("resolution_id")))
-    ]
 
 
 def load_reads(session_dir: Path) -> set:
@@ -172,6 +149,19 @@ def main():
         claimed = claim_pending_child(payload)
         if claimed is not None:
             session_dir = claimed
+        elif (
+            conversation_key(payload)
+            and not has_child_marker(payload)
+            and os.environ.get("GRAVITAS_STRICT_UNINITIALIZED") != "1"
+        ):
+            # A conversation that started before Gravitas was installed/enabled
+            # never received a SessionStart hook. Bootstrap a workspace-bounded
+            # provisional contract on demand instead of forcing a new session.
+            try:
+                bootstrap_root_session(payload)
+                session_dir = session_dir_for_payload(payload)
+            except (OSError, ValueError):
+                pass
     contract = load_contract(session_dir) if session_dir else {}
     raw_mode = contract.get("mode", "implement")
     if raw_mode not in MODES and raw_mode not in MODE_ALIASES:

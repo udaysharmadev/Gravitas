@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Compare paired GravitasBench configurations without external statistics packages."""
 import argparse
-from itertools import combinations
+from itertools import combinations, product
 import json
 import math
 import random
@@ -179,16 +179,60 @@ def publication_evidence(episodes, baseline, treatment, pairs):
     }
 
 
+def _task_differences(pairs):
+    """Keep repeated paired runs together under their task identity."""
+    tasks = {}
+    for pair in pairs:
+        task_id = pair["baseline"].get("task_id")
+        if not _nonempty(task_id) or pair["treatment"].get("task_id") != task_id:
+            raise ValueError("paired outcomes require matching task IDs")
+        delta, count = tasks.get(task_id, (0, 0))
+        delta += int(bool(pair["treatment"].get("functional_solve")))
+        delta -= int(bool(pair["baseline"].get("functional_solve")))
+        tasks[task_id] = (delta, count + 1)
+    return [tasks[key] for key in sorted(tasks)]
+
+
 def bootstrap_delta(pairs, samples=2000, seed=0):
-    if not pairs:
+    """Bootstrap whole tasks, preserving paired runs within each task."""
+    if isinstance(samples, bool) or not isinstance(samples, int) or samples < 1:
+        raise ValueError("bootstrap samples must be a positive integer")
+    tasks = _task_differences(pairs)
+    if len(tasks) < 2:
         return None
     randomizer = random.Random(seed)
     deltas = []
     for _ in range(samples):
-        sample = [randomizer.choice(pairs) for _ in pairs]
-        deltas.append(sum(bool(pair["treatment"].get("functional_solve")) - bool(pair["baseline"].get("functional_solve")) for pair in sample) / len(sample))
+        sample = randomizer.choices(tasks, k=len(tasks))
+        deltas.append(sum(delta for delta, _ in sample) / sum(count for _, count in sample))
     deltas.sort()
     return [round(deltas[int((samples - 1) * 0.025)], 4), round(deltas[int((samples - 1) * 0.975)], 4)]
+
+
+def task_randomization(pairs, draws=10000, seed=0):
+    """Swap baseline and treatment jointly within each task under the null."""
+    if isinstance(draws, bool) or not isinstance(draws, int) or draws < 1:
+        raise ValueError("randomization draws must be a positive integer")
+    tasks = _task_differences(pairs)
+    if len(tasks) < 2:
+        return {"method": "unavailable", "two_sided_p": None, "tasks": len(tasks), "draws": 0}
+    differences = [delta for delta, _ in tasks if delta]
+    observed = abs(sum(differences))
+    if len(differences) <= 16:
+        signs = product((-1, 1), repeat=len(differences))
+        total = extreme = 0
+        for assignment in signs:
+            total += 1
+            extreme += abs(sum(sign * delta for sign, delta in zip(assignment, differences))) >= observed
+        return {"method": "exact_task_sign_flip", "two_sided_p": round(extreme / total, 6),
+                "tasks": len(tasks), "draws": total}
+    randomizer = random.Random(seed)
+    extreme = 0
+    for _ in range(draws):
+        statistic = sum(randomizer.choice((-1, 1)) * delta for delta in differences)
+        extreme += abs(statistic) >= observed
+    return {"method": "monte_carlo_task_sign_flip", "two_sided_p": round((extreme + 1) / (draws + 1), 6),
+            "tasks": len(tasks), "draws": draws}
 
 
 def mcnemar_exact_p(baseline_only, treatment_only):
@@ -216,6 +260,7 @@ def compare(episodes, baseline, treatment):
         "treatment_fsr": round(treatment_rate, 4) if treatment_rate is not None else None,
         "fsr_delta": round(treatment_rate - baseline_rate, 4) if baseline_rate is not None else None,
         "fsr_delta_bootstrap_ci95": bootstrap_delta(normalized),
+        "task_randomization": task_randomization(normalized),
         "mcnemar": {"baseline_only": baseline_only, "treatment_only": treatment_only, "two_sided_exact_p": mcnemar_exact_p(baseline_only, treatment_only)},
         **eligibility,
         "notes": "Publication requires declared repository provenance and at least 30 tasks with 5 valid paired runs each. This structural gate does not authenticate artifacts or establish model superiority.",

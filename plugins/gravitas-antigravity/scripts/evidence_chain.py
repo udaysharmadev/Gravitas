@@ -82,9 +82,8 @@ def file_lock(lock_path: Path, *, mode: int | None = None, timeout: float = 30.0
             import msvcrt
 
             with lock_path.open("a+b") as handle:
-                if handle.seek(0, os.SEEK_END) == 0:
-                    handle.write(b"\0")
-                    handle.flush()
+                # Windows can lock beyond EOF. Writing a sentinel before the
+                # lock races another process that already holds this byte.
                 deadline = time.monotonic() + timeout
                 while True:
                     handle.seek(0)
@@ -387,6 +386,44 @@ def verified_resolution_records(session_dir: Path) -> dict[str, dict]:
                 except json.JSONDecodeError:
                     continue
     return resolution_records(evidence)
+
+
+def load_failures(session_dir: Path) -> list[dict]:
+    """Load failure and resolution markers from ``failures.jsonl``."""
+    failures_path = session_dir / "failures.jsonl"
+    if not failures_path.exists():
+        return []
+    failures: list[dict] = []
+    with failures_path.open(encoding="utf-8") as handle:
+        for line in handle:
+            line = line.strip()
+            if line:
+                try:
+                    entry = json.loads(line)
+                except json.JSONDecodeError:
+                    continue
+                if isinstance(entry, dict):
+                    failures.append(entry)
+    return failures
+
+
+def active_failures(failures: list, resolutions: dict) -> list[dict]:
+    """Apply resolution markers in order so a later failure re-arms its ban."""
+    latest_by_fingerprint: dict[str, dict] = {}
+    unkeyed: list[dict] = []
+    for entry in failures:
+        if not isinstance(entry, dict):
+            continue
+        fingerprint = entry.get("fingerprint")
+        if not fingerprint:
+            if not resolution_matches(entry, resolutions.get(entry.get("resolution_id"))):
+                unkeyed.append(entry)
+            continue
+        latest_by_fingerprint[fingerprint] = entry
+    return unkeyed + [
+        entry for entry in latest_by_fingerprint.values()
+        if not resolution_matches(entry, resolutions.get(entry.get("resolution_id")))
+    ]
 
 
 def last_event_hash(path: Path) -> str | None:

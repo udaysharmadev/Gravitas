@@ -124,9 +124,9 @@ this metadata gate.
 entry for each manifest task. It binds the task YAML bytes and the generated
 synthetic hidden validator to SHA-256 digests, records the task's first-added
 date, and stores its canary. Nine specs (`HARV-001`–`HARV-008` and `BF-006`)
-have pinned source repository and MIT license-file metadata; the other 40 have
+have pinned source repository and MIT license-file metadata; the other 43 have
 null repository, commit, and license fields because their source is synthetic or
-unverified. The runner still executes a generated fixture for all 49 tasks, so
+unverified. The runner still executes a generated fixture for all 52 tasks, so
 every entry is `synthetic` and ineligible for release scoring.
 
 The task YAML and post-trajectory hidden validator contain matching
@@ -153,9 +153,13 @@ the pre-registration steps and a worked example. No model call is made by CI.
 - Holdout tasks (L10) are refused in dev runs without `--include-holdout`.
 - Every public performance number needs a versioned raw artifact and a
   reproducible experiment, not just a passing report flag.
-- Repeated runs are correlated within tasks. The current episode-level
-  bootstrap/McNemar outputs are exploratory; a release study must specify
-  its sampling unit and account for task clustering before inference.
+- Repeated runs are correlated within tasks. The paired bootstrap resamples
+  whole tasks and retains their runs, estimating the pooled solve-rate delta.
+  The sign-flip test swaps configurations jointly within each task; it assumes
+  independent tasks and exchangeable configurations under the null. With fewer
+  than two tasks, both results are unavailable. The episode-level McNemar p-value
+  is unadjusted for clustering and is descriptive when tasks have repeated runs.
+  A release study still needs a preregistered sampling design and interpretation.
 - The separate [offline repository fixture](../benchmarks/repository_tasks/evidence_freshness/README.md)
   archives a pinned MIT-licensed Gravitas revision and checks one historical
   bug against evaluator-side acceptance and existing regression tests. Its
@@ -206,8 +210,8 @@ grow until it exits or times out.
 
 ## Current status
 
-The registry contains **49 task specifications across 10 lanes**:
-31 core + 5 negative + 5 trap + 8 harvested. The executable fixture factory
+The registry contains **52 task specifications across 10 lanes**:
+34 core + 5 negative + 5 trap + 8 harvested. The executable fixture factory
 still rotates only five synthetic exercises. HARV metadata does not make
 the implementation runner execute the pinned source repository. The eight
 HARV drafts do not have executable validator artifacts: their historical

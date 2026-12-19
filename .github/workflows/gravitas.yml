@@ -47,7 +47,7 @@ jobs:
 
           fixture = json.loads(Path('benchmarks/repository_tasks/evidence_freshness/task.json').read_text())
           context = json.loads(Path('benchmarks/context_eval/cases.json').read_text())
-          for revision in (fixture['base_commit'], '3b65560a8fbd079111e30bc699d56229306420fe', context['commit']):
+          for revision in (fixture['base_commit'], '3b65560a8fbd079111e30bc699d56229306420fe', context['commit'], 'd10117b48053cd9dc1d39c1b6c53678d5320df72'):
               subprocess.run(['git', 'cat-file', '-e', revision + '^{commit}'], check=True)
               print('Fixture commit available:', revision)
           PY
@@ -71,7 +71,7 @@ jobs:
         run: python benchmarks/runner/validate.py --episodes benchmarks/results --allow-empty
 
       - name: Compile native hook scripts
-        run: python -m py_compile gravitas_cli.py gravitas_init.py scripts/bundle_manifest.py plugins/gravitas-antigravity/scripts/*.py skills/gravitas/scripts/*.py benchmarks/runner/*.py benchmarks/diagnostics/*.py
+        run: python -m py_compile gravitas_cli.py gravitas_init.py gravitas_manage.py scripts/bundle_manifest.py plugins/gravitas-antigravity/scripts/*.py skills/gravitas/scripts/*.py benchmarks/runner/*.py benchmarks/diagnostics/*.py
 
       - name: Smoke-test installed CLI
         run: gravitas doctor
@@ -79,11 +79,7 @@ jobs:
       - name: Package build and clean install smoke test
         run: |
           python -m pip install build
-          package_dir="$(mktemp -d "$RUNNER_TEMP/gravitas-package.XXXXXX")"
-          python -m build --outdir "$package_dir/artifacts"
-          python -m venv "$package_dir/venv"
-          "$package_dir/venv/bin/python" -m pip install "$package_dir"/artifacts/*.whl
-          "$package_dir/venv/bin/python" scripts/check_installed_package.py
+          python scripts/check_built_package.py
 
       - name: Validate portable skill structure
         run: python .github/scripts/validate_skill.py
@@ -140,12 +136,41 @@ jobs:
       - name: Run unit and runtime tests
         run: python -m unittest discover -s tests -v
 
+      - name: Package build and clean install smoke test
+        run: |
+          python -m pip install build
+          python scripts/check_built_package.py
+
       - name: Compile native hook scripts
         shell: bash
-        run: python -m py_compile gravitas_cli.py gravitas_init.py scripts/bundle_manifest.py plugins/gravitas-antigravity/scripts/*.py skills/gravitas/scripts/*.py benchmarks/runner/*.py benchmarks/diagnostics/*.py
+        run: python -m py_compile gravitas_cli.py gravitas_init.py gravitas_manage.py scripts/bundle_manifest.py plugins/gravitas-antigravity/scripts/*.py skills/gravitas/scripts/*.py benchmarks/runner/*.py benchmarks/diagnostics/*.py
 
       - name: Build and validate Native bundle
         shell: bash
         run: |
           bash scripts/build-native-bundle.sh
           git diff --exit-code -- dist/gravitas-antigravity
+
+  macos-package-install:
+    name: GRAVITAS macOS Package Install
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          # The package upgrade check builds its pinned rollback baseline.
+          fetch-depth: 0
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.14'
+
+      - name: Install package and benchmark validator dependencies
+        run: python -m pip install . -r benchmarks/runner/requirements.txt
+
+      - name: Package build and clean install smoke test
+        run: |
+          python -m pip install build
+          python scripts/check_built_package.py

@@ -65,13 +65,41 @@ class VerificationWorkflowTests(unittest.TestCase):
         self.assertIn("3.14", versions)
         self.assertTrue(any(step.get("uses", "").startswith("actions/setup-node@") for step in job["steps"]))
 
-    def test_package_smoke_uses_fresh_environment_and_shared_checker(self):
-        steps = workflow("gravitas.yml")["jobs"]["gravitas-verify"]["steps"]
-        step = next(item for item in steps if item.get("name") == "Package build and clean install smoke test")
-        self.assertIn("-m venv", step["run"])
-        self.assertIn("check_installed_package.py", step["run"])
-        self.assertNotIn("--no-deps", step["run"])
-        self.assertIn("RUNNER_TEMP", step["run"])
+    def test_package_smokes_cover_linux_windows_and_macos_with_fresh_artifact_installs(self):
+        document = workflow("gravitas.yml")
+        for job_name in ("gravitas-verify", "windows-portability", "macos-package-install"):
+            with self.subTest(job=job_name):
+                steps = document["jobs"][job_name]["steps"]
+                step = next(item for item in steps if item.get("name") == "Package build and clean install smoke test")
+                self.assertIn("python -m pip install build", step["run"])
+                self.assertIn("scripts/check_built_package.py", step["run"])
+
+        macos = document["jobs"]["macos-package-install"]
+        self.assertEqual(macos["runs-on"], "macos-15")
+        setup_python = next(step for step in macos["steps"] if step.get("uses") == "actions/setup-python@v5")
+        self.assertEqual(setup_python["with"]["python-version"], "3.14")
+
+        helper = (ROOT / "scripts" / "check_built_package.py").read_text(encoding="utf-8")
+        metadata = (ROOT / "pyproject.toml").read_text(encoding="utf-8")
+        self.assertIn('name = "gravitas-agent-runtime"', metadata)
+        self.assertIn('gravitas = "gravitas_cli:main"', metadata)
+        self.assertIn('"uninstall", "--yes", "gravitas-agent-runtime"', helper)
+        self.assertIn("distribution('gravitas-agent-runtime')", helper)
+        self.assertIn("check_installed_package.py", helper)
+        self.assertIn('"pip", "install"', helper)
+        self.assertIn('"install", "--force-reinstall", "--no-deps"', helper)
+        self.assertIn('"--force-reinstall"', helper)
+        self.assertIn('"uninstall"', helper)
+        self.assertIn("assert_uninstalled", helper)
+        self.assertIn("venv_python", helper)
+        self.assertIn("RUNNER_TEMP", helper)
+
+    def test_package_venv_python_uses_host_specific_scripts_directory(self):
+        from scripts.check_built_package import venv_python
+
+        venv = Path("gravitas-test-venv")
+        self.assertEqual(venv_python(venv, windows=False), venv / "bin" / "python")
+        self.assertEqual(venv_python(venv, windows=True), venv / "Scripts" / "python.exe")
 
     def test_contributor_automation_remains_default_branch_only(self):
         self.assertEqual(events(workflow("sync-contributors.yml"))["push"]["branches"], ["main", "master"])

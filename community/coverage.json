@@ -1,9 +1,9 @@
 {
   "version": 1,
   "verification_attempt": {
-    "date": "2026-11-29",
-    "method": "Public page requests through the web tool",
-    "result": "All 19 requests returned cache-miss errors; post content and metadata were not available."
+    "date": "2026-12-12",
+    "method": "Direct requests to all 19 public reel URLs via the web tool",
+    "result": "All 19 URLs were inaccessible via this tool; post content and metadata remain unavailable."
   },
   "fields_pending_verification": ["creator", "publication_date", "discusses_gravitas", "topic", "language", "public_metrics", "thumbnail_rights"],
   "entries": [

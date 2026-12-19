@@ -25,8 +25,14 @@ from child_session import (
     incomplete_children,
     validate_child_authority,
 )
-from evidence_chain import append_evidence, verify_with_anchor
-from evidence_chain import resolution_matches, resolution_records
+from evidence_chain import (
+    active_failures,
+    append_evidence,
+    load_failures,
+    resolution_matches,
+    resolution_records,
+    verify_with_anchor,
+)
 from gravitas_evidence import (
     criterion_states,
     declared_validator_pass,
@@ -96,41 +102,6 @@ def load_state(session_dir: Path) -> dict:
         with open(state_path) as f:
             return json.load(f)
     return {}
-
-
-def load_failures(session_dir: Path) -> list:
-    failures_path = session_dir / "failures.jsonl"
-    if not failures_path.exists():
-        return []
-    failures = []
-    with open(failures_path) as f:
-        for line in f:
-            line = line.strip()
-            if line:
-                try:
-                    failures.append(json.loads(line))
-                except json.JSONDecodeError:
-                    pass
-    return failures
-
-
-def active_failures(failures: list, resolutions: dict) -> list:
-    """Apply resolution markers in order so a later failure re-arms its ban."""
-    latest_by_fingerprint = {}
-    unkeyed = []
-    for entry in failures:
-        if not isinstance(entry, dict):
-            continue
-        fingerprint = entry.get("fingerprint")
-        if not fingerprint:
-            if not resolution_matches(entry, resolutions.get(entry.get("resolution_id"))):
-                unkeyed.append(entry)
-            continue
-        latest_by_fingerprint[fingerprint] = entry
-    return unkeyed + [
-        entry for entry in latest_by_fingerprint.values()
-        if not resolution_matches(entry, resolutions.get(entry.get("resolution_id")))
-    ]
 
 
 def count_stop_gate_cycles(session_dir: Path) -> int:

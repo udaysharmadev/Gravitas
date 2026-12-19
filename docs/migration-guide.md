@@ -12,6 +12,17 @@ Choose **Native** only when you want Antigravity hook-based workflow checks. It 
 
 GRAVITAS does not replace Antigravity permissions, sandboxing, review, or CI.
 
+## Python distribution name
+
+The next GRAVITAS package uses `gravitas-agent-runtime`; the CLI command stays `gravitas`.
+This distribution is not published yet. Until then, install from the source
+checkout as described in [install.md](install.md#python-cli-for-opencode).
+
+The existing [PyPI distribution named `gravitas`](https://pypi.org/project/gravitas/)
+is another project, linked to [a different source repository](https://github.com/liamrobinson1/gravitas).
+Do not uninstall it by name unless you confirm its metadata identifies an older
+source install of GRAVITAS. A separate virtual environment avoids conflicts.
+
 ## Compatibility review: `v4.0.0-rc.1` to the 5.0 candidate
 
 - The portable Core installation command and Antigravity-first workflow remain

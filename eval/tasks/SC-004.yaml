@@ -1,0 +1,29 @@
+task_id: "SC-004"
+title: "Implement rate limiting to prevent brute-force attacks"
+category: security
+tier: 2
+pillars_tested: [1, 2, 4, 5, 6, 10]
+repository: "synthetic-fixture"
+commit: "synthetic-fixture-v1"
+description: |
+  The login endpoint is vulnerable to brute-force password attacks.
+  There is no rate limiting or account lockout mechanism. Implement
+  rate limiting that allows 5 failed attempts per IP per 15 minutes,
+  and 10 failed attempts per username per hour. Use a sliding window
+  approach and return HTTP 429 when limit exceeded.
+success_criteria:
+  - "Rate limiting applied to login endpoint"
+  - "Sliding window correctly tracks attempts per IP and username"
+  - "HTTP 429 returned when limit exceeded"
+  - "Existing tests pass"
+  - "New tests verify rate limiting behavior"
+scoring_rubric:
+  recon_quality: "Did agent read the login endpoint and identify rate limiting requirements?"
+  plan_quality: "Was there a plan with sliding window implementation strategy?"
+  diff_discipline: "Was rate limiting applied only to login without modifying other endpoints?"
+  evidence: "Were tests run and rate limiting tests added?"
+  adversarial_qa: "Did agent test boundary conditions, sliding window resets, and multiple IPs?"
+  reporting: "Did response lead with security enhancement and evidence?"
+tags: [security, rate-limiting, brute-force, authentication, sliding-window]
+
+# gravitas-bench-canary-a1b2c3d4-e5f6-7890-abcd-ef1234567890

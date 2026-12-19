@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check an installed wheel from disposable projects outside the checkout."""
+"""Check an installed distribution from disposable projects outside the checkout."""
 from __future__ import annotations
 
 import json
@@ -75,6 +75,24 @@ def check_install() -> dict:
         repeated = run_json([str(cli), "init", "--host", "opencode", "--root", str(project)], project, env)
         if not repeated.get("ok") or snapshot(project) != before:
             raise RuntimeError("repeated init was not idempotent")
+        upgrade = run_json([str(cli), "upgrade", "--root", str(project)], project, env)
+        if upgrade.get("actions"):
+            raise RuntimeError("current installed templates should require no upgrade")
+        if not (project / ".gravitas/managed-files.json").is_file():
+            raise RuntimeError("init did not record ownership of created files")
+        removed = run_json([str(cli), "uninstall", "--root", str(project), "--apply"], project, env)
+        if removed.get("skipped"):
+            raise RuntimeError(f"freshly initialized project had unexpected uninstall conflicts: {removed!r}")
+        if (project / ".gravitas/managed-files.json").exists():
+            raise RuntimeError("uninstall left an empty management manifest")
+        if (project / ".agents/skills/gravitas/SKILL.md").exists():
+            raise RuntimeError("uninstall left a managed skill in place")
+        if not (project / ".gravitas/opencode-contract.json").is_file():
+            raise RuntimeError("uninstall removed the project contract")
+        if (project / "AGENTS.md").exists():
+            raise RuntimeError("uninstall left its generated AGENTS.md")
+        if json.loads((project / "opencode.json").read_text(encoding="utf-8")) != original:
+            raise RuntimeError("uninstall changed user OpenCode configuration")
 
         native = root / "native-project"
         native.mkdir()

@@ -223,12 +223,13 @@ def _identity_label(identity):
 
 
 def _comparison_table(comparisons):
-    header = "| Baseline | Baseline identity | Treatment | Treatment identity | paired n | baseline FSR | treatment FSR | delta | bootstrap CI95 | McNemar p | publication-ready |"
-    divider = "|---|---|---|---|---:|---:|---:|---:|---:|---:|:---:|"
+    header = "| Baseline | Baseline identity | Treatment | Treatment identity | paired n | baseline FSR | treatment FSR | delta | task bootstrap CI95 | task sign-flip p | McNemar p (unadjusted) | publication-ready |"
+    divider = "|---|---|---|---|---:|---:|---:|---:|---:|---:|---:|:---:|"
     rows = [header, divider]
     for comparison in comparisons:
         ci = comparison.get("fsr_delta_bootstrap_ci95")
         ci_text = f"[{ci[0]:.4f}, {ci[1]:.4f}]" if ci else "n/a"
+        cluster_p = comparison.get("task_randomization", {}).get("two_sided_p")
         rows.append(
             f"| {comparison['baseline']} | {_identity_label(comparison.get('baseline_identity'))} "
             f"| {comparison['treatment']} | {_identity_label(comparison.get('treatment_identity'))} "
@@ -236,7 +237,8 @@ def _comparison_table(comparisons):
             f"| {comparison['baseline_fsr'] if comparison['baseline_fsr'] is not None else 'n/a'} "
             f"| {comparison['treatment_fsr'] if comparison['treatment_fsr'] is not None else 'n/a'} "
             f"| {comparison['fsr_delta'] if comparison['fsr_delta'] is not None else 'n/a'} "
-            f"| {ci_text} | {comparison['mcnemar']['two_sided_exact_p']} "
+            f"| {ci_text} | {cluster_p if cluster_p is not None else 'n/a'} "
+            f"| {comparison['mcnemar']['two_sided_exact_p']} "
             f"| {'yes' if publication_ready([comparison]) else 'NO'} |"
         )
     return rows
@@ -259,7 +261,7 @@ def write_summary_csv(summary, path, identities=None):
         "claim_without_evidence_ci95_high", "claim_without_evidence_n",
     ]
     identities = identities or {}
-    with path.open("w", newline="") as handle:
+    with path.open("w", encoding="utf-8", newline="") as handle:
         writer = csv.DictWriter(handle, fieldnames=fieldnames)
         writer.writeheader()
         for config, metrics in summary.items():
@@ -370,7 +372,7 @@ def write_report(summary, comparisons, output_dir, meta=None, publish=False, epi
     output_dir = Path(output_dir)
     output_dir.mkdir(parents=True, exist_ok=True)
     report_path = output_dir / "report.md"
-    report_path.write_text(markdown)
+    report_path.write_text(markdown, encoding="utf-8")
     csv_path = write_summary_csv(summary, output_dir / "summary.csv",
                                  identities=(meta or {}).get("configuration_identities"))
     if episodes is not None:

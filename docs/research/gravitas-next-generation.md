@@ -1,8 +1,9 @@
 # Gravitas Next-Generation Research Notes
 
-Status: updated 2026-12-05. This file records historical local findings,
-full-text reviews of the eight papers in issue #64, and a focused source-level
-audit of the 11 system targets in the Gravitas 5.0 brief. Ten public
+Status: updated 2026-12-12. This file records historical local findings,
+full-text reviews of the eight papers in issue #64, three additional papers
+named by the Gravitas 5.0 brief, and a focused source-level audit of the 11
+system targets in that brief. Ten public
 repositories are pinned below; Claude Code is covered through its public
 documentation snapshot accessed on 2026-12-01. Only selected interfaces and
 documentation were inspected. No competitor was installed or run, so this is
@@ -66,8 +67,9 @@ comparative runtime evaluation remains pending.**
   **full text reviewed**. On SWE-bench Lite, GPT-4 Turbo with SWE-agent
   resolved more issues than the same model with the shell-only interface.
 
-The three abstract-only rows above are not used here to make claims about their
-full methodologies or limitations.
+All eight papers in the issue #64 inventory have full-text reviews. The three
+additional papers requested by the Gravitas 5.0 brief are reviewed separately
+below.
 
 ### Full-text reviews
 
@@ -427,8 +429,9 @@ comparison until a model budget, pinned provider routes, and independent
 evaluation are available.
 
 
-Full-text review coverage is 8/8. Further unread research topics include
-the scaling agentic
+Issue #64's paper inventory is 8/8 full-text reviewed. The Gravitas 5.0 brief's
+three additional named papers are reviewed below, for 11 distinct papers
+across both lists. Further unread research topics include the scaling agentic
 verifier (PMLR v306), tool-augmented reasoning, search-based repair,
 test-time compute allocation, differential/metamorphic testing, hierarchical
 retrieval, memory compression, planning under uncertainty, model-router
@@ -439,9 +442,10 @@ empirical work.
 
 - **OpenAI**, [official SWE-bench Verified review](https://openai.com/index/why-we-no-longer-evaluate-swe-bench-verified/) (Feb 2026): the prior audit records that 59.4% of audited tasks were flawed and notes verbatim gold-patch recall as a contamination risk. This informs the oracle audit in #66.
 - **Agentless** ([official repository](https://github.com/OpenAutoCoder/Agentless)):
-  The earlier source review records a localize/repair/validate pipeline and
-  hierarchical fault localization. Its historical SWE-bench-Lite cost claim
-  is not treated as a current price or a Gravitas result.
+  The full-text paper review appears below. The separate pinned source review
+  records its localize/repair/validate pipeline and hierarchical fault
+  localization. The paper's historical SWE-bench cost is not treated as a
+  current price or a Gravitas result.
 
 ### Issue #72 teardown progress
 
@@ -458,6 +462,149 @@ The completed reports are pinned source reviews, not executed comparisons:
 
 All four requested source slices are complete. No system-wide ranking or
 runtime advantage is claimed; comparable experiments remain unrun.
+
+### Additional full-text reviews named by the Gravitas 5.0 brief
+
+These reviews supplement the eight-paper issue #64 inventory. They use the
+full source and keep each paper's benchmark results separate from Gravitas
+findings.
+
+#### ReAct — Yao et al., arXiv v1 (6 Oct 2022)
+
+Source: [arXiv:2210.03629 v1, full text](https://arxiv.org/html/2210.03629v1).
+
+**Research question.** Does interleaving language-model reasoning with task
+actions and environment observations improve language reasoning and interactive
+decision-making compared with reasoning-only or action-only prompting?
+
+**Method.** The paper evaluates prompting on HotpotQA, FEVER, ALFWorld, and
+WebShop, with separate fine-tuning experiments on HotpotQA. The knowledge
+tasks use an external Wikipedia interface; the interactive tasks return
+environment observations after each action. Its PaLM-540B prompting results
+compare ReAct with chain-of-thought (CoT), action-only, and combined prompting
+variants. ALFWorld evaluates on 134 unseen games; WebShop uses 500 test
+instructions.
+
+**Findings.** On PaLM-540B, ReAct scores 27.4 exact match on HotpotQA and
+60.9 accuracy on FEVER, versus CoT's 29.4 and 56.3. Combining self-consistent
+CoT with ReAct reaches 34.2 and 64.6 respectively. In ALFWorld, the best of
+six ReAct prompts reaches 71% success versus 45% for action-only prompting.
+On WebShop, ReAct reaches 40.0% success versus 30.1% for action-only.
+
+**Limitations.** These are language and simulated-environment tasks, not
+repository repair. ReAct trails CoT on HotpotQA in the single-prompt result.
+In a human-labelled sample of failure cases, 23% of ReAct's HotpotQA errors
+were attributed to uninformative search results, and repetitive thought/action
+loops were also observed. The findings depend on prompt design, model, and
+environment quality.
+
+**Gravitas applicability and proposed mechanism.** The paper supports tying
+reasoning to observed tool outcomes, while its errors show that an observation
+does not guarantee a correct next step. Keep tool results and validator runs
+as evidence records; model-generated reasoning remains a plan or explanation,
+not proof that an action succeeded. This reinforces the existing policy and
+fresh-evidence boundary rather than motivating mandatory deep planning.
+
+**Falsifiable experiment.** First use offline event fixtures to assert that a
+missing, failed, or malformed tool result cannot be credited as completed
+work, and that a repeated action/result loop is surfaced. A model comparison
+would need pinned tasks, independent validators, and a declared inference
+budget; no such runs are included here.
+
+**Build/drop verdict.** Keep action/observation provenance auditable, and add
+loop diagnostics only where the host ledger exposes repeated outcomes. Do not
+import ReAct's success rates or treat its reasoning traces as completion
+evidence.
+
+#### Plan-and-Solve Prompting — Wang et al., ACL 2023
+
+Source: [ACL 2023 paper, full text](https://aclanthology.org/2023.acl-long.147.pdf).
+Published in July 2023.
+
+**Research question.** Can a zero-shot plan-then-solve prompt reduce missing
+steps in multi-step reasoning, and can more explicit calculation instructions
+also reduce arithmetic errors?
+
+**Method.** Plan-and-Solve (PS) asks the model to decompose a task before
+solving its subtasks. PS+ adds instructions to identify relevant quantities,
+intermediate results, and calculations. The authors evaluate ten datasets:
+six arithmetic, two commonsense, and two symbolic reasoning tasks. Main
+zero-shot comparisons use GPT-3 text-davinci-003 with greedy decoding
+(temperature 0); few-shot baselines use separate demonstrations.
+
+**Findings.** Across six arithmetic datasets, PS+ averages 76.7% accuracy
+versus 70.4% for zero-shot CoT, a 6.3 percentage-point difference. PS+ is
+slightly below the paper's 77.6% manual-CoT average, and it does not remove
+all errors. The paper also reports improvements over zero-shot CoT on both
+commonsense datasets and on the Last Letter symbolic task.
+
+**Limitations.** The experiments concern general reasoning, not software
+engineering tasks or repository changes. The authors report prompt sensitivity
+and say semantic misunderstanding errors remain. The arithmetic aggregate is
+specific to the evaluated GPT-3 model and six datasets; it does not establish
+that a plan-first prompt improves current coding agents.
+
+**Gravitas applicability and proposed mechanism.** Explicit decomposition is
+useful for tasks whose dependencies warrant it, but the paper does not justify
+requiring a plan for every change. Keep adaptive planning tiers. For deep
+planning, expose steps and acceptance criteria separately, then let owned
+validators determine whether the implementation satisfies them.
+
+**Falsifiable experiment.** On a fixed task set, compare direct, compact, and
+deep planning with a rubric that counts missed acceptance criteria, rework,
+and added steps. Any model-based comparison must pin model and prompt versions,
+use independent task validators, and declare its inference budget in advance.
+
+**Build/drop verdict.** Retain optional decomposition for complex work. Do not
+claim PS+ improves Gravitas or make planning depth universal.
+
+#### Agentless — Xia et al., arXiv v2 (29 Oct 2024)
+
+Source: [arXiv:2407.01489 v2, full text](https://arxiv.org/pdf/2407.01489).
+The paper was first submitted on 1 July 2024; this review uses v2.
+
+**Research question.** Can a bounded, staged pipeline solve repository issues
+without giving a language model an autonomous tool-use loop?
+
+**Method.** Agentless separates issue resolution into hierarchical
+localization, repair, and patch validation. It locates candidate files,
+program elements, and edit locations; samples multiple patch candidates; then
+uses existing regression tests and generated reproduction tests to filter and
+select a patch. Its main SWE-bench Lite evaluation covers 300 issues. The
+paper also reports a separate SWE-bench Verified result and ablates candidate
+sampling and test-based selection.
+
+**Findings.** The authors report 96 correct fixes on SWE-bench Lite (32.0%)
+and a $0.70 cost for their evaluated setup. Their ablation reports 77 fixes
+with majority selection, 81 after adding regression-test filtering, and 96
+after adding generated reproduction-test filtering. On SWE-bench Verified,
+they report 194 of 500 issues resolved (38.8%). These are results from the
+paper's 2024 model and evaluation setup, not Gravitas measurements or current
+prices.
+
+**Limitations.** The paper notes possible overlap between GPT-4o training data
+and SWE-bench patches, and cautions that results on one benchmark may not
+generalize. Its analysis found exact ground-truth patches in 4.3% of Lite
+issue descriptions, insufficient information in 10.0%, and misleading
+solutions in 5.0%. Its baselines span different tools and published evaluation
+setups, so aggregate rankings are not a controlled comparison with Gravitas.
+
+**Gravitas applicability and proposed mechanism.** Candidate generation and
+test-based selection are useful comparison points for bounded repair. Keep
+generated reproduction tests tagged as candidate-selection evidence, not as
+owned acceptance validators. Where a trusted fix exists, check that the
+reproduction test fails on the baseline and passes on that fix. Preserve
+candidate artifacts and select against declared, independent criteria.
+
+**Falsifiable experiment.** On pinned, licensed repository tasks, compare a
+fixed candidate tournament with and without generated reproduction tests.
+Keep model route, candidate budget, regression suite, and independent evaluator
+constant; report selection accuracy, false acceptance, and inference cost.
+No paid model run or comparative result is included in this review.
+
+**Build/drop verdict.** Use Agentless as a simple staged baseline. Retain
+independent validation and bounded candidate selection; do not copy its
+reported solve rate or cost into Gravitas claims.
 
 ## 3. System implementation audit (focused source sample, 2026-12-01)
 

@@ -16,18 +16,10 @@ def find_session_dir() -> Path | None:
 
 
 def load_json(path: Path) -> dict:
-    return json.loads(path.read_text()) if path.exists() else {}
-
-
-def load_jsonl(path: Path) -> list:
-    entries = []
-    if path.exists():
-        for line in path.read_text().splitlines():
-            try:
-                entries.append(json.loads(line))
-            except json.JSONDecodeError:
-                continue
-    return entries
+    value = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(value, dict):
+        raise ValueError(f"{path.name} must contain an object")
+    return value
 
 
 def resume_context(session_dir: Path) -> dict:
@@ -37,9 +29,15 @@ def resume_context(session_dir: Path) -> dict:
     the nested ``summary`` carries the complete durable state.
     """
     from gravitas_context import summarize_session
-    state = load_json(session_dir / "state.json")
     contract = load_json(session_dir / "contract.json")
-    failures = load_jsonl(session_dir / "failures.jsonl")
+    if not contract:
+        raise ValueError("session contract is empty")
+    warnings = []
+    try:
+        state = load_json(session_dir / "state.json")
+    except (OSError, ValueError):
+        state = {}
+        warnings.append("Session state is unavailable; reconstructed available fields from evidence.")
     summary = summarize_session(session_dir)
     criteria = summary["acceptance_criteria"]
     context = {
@@ -49,12 +47,16 @@ def resume_context(session_dir: Path) -> dict:
         "phase": state.get("phase"),
         "completed_criteria": [key for key, value in criteria.items() if value["status"] == "PASS"],
         "pending_criteria": [key for key, value in criteria.items() if value["status"] != "PASS"],
-        "files_touched": state.get("files_touched", []),
-        "read_files": state.get("read_files", []),
+        "files_touched": summary["files_modified"],
+        "read_files": summary["files_inspected"],
         "verification_targets": state.get("verification_targets", []),
-        "known_failures": [failure.get("error", failure.get("reason", "unknown")) for failure in failures if failure.get("resolved") is not True],
+        "known_failures": [failure["cause"] for failure in summary["failed_approaches"]],
         "next_action": state.get("next_action"),
     }
+    if warnings:
+        context["recovery_warnings"] = warnings
+        context["next_action"] = "Review recovered evidence and rerun pending validators."
+        summary["next_action"] = context["next_action"]
     context["summary"] = summary
     return context
 
@@ -67,7 +69,12 @@ def main():
     if not session_dir:
         print("No Gravitas session found.", file=sys.stderr)
         return 1
-    print(json.dumps(resume_context(session_dir), indent=2))
+    try:
+        context = resume_context(session_dir)
+    except (OSError, ValueError) as error:
+        print(json.dumps({"error": f"Cannot resume session: {error}"}), file=sys.stderr)
+        return 1
+    print(json.dumps(context, indent=2))
     return 0
 
 

@@ -1,11 +1,8 @@
 # Gravitas 5.0 implementation status
 
-Reviewed against `main` at `371cb94eb6ad0ae9188cfdfeefad23ab65bf6333`
-(2026-12-07), including PR #188's runtime baseline, PR #189's provisional
-session fixes, PR #192's versioned OpenCode V2 lifecycle, and PR #193's
-mutation-generation freshness checks. This page is a concise index of
-merged scope and evidence still required; issue closure by itself is not a
-release-readiness signal.
+Reviewed against `main` at `4fdca8da450f2bdfbce6c0addad5e55dee509861` (2026-12-16), including PR #229's anchored interrupted-session recovery and PR #230's task-clustered paired inference, alongside the earlier runtime, research, host, packaging, and community work listed below. The package lifecycle addition under review is described separately.
+This page is a concise index of merged scope and evidence still required; issue
+closure by itself is not a release-readiness signal.
 
 ## Implemented or documented
 
@@ -33,8 +30,11 @@ release-readiness signal.
   recording session/call-bound evidence. These checks do not establish a
   secret holdout, real model result, broad live host compatibility, or runtime
   behavior for other tool events.
-- **Research:** the eight-paper full-text review (#64), four pinned
-  competitor source teardowns (#72), and 35-report qualitative corpus (#73)
+- **Installation and update:** `gravitas-agent-runtime` is the installed distribution while the CLI remains `gravitas`. PR #223 fixes `gravitas update` to read the renamed distribution's installed version; seven focused update-command tests and the post-merge main verification run passed. The published install and upgrade path remains open below.
+- **Public project and community:** PR #216 preserves the Star History chart and adds a dated adoption snapshot with non-unique install-count disclosure. All 19 original community reel links remain preserved, with unverified creator and post details marked pending.
+- **Research:** full-text reviews for the eight papers in #64 and three
+  additional papers named by the 5.0 brief (11 distinct papers), four pinned
+  competitor source teardowns (#72), and a 35-report qualitative corpus (#73)
   are documented. The three linked local tests in the report corpus are
   synthetic analogues, not upstream reproductions.
 
@@ -45,10 +45,12 @@ release-readiness signal.
   model budget and retained raw trajectories.
 - **#81:** weak-backend A/B for solve rate, tokens per solve, and false
   completions.
-- **Live host verification:** native Antigravity behavior, OpenCode V1.18.23
-  and V1.18.29, plus V2.2.5 mutation, denial, error, and read-failure events.
-  One successful V2.2.5 read has been observed against a local mock provider;
-  no real model/provider trajectory was run.
+- **Package distribution identity:** source metadata now selects the candidate `gravitas-agent-runtime`; the `gravitas` PyPI project belongs to an unrelated spherical-harmonics package. The CLI command remains `gravitas`; PR #223 fixes installed-version lookup to use `gravitas-agent-runtime`, and the update checker reads this repository's stable GitHub Releases. The PyPI JSON endpoint returned 404 on 2026-12-13, indicating no registered project at check time; this does not reserve the name and it must be rechecked before the release candidate. The published install/upgrade path remains unverified. See the [release checklist](../release-readiness.md) and [readiness board](../production-readiness.md).
+- **Live host verification:** native Antigravity behavior remains unverified.
+  OpenCode 1.18.23, 1.18.29, and 2.2.5 each exercised a read, edit intent,
+  missing-file error, and outside-scope denial using a loopback mock provider.
+  More complex event sequences and real model/provider trajectories remain unverified.
+  See the [readiness board](../production-readiness.md).
 - **Performance:** PR #188 records one hosted-runner p50/p95 baseline for CLI
   startup, read-only guard, PreToolUse, warm context compilation, 1,000-event
   ledger verification, a no-op validator run, and cold full-repository indexing
@@ -58,13 +60,27 @@ release-readiness signal.
 - **Release-grade benchmark:** real pinned repositories, independently held
   validators, enough paired tasks/runs, retained artifacts, and uncertainty
   analysis.
-- **Installation matrix:** fresh installs across declared OS/Python/host
-  combinations. Current CI coverage is evidence for its tested matrix only.
+- **Installation matrix:** CI builds and clean-installs the wheel and sdist on
+  Ubuntu Python 3.9/3.12/3.14 and Windows Python 3.12. PR #210's [verification
+  run](https://github.com/udaysharmadev/Gravitas/actions/runs/48965980502) passed
+  the clean installs; PR #212's [verification run](https://github.com/udaysharmadev/Gravitas/actions/runs/49004747234)
+  also passed repeat installs and uninstall checks for both artifacts across
+  that matrix. PR #221's [verification run](https://github.com/udaysharmadev/Gravitas/actions/runs/49106006002)
+  passed the same artifact helper on macOS 15 arm64 with Python 3.14. The
+  post-merge [main run](https://github.com/udaysharmadev/Gravitas/actions/runs/49106574647)
+  passed all package and platform jobs. These checks do not establish an upgrade
+  from an older release or cover the full release-candidate OS/Python/host matrix.
 
 ## Budget and evidence boundary
 
-No provider-backed model evaluation is recorded here. Issues #67, #79, and
-#81 remain open for their model-evidence acceptance criteria; the required
-model/API budget has not been authorized. Deterministic fixtures, source
-reviews, and passing CI checks do not establish comparative model gains,
-competitor superiority, or release certification.
+No provider-backed model evaluation is recorded here. Issues #67, #79, and #81
+remain open pending a declared evaluation budget and their model-evidence
+acceptance criteria. Deterministic fixtures, source reviews, and passing CI
+checks do not establish comparative model gains, competitor superiority, or
+release certification.
+
+The package lifecycle helper also builds the pinned source baseline
+`d10117b48053cd9dc1d39c1b6c53678d5320df72`, replaces it with each current
+wheel and sdist in disposable environments, and restores the baseline. This
+checks the distribution rename and rollback from local artifacts. It does not
+verify a published release or a 5.0 release candidate.
