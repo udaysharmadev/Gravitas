@@ -14,7 +14,7 @@ import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).parents[1]
-SCRIPTS = ROOT / "plugins" / "gravitas-antigravity" / "scripts"
+SCRIPTS = Path(os.environ.get("GRAVITAS_SCRIPTS_DIR") or (ROOT / "plugins" / "gravitas-antigravity" / "scripts"))
 MALFORMED_FIXTURE = ROOT / "tests" / "fixtures" / "antigravity" / "malformed.json"
 UNINITIALIZED_FIXTURE = ROOT / "tests" / "fixtures" / "lifecycle" / "uninitialized-session.json"
 if str(SCRIPTS) not in sys.path:
@@ -79,7 +79,8 @@ class RootSessionBootstrapTests(unittest.TestCase):
             self.assertEqual(contract["objective"], payload["lastUserInput"])
             self.assertEqual(contract["allowed_write_scope"], [str(workspace.resolve())])
             self.assertEqual(contract["acceptance_criteria"], [])
-            self.assertIn("UNVERIFIED", output["injectSteps"][0]["text"])
+            self.assertIn("UNVERIFIED", output["injectSteps"][0]["systemMessage"]["systemMessage"])
+            self.assertNotIn("type", output["injectSteps"][0])
 
             status = {**payload, "toolCall": {"name": "run_command", "args": {"CommandLine": "git status --short"}}}
             allowed_status = json.loads(run_script("pre_tool.py", json.dumps(status), plugin, home_root=workspace).stdout)
@@ -101,7 +102,8 @@ class RootSessionBootstrapTests(unittest.TestCase):
 
             stop = json.loads(run_script("stop_gate.py", json.dumps({**payload, "fullyIdle": True}), plugin, home_root=workspace).stdout)
             self.assertEqual(stop["decision"], "allow", stop)
-            self.assertTrue(stop["unverified"])
+            self.assertNotIn("unverified", stop)
+            self.assertIn("UNVERIFIED", stop.get("reason", ""))
 
     def test_post_tool_does_not_create_partial_native_root(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -137,7 +139,8 @@ class RootSessionBootstrapTests(unittest.TestCase):
 
             stop = json.loads(run_script("stop_gate.py", json.dumps({**payload, "fullyIdle": True}), plugin, home_root=workspace).stdout)
             self.assertEqual(stop["decision"], "allow", stop)
-            self.assertTrue(stop["unverified"])
+            self.assertNotIn("unverified", stop)
+            self.assertIn("UNVERIFIED", stop.get("reason", ""))
 
             conv_key = conversation_key(payload)
             assert conv_key is not None
@@ -624,7 +627,8 @@ class PluginWorkingDirectoryTests(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stderr)
             decision = json.loads(result.stdout)
             self.assertEqual(decision["decision"], "allow")
-            self.assertTrue(decision["unverified"])
+            self.assertNotIn("unverified", decision)
+            self.assertIn("UNVERIFIED", decision.get("reason", ""))
 
     def test_corrupt_session_files_do_not_crash_guard_or_stop(self):
         for malformed in ("{broken", "[]", "null"):

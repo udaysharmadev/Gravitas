@@ -17,7 +17,7 @@ from jsonschema import Draft7Validator, ValidationError
 
 
 ROOT = Path(__file__).parents[1]
-SCRIPTS = ROOT / "plugins/gravitas-antigravity/scripts"
+SCRIPTS = Path(os.environ.get("GRAVITAS_SCRIPTS_DIR") or (ROOT / "plugins/gravitas-antigravity/scripts"))
 if str(SCRIPTS) not in sys.path:
     sys.path.insert(0, str(SCRIPTS))
 
@@ -1203,7 +1203,8 @@ class RuntimeTests(unittest.TestCase):
         self.assertEqual([d["decision"] for d in decisions],
                          ["continue", "continue", "continue", "allow"])
         # Safe termination is explicitly unverified, never a false PASS.
-        self.assertTrue(decisions[3].get("unverified"))
+        self.assertNotIn("unverified", decisions[3])
+        self.assertNotIn("deficit", decisions[3])
         self.assertIn("UNVERIFIED", decisions[3].get("reason", ""))
 
     def test_prior_completed_attempts_do_not_exhaust_circuit_breaker(self):
@@ -1228,7 +1229,9 @@ class RuntimeTests(unittest.TestCase):
         )
         decision = json.loads(run_script("stop_gate.py", {}, cwd=self.cwd).stdout)
         self.assertEqual(decision["decision"], "allow")
-        self.assertTrue(decision.get("unverified"))
+        self.assertNotIn("unverified", decision)
+        self.assertNotIn("deficit", decision)
+        self.assertIn("UNVERIFIED", decision.get("reason", ""))
         self.assertIn("circuit breaker", decision.get("reason", ""))
 
 
