@@ -69,6 +69,88 @@ class RuntimeTests(unittest.TestCase):
         self.assertEqual(decision["decision"], "continue")
         self.assertIn("no acceptance criteria", decision["reason"])
 
+    def test_hooks_read_utf8_session_ledgers(self):
+        session = self.init({
+            "mode": "implement", "objective": "हिंदी", "acceptance_criteria": ["AC1"]
+        })
+        failure = {"message": "त्रुटि", "fingerprint": "utf8-fixture"}
+        (session / "failures.jsonl").write_text(
+            json.dumps(failure, ensure_ascii=False) + "\n", encoding="utf-8"
+        )
+        (session / "evidence.jsonl").write_text(
+            json.dumps({"note": "परीक्षण"}, ensure_ascii=False) + "\n", encoding="utf-8"
+        )
+
+        def run_cp1252_hook(name, payload):
+            env = os.environ.copy()
+            env["PYTHONIOENCODING"] = "cp1252"
+            result = subprocess.run(
+                [sys.executable, str(SCRIPTS / name)],
+                input=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+                capture_output=True, cwd=self.cwd, env=env, check=False,
+            )
+            return result, result.stdout.decode("utf-8"), result.stderr.decode("utf-8")
+
+        pre_tool, pre_stdout, pre_stderr = run_cp1252_hook(
+            "pre_tool.py", {"toolCall": {"name": "read_file", "args": {"path": "missing.txt"}}}
+        )
+        stop, stop_stdout, stop_stderr = run_cp1252_hook(
+            "stop_gate.py", {"agent_response": "पूर्ण"}
+        )
+
+        self.assertEqual(pre_tool.returncode, 0, pre_stderr)
+        self.assertEqual(stop.returncode, 0, stop_stderr)
+        self.assertIn("decision", json.loads(pre_stdout))
+        self.assertIn("decision", json.loads(stop_stdout))
+
+    def test_hooks_fail_closed_on_preexisting_non_utf8_ledger_bytes(self):
+        from evidence_chain import append_evidence
+
+        session = self.init({
+            "mode": "implement", "objective": "recover ledger", "acceptance_criteria": ["AC1"]
+        })
+        append_evidence(session, {"source": "write", "file": "café.py"})
+        evidence_path = session / "evidence.jsonl"
+        evidence_path.write_bytes(evidence_path.read_bytes().replace(b"caf\xc3\xa9.py", b"caf\xff.py"))
+        failure_path = session / "failures.jsonl"
+        failure_path.write_text('{"message":"legacy", "fingerprint":"legacy"}\n', encoding="utf-8")
+
+        pre_tool = run_script(
+            "pre_tool.py",
+            {"toolCall": {"name": "write_to_file", "args": {"TargetFile": "new.py"}}},
+            cwd=self.cwd,
+        )
+        stop = run_script("stop_gate.py", {}, cwd=self.cwd)
+
+        self.assertEqual(pre_tool.returncode, 0, pre_tool.stderr)
+        self.assertIn("evidence ledger is invalid", json.loads(pre_tool.stdout)["reason"])
+        self.assertNotIn("internal error", pre_tool.stderr.lower())
+
+        failure_path.write_bytes(b'{"message":"old cp1252: \xff", "fingerprint":"legacy"}\n')
+        pre_tool = run_script(
+            "pre_tool.py",
+            {"toolCall": {"name": "write_to_file", "args": {"TargetFile": "new.py"}}},
+            cwd=self.cwd,
+        )
+        self.assertEqual(pre_tool.returncode, 0, pre_tool.stderr)
+        self.assertIn("failure ledger contains invalid UTF-8", json.loads(pre_tool.stdout)["reason"])
+        self.assertNotIn("internal error", pre_tool.stderr.lower())
+
+        self.assertEqual(stop.returncode, 0, stop.stderr)
+        stop_decision = json.loads(stop.stdout)
+        self.assertEqual(stop_decision["decision"], "continue")
+        self.assertIn("evidence chain invalid", stop_decision["reason"])
+        self.assertNotIn("internal error", stop.stderr.lower())
+
+    def test_evidence_hash_handles_surrogateescaped_hook_arguments(self):
+        from evidence_chain import canonical_json, sha256
+
+        value = {"content": "legacy byte: \udc8d"}
+        expected = hashlib.sha256(
+            canonical_json(value).encode("utf-8", errors="surrogatepass")
+        ).hexdigest()
+        self.assertEqual(sha256(value), expected)
+
     def test_stop_gate_rejects_missing_contract(self):
         session = self.init({"mode": "implement", "objective": "x", "acceptance_criteria": ["AC1"]})
         (session / "contract.json").unlink()

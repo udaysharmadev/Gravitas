@@ -25,7 +25,7 @@ def canonical_json(value: object) -> str:
 
 
 def sha256(value: object) -> str:
-    return hashlib.sha256(canonical_json(value).encode("utf-8")).hexdigest()
+    return hashlib.sha256(canonical_json(value).encode("utf-8", errors="surrogatepass")).hexdigest()
 
 
 def native_operation_id(conversation: str, step: object, tool: str, args: dict) -> str | None:
@@ -394,16 +394,26 @@ def load_failures(session_dir: Path) -> list[dict]:
     if not failures_path.exists():
         return []
     failures: list[dict] = []
-    with failures_path.open(encoding="utf-8") as handle:
-        for line in handle:
-            line = line.strip()
-            if line:
-                try:
-                    entry = json.loads(line)
-                except json.JSONDecodeError:
-                    continue
-                if isinstance(entry, dict):
-                    failures.append(entry)
+    raw = failures_path.read_bytes()
+    corrupt_encoding = False
+    try:
+        contents = raw.decode("utf-8")
+    except UnicodeDecodeError:
+        # Older Windows hooks may have written bytes in the active code page.
+        # Salvage parseable records but retain a fail-closed corruption marker.
+        contents = raw.decode("utf-8", errors="replace")
+        corrupt_encoding = True
+    for line in contents.splitlines():
+        line = line.strip()
+        if line:
+            try:
+                entry = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if isinstance(entry, dict):
+                failures.append(entry)
+    if corrupt_encoding:
+        failures.append({"_ledger_corrupt": True, "message": "failure ledger contains invalid UTF-8"})
     return failures
 
 

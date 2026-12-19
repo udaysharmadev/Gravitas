@@ -11,17 +11,24 @@ Usage: python init_session.py --contract contract.json [--task-id my-task]
 from __future__ import annotations
 import json
 import argparse
+import os
 import re
 from datetime import datetime, timezone, date
 from pathlib import Path
-from gravitas_policy import MODE_ALIASES, MODES
+from evidence_chain import file_lock
+from gravitas_policy import MODE_ALIASES, MODES, READ_ONLY_MODES, normalize_mode
 from session_context import conversation_key
+
+VALID_DELEGATION_POLICIES = frozenset({"forbidden", "allowed", "required"})
 
 
 def criterion_ids(contract: dict) -> list[str]:
     result = []
     for index, criterion in enumerate(contract.get("acceptance_criteria", []), 1):
-        result.append(criterion.get("id") if isinstance(criterion, dict) else f"AC{index}")
+        if isinstance(criterion, dict) and isinstance(criterion.get("id"), str) and criterion["id"].strip():
+            result.append(criterion["id"].strip())
+        else:
+            result.append(f"AC{index}")
     return result
 
 
@@ -38,11 +45,206 @@ def validate_contract(contract: object, parser: argparse.ArgumentParser) -> dict
     return contract
 
 
+def validate_formal_contract(contract: object) -> dict:
+    """Validate a formal (non-provisional) task contract before promoting a session."""
+    if not isinstance(contract, dict):
+        raise ValueError("contract must be a JSON object")
+    raw_mode = contract.get("mode")
+    if not isinstance(raw_mode, str) or (raw_mode not in MODES and raw_mode not in MODE_ALIASES):
+        raise ValueError(f"unknown mode {raw_mode!r}; valid modes: {sorted(MODES)} and aliases: {sorted(MODE_ALIASES)}")
+    mode = normalize_mode(raw_mode)
+    objective = contract.get("objective")
+    if not isinstance(objective, str) or not objective.strip():
+        raise ValueError("contract objective must be a non-empty string")
+    if "provisional" in contract:
+        provisional = contract["provisional"]
+        if type(provisional) is not bool:
+            raise ValueError("contract provisional must be a boolean")
+        if provisional:
+            raise ValueError("formal contract cannot have provisional=true")
+    if "advisory" in contract and type(contract["advisory"]) is not bool:
+        raise ValueError("contract advisory must be a boolean")
+    criteria = contract.get("acceptance_criteria")
+    if not isinstance(criteria, list) or not criteria:
+        raise ValueError("formal contract must declare a non-empty acceptance_criteria list")
+    seen_ids: set[str] = set()
+    for index, item in enumerate(criteria, 1):
+        if isinstance(item, str):
+            if not item.strip():
+                raise ValueError(f"acceptance_criteria[{index - 1}] must be non-empty")
+            cid = f"AC{index}"
+        elif isinstance(item, dict):
+            cid = item.get("id")
+            statement = item.get("statement")
+            if not isinstance(cid, str) or not cid.strip():
+                raise ValueError(f"acceptance_criteria[{index - 1}].id must be a non-empty string")
+            if not isinstance(statement, str) or not statement.strip():
+                raise ValueError(f"acceptance_criteria[{index - 1}].statement must be a non-empty string")
+            cid = cid.strip()
+        else:
+            raise ValueError(f"acceptance_criteria[{index - 1}] must be a string or object")
+        if cid in seen_ids:
+            raise ValueError(f"duplicate acceptance criterion id {cid!r}")
+        seen_ids.add(cid)
+    scope = contract.get("allowed_write_scope")
+    if mode not in READ_ONLY_MODES:
+        if not isinstance(scope, list) or not scope or any(not isinstance(p, str) or not p.strip() for p in scope):
+            raise ValueError("formal non-read-only contract requires a non-empty allowed_write_scope list")
+    elif scope is not None:
+        if not isinstance(scope, list) or any(not isinstance(p, str) or not p.strip() for p in scope):
+            raise ValueError("contract allowed_write_scope must be a list of non-empty strings")
+    if "forbidden_scope" in contract:
+        forbidden = contract["forbidden_scope"]
+        if not isinstance(forbidden, list) or any(not isinstance(p, str) or not p.strip() for p in forbidden):
+            raise ValueError("contract forbidden_scope must be a list of non-empty strings")
+    if "delegation_policy" in contract:
+        policy = contract["delegation_policy"]
+        if not isinstance(policy, str) or policy not in VALID_DELEGATION_POLICIES:
+            raise ValueError(
+                f"invalid delegation_policy {policy!r}; expected one of {sorted(VALID_DELEGATION_POLICIES)}"
+            )
+    if "validators" in contract:
+        validators = contract["validators"]
+        if not isinstance(validators, list):
+            raise ValueError("contract validators must be a list")
+        validator_ids: set[str] = set()
+        for index, validator in enumerate(validators):
+            if not isinstance(validator, dict):
+                raise ValueError(f"validators[{index}] must be an object")
+            vid = validator.get("id")
+            command = validator.get("command")
+            if not isinstance(vid, str) or not vid.strip():
+                raise ValueError(f"validators[{index}].id must be a non-empty string")
+            if vid in validator_ids:
+                raise ValueError(f"duplicate validator id {vid!r}")
+            validator_ids.add(vid)
+            if not isinstance(command, list) or not command or any(not isinstance(part, str) for part in command):
+                raise ValueError(f"validators[{index}].command must be a non-empty list of strings")
+            cids = validator.get("criterion_ids")
+            if cids is not None and (not isinstance(cids, list) or any(not isinstance(c, str) for c in cids)):
+                raise ValueError(f"validators[{index}].criterion_ids must be a list of strings")
+    return dict(contract)
+
+
+def _atomic_write_json(target: Path, data: dict) -> None:
+    temporary = target.with_suffix(target.suffix + ".tmp")
+    temporary.write_text(json.dumps(data, indent=2), encoding="utf-8")
+    os.replace(temporary, target)
+
+
+def formalize_session(
+    session_dir: Path,
+    contract: dict,
+    *,
+    task_id: str | None = None,
+) -> dict:
+    """Promote a provisional (or new) root session to a validated formal contract.
+
+    Preserves existing evidence ledgers, read/file history, and timestamps.
+    Refuses to formalize a delegated child session so children cannot escalate
+    or detach from parent authority.
+    """
+    validated = validate_formal_contract(contract)
+    session_dir.mkdir(parents=True, exist_ok=True)
+    with file_lock(session_dir / ".state.lock"):
+        contract_path = session_dir / "contract.json"
+        existing_contract: dict = {}
+        if contract_path.is_file():
+            try:
+                loaded = json.loads(contract_path.read_text(encoding="utf-8"))
+                if isinstance(loaded, dict):
+                    existing_contract = loaded
+            except (OSError, json.JSONDecodeError) as error:
+                raise ValueError(f"existing contract.json is unreadable: {error}") from error
+        if existing_contract.get("parent_session"):
+            raise ValueError("cannot formalize a delegated child session; authority is derived from its parent")
+
+        promoted = dict(validated)
+        promoted.pop("provisional", None)
+        if promoted.get("advisory") is True and existing_contract.get("provisional") is True:
+            promoted.pop("advisory", None)
+        session_key = str(existing_contract.get("session_key") or session_dir.name)
+        promoted["session_key"] = session_key
+
+        now = datetime.now(timezone.utc).isoformat()
+        state_path = session_dir / "state.json"
+        existing_state: dict = {}
+        if state_path.is_file():
+            try:
+                loaded_state = json.loads(state_path.read_text(encoding="utf-8"))
+                if isinstance(loaded_state, dict):
+                    existing_state = loaded_state
+            except (OSError, json.JSONDecodeError) as error:
+                raise ValueError(f"existing state.json is unreadable: {error}") from error
+
+        new_criteria = criterion_ids(promoted)
+        completed = [
+            cid for cid in existing_state.get("completed_criteria", [])
+            if isinstance(cid, str) and cid in new_criteria
+        ]
+        pending = [cid for cid in new_criteria if cid not in completed]
+
+        state = {
+            "task_id": task_id or existing_state.get("task_id") or promoted.get("task_id") or session_key,
+            "session_key": session_key,
+            "contract": "./contract.json",
+            "phase": existing_state.get("phase") or "recon",
+            "completed_criteria": completed,
+            "pending_criteria": pending,
+            "files_touched": existing_state.get("files_touched", []),
+            "known_failures": existing_state.get("known_failures", []),
+            "read_files": existing_state.get("read_files", []),
+            "background_tasks": existing_state.get("background_tasks", []),
+            "impact_graph": existing_state.get("impact_graph", {}),
+            "last_successful_action": existing_state.get("last_successful_action"),
+            "next_action": "Execute formal task contract and verify acceptance criteria",
+            "created_at": existing_state.get("created_at") or now,
+            "last_updated": now,
+            "formalized_at": now,
+        }
+        if "child_sessions" in existing_state:
+            state["child_sessions"] = existing_state["child_sessions"]
+
+        coverage_path = session_dir / "coverage.json"
+        existing_coverage: dict = {}
+        if coverage_path.is_file():
+            try:
+                loaded_cov = json.loads(coverage_path.read_text(encoding="utf-8"))
+                if isinstance(loaded_cov, dict):
+                    existing_coverage = loaded_cov
+            except (OSError, json.JSONDecodeError):
+                existing_coverage = {}
+        coverage = {
+            cid: existing_coverage.get(cid, "PENDING")
+            for cid in new_criteria
+        }
+
+        # Preserve existing ledgers; only create them if missing.
+        (session_dir / "evidence.jsonl").touch(exist_ok=True)
+        (session_dir / "failures.jsonl").touch(exist_ok=True)
+        _atomic_write_json(coverage_path, coverage)
+        _atomic_write_json(state_path, state)
+        _atomic_write_json(contract_path, promoted)
+
+    return {
+        "session_id": session_key,
+        "session_dir": str(session_dir),
+        "mode": promoted.get("mode", "implement"),
+        "provisional": False,
+        "criteria_count": len(promoted.get("acceptance_criteria", [])),
+        "budget": promoted.get("budget", promoted.get("budget_profile", "balanced")),
+        "delegation_policy": promoted.get("delegation_policy", "allowed"),
+    }
+
+
 def main():
-    parser = argparse.ArgumentParser(description='Initialize a Gravitas session')
+    parser = argparse.ArgumentParser(description='Initialize or formalize a Gravitas session')
     parser.add_argument('--contract', help='Path to task contract JSON file')
     parser.add_argument('--task-id', help='Optional task ID (auto-generated if not provided)')
     parser.add_argument('--conversation-id', help='Antigravity conversation ID for isolated native-hook sessions')
+    parser.add_argument('--session-dir', help='Target session directory under .gravitas/sessions')
+    parser.add_argument('--formalize', action='store_true',
+                        help='Validate and promote a session to a formal (non-provisional) contract, preserving ledgers')
     parser.add_argument('--contract-json', help='Task contract as inline JSON string')
     args = parser.parse_args()
 
@@ -50,10 +252,12 @@ def main():
     contract = {}
     try:
         if args.contract:
-            with open(args.contract) as f:
+            with open(args.contract, encoding='utf-8') as f:
                 contract = json.load(f)
         elif args.contract_json:
             contract = json.loads(args.contract_json)
+        elif args.formalize:
+            parser.error("--formalize requires --contract or --contract-json")
         else:
             # Minimal default contract
             contract = {
@@ -64,6 +268,26 @@ def main():
             }
     except (OSError, json.JSONDecodeError) as error:
         parser.error(f"could not load contract: {error}")
+
+    if args.formalize:
+        if args.session_dir:
+            session_dir = Path(args.session_dir).resolve()
+            sessions_root = (Path.cwd() / '.gravitas' / 'sessions').resolve()
+            if session_dir.parent != sessions_root:
+                parser.error("session-dir must be directly under this workspace's .gravitas/sessions")
+        else:
+            task_id = args.task_id or (contract.get('task_id') if isinstance(contract, dict) else None)
+            if not args.conversation_id and not task_id:
+                parser.error("--formalize requires --conversation-id, --session-dir, or --task-id")
+            session_key = conversation_key({'conversationId': args.conversation_id}) or task_id
+            session_dir = Path('.gravitas') / 'sessions' / str(session_key)
+        try:
+            result = formalize_session(session_dir, contract, task_id=args.task_id)
+        except (OSError, ValueError) as error:
+            parser.error(str(error))
+        print(json.dumps(result, indent=2))
+        return
+
     contract = validate_contract(contract, parser)
 
     # Determine task ID
@@ -83,7 +307,7 @@ def main():
     session_dir.mkdir(parents=True, exist_ok=True)
 
     # Write contract.json
-    with open(session_dir / 'contract.json', 'w') as f:
+    with open(session_dir / 'contract.json', 'w', encoding='utf-8') as f:
         json.dump(contract, f, indent=2)
 
     # Write initial state.json
@@ -104,13 +328,13 @@ def main():
         'created_at': datetime.now(timezone.utc).isoformat(),
         'last_updated': datetime.now(timezone.utc).isoformat()
     }
-    with open(session_dir / 'state.json', 'w') as f:
+    with open(session_dir / 'state.json', 'w', encoding='utf-8') as f:
         json.dump(initial_state, f, indent=2)
 
     # Create empty ledgers
     (session_dir / 'evidence.jsonl').touch()
     (session_dir / 'failures.jsonl').touch()
-    with open(session_dir / 'coverage.json', 'w') as f:
+    with open(session_dir / 'coverage.json', 'w', encoding='utf-8') as f:
         json.dump({criterion: 'PENDING' for criterion in criterion_ids(contract)}, f, indent=2)
 
     result = {

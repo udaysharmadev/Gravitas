@@ -9,6 +9,16 @@ import sys
 from pathlib import Path
 
 
+def _configure_utf8_stdio() -> None:
+    """Ensure hook stdio uses UTF-8 on Windows instead of the legacy ANSI code page."""
+    for stream in (sys.stdin, sys.stdout, sys.stderr):
+        if stream is not None and hasattr(stream, "reconfigure"):
+            try:
+                stream.reconfigure(encoding="utf-8", errors="replace")
+            except (OSError, ValueError):
+                pass
+
+
 def ensure_jsonschema_runtime() -> None:
     """Re-exec this hook with another installed Python if needed.
 
@@ -17,6 +27,7 @@ def ensure_jsonschema_runtime() -> None:
     jsonschema, so select an installed interpreter that can import it without
     paying the eager import cost on hook paths that never validate schemas.
     """
+    _configure_utf8_stdio()
     if "jsonschema" in sys.modules:
         return
     spec = importlib.util.find_spec("jsonschema")

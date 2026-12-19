@@ -5,6 +5,7 @@ import argparse
 import json
 import hashlib
 import os
+import re
 import shlex
 import shutil
 import subprocess
@@ -99,7 +100,7 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     opencode_cli = _probe_cli_version("opencode")
     from gravitas_init import opencode_plugin_api
     plugin_api = opencode_plugin_api(opencode_cli["version"]) if opencode_cli["probe"] == "ok" else None
-    checks = {
+    checks: dict[str, bool | str | None] = {
         "mode": runtime_mode(),
         "runtime_root": str(ROOT),
         "python_version": sys.version.split()[0],
@@ -198,10 +199,10 @@ def cmd_doctor(args: argparse.Namespace) -> int:
         "project_skill_installed": checks["project_opencode_skill"],
         "antigravity_native_plugin_installed": native_installed,
         "antigravity_native_plugin_enabled": native_enabled,
-        "antigravity_native_hooks": bool(native_enabled and native_hooks) if native_enabled is not None else None,
-        "opencode_project_guard_installed": bool(opencode_ready),
-        "opencode_guard_cli_available": bool(opencode_ready and cli_on_path),
-        "automatic_completion_gate": bool(native_enabled and native_hooks) if native_enabled is not None else None,
+        "antigravity_native_hooks": (native_enabled and native_hooks) if native_enabled is not None else None,
+        "opencode_project_guard_installed": opencode_ready,
+        "opencode_guard_cli_available": opencode_ready and cli_on_path,
+        "automatic_completion_gate": (native_enabled and native_hooks) if native_enabled is not None else None,
     }
     result = {
         **checks,
@@ -311,6 +312,9 @@ def cmd_bench(args: argparse.Namespace) -> int:
         return 1
     import importlib.util
     spec = importlib.util.spec_from_file_location("gravitas_bench_cli", bench_cli)
+    if spec is None or spec.loader is None:
+        print(json.dumps({"error": f"could not load benchmark CLI spec from {bench_cli}"}))
+        return 1
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module.main(list(args.bench_args))
@@ -357,6 +361,49 @@ def cmd_gc(args: argparse.Namespace) -> int:
                 shutil.rmtree(session)
             removed.append(str(session))
     print(json.dumps({"would_remove" if not args.apply else "removed": removed}))
+    return 0
+
+
+def cmd_formalize(args: argparse.Namespace) -> int:
+    """Validate and promote a provisional root session to a formal task contract."""
+    if str(SCRIPTS) not in sys.path:
+        sys.path.insert(0, str(SCRIPTS))
+    try:
+        if args.contract:
+            contract = json.loads(Path(args.contract).read_text(encoding="utf-8"))
+        else:
+            contract = json.loads(args.contract_json)
+    except (OSError, json.JSONDecodeError) as error:
+        print(json.dumps({"error": f"could not load contract: {error}"}))
+        return 1
+    sessions_root = (Path.cwd() / ".gravitas" / "sessions").resolve()
+    if args.session_dir:
+        session_dir = Path(args.session_dir).resolve()
+        if session_dir.parent != sessions_root:
+            print(json.dumps({"error": "session_dir must name a session under this workspace's .gravitas/sessions"}))
+            return 1
+    elif args.conversation_id:
+        from session_context import conversation_key
+        key = conversation_key({"conversationId": args.conversation_id})
+        if not key:
+            print(json.dumps({"error": "conversation_id must be a non-empty string"}))
+            return 1
+        session_dir = sessions_root / key
+    elif args.task_id:
+        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}", args.task_id) or args.task_id in {".", ".."}:
+            print(json.dumps({"error": "task_id must be 1-128 safe characters"}))
+            return 1
+        session_dir = sessions_root / args.task_id
+    else:
+        print(json.dumps({"error": "one of --conversation-id, --session-dir, or --task-id is required"}))
+        return 1
+    try:
+        from init_session import formalize_session
+        result = formalize_session(session_dir, contract, task_id=args.task_id)
+    except (OSError, ValueError) as error:
+        print(json.dumps({"error": str(error)}))
+        return 1
+    print(json.dumps(result, indent=2))
     return 0
 
 
@@ -531,7 +578,7 @@ def cmd_validators(args: argparse.Namespace) -> int:
             graph_uncertainty.extend(index.get("limitations", []))
             for target in args.changed:
                 normalized = _normalize_changed(root, target)
-                if normalized not in index.get("files", {}):
+                if normalized is None or normalized not in index.get("files", {}):
                     graph_uncertainty.append({"reason": "target-not-indexed", "target": target})
                     continue
                 context = context_for(index, [normalized], "dependency")
@@ -944,7 +991,7 @@ def cmd_guard(args: argparse.Namespace) -> int:
         forbidden_scope=contract.get("forbidden_scope", []), reads=reads,
         failed_fingerprints=set(), roots=workspace_roots(envelope),
         fingerprint=action_fingerprint(envelope.tool, envelope.args))
-    out = {"decision": "deny" if decision == "force_ask" else decision,
+    out: dict[str, object] = {"decision": "deny" if decision == "force_ask" else decision,
            "policy_state": policy_state}
     if reason:
         out["reason"] = reason
@@ -965,7 +1012,9 @@ def cmd_guard(args: argparse.Namespace) -> int:
                              "read_url_content", "search_web", "write_to_file",
                              "replace_file_content", "multi_replace_file_content",
                              "run_command") and out["decision"] == "allow":
-        out["warning"] = (out.get("warning", "") + " unknown tool; allowed as visible-only (kind=other)").strip()
+        existing_warning = out.get("warning")
+        prefix = existing_warning if isinstance(existing_warning, str) else ""
+        out["warning"] = f"{prefix} unknown tool; allowed as visible-only (kind=other)".strip()
     print(json.dumps(out))
     return 0
 
@@ -1205,7 +1254,7 @@ def _stable_release_version(value: str) -> tuple[int, int, int] | None:
     parts = normalized.split(".")
     if len(parts) != 3 or any(not part.isdecimal() for part in parts):
         return None
-    return tuple(int(part) for part in parts)
+    return (int(parts[0]), int(parts[1]), int(parts[2]))
 
 
 def cmd_update(args: argparse.Namespace) -> int:
@@ -1308,6 +1357,18 @@ def main() -> int:
     cancel_children.add_argument("--child-key", help="Cancel only this child registration (key or pending key)")
     cancel_children.add_argument("--reason", default="parent cancelled delegated work")
     cancel_children.set_defaults(func=cmd_cancel_children)
+    formalize = sub.add_parser(
+        "formalize",
+        help="Validate and promote a provisional root session to a formal task contract",
+    )
+    formalize_target = formalize.add_mutually_exclusive_group(required=True)
+    formalize_target.add_argument("--conversation-id", help="Antigravity conversation ID for the root session")
+    formalize_target.add_argument("--session-dir", help="Session directory under this workspace's .gravitas/sessions")
+    formalize_target.add_argument("--task-id", help="Task ID for a named session")
+    formalize_contract = formalize.add_mutually_exclusive_group(required=True)
+    formalize_contract.add_argument("--contract", help="Path to formal task contract JSON file")
+    formalize_contract.add_argument("--contract-json", help="Formal task contract as inline JSON string")
+    formalize.set_defaults(func=cmd_formalize)
     validator = sub.add_parser("validator"); validator.add_argument("--native", action="store_true", help=argparse.SUPPRESS); validator.add_argument("--session-dir", required=True); validator.add_argument("--validator-id", required=True); validator.add_argument("--criterion-id", action="append", default=[]); validator.add_argument("command", nargs=argparse.REMAINDER); validator.set_defaults(func=cmd_validator)
     decide = sub.add_parser("decide", help="Emit a planning-policy record (planning, context/verification depth, delegation, reason codes) from --signals JSON")
     decide.add_argument("--signals", default="", help="JSON object of policy signals, e.g. '{\"dependent_files\": true, \"files\": 3}'")
