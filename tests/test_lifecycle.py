@@ -434,6 +434,36 @@ class MalformedPayloadTests(unittest.TestCase):
         self.assertEqual(degraded_decision["decision"], "deny")
         self.assertEqual(degraded_decision["policy_state"], "degraded")
 
+    def test_guard_contract_invalid_utf8_and_non_ascii_utf8(self):
+        fixture = json.loads(UNINITIALIZED_FIXTURE.read_text(encoding="utf-8"))
+        envelope = dict(fixture["opencode"])
+        envelope["workspace_roots"] = [str(self.cwd)]
+        command = [sys.executable, str(ROOT / "gravitas_cli.py"), "guard",
+                   "--envelope", json.dumps(envelope)]
+        gravitas = self.cwd / ".gravitas"
+        gravitas.mkdir(exist_ok=True)
+        contract_path = gravitas / "opencode-contract.json"
+
+        contract_path.write_bytes(b"\xff\xfe invalid utf8")
+        invalid = subprocess.run(command, capture_output=True,
+                                 cwd=self.cwd, check=False)
+        self.assertEqual(invalid.returncode, 0, invalid.stderr.decode("utf-8", errors="replace"))
+        invalid_decision = json.loads(invalid.stdout.decode("utf-8"))
+        self.assertEqual(invalid_decision["decision"], "deny")
+        self.assertEqual(invalid_decision["policy_state"], "degraded")
+
+        contract_path.write_text(json.dumps({
+            "mode": "answer",
+            "objective": "quote \u201d test",
+        }, ensure_ascii=False), encoding="utf-8")
+        env = {**os.environ, "PYTHONUTF8": "0"}
+        non_ascii = subprocess.run(command, capture_output=True,
+                                   cwd=self.cwd, env=env, check=False)
+        self.assertEqual(non_ascii.returncode, 0, non_ascii.stderr.decode("utf-8", errors="replace"))
+        non_ascii_decision = json.loads(non_ascii.stdout.decode("utf-8"))
+        self.assertEqual(non_ascii_decision["policy_state"], "active")
+        self.assertEqual(non_ascii_decision["decision"], "deny")
+
     def test_pre_tool_renamed_tool_stays_visible(self):
         envelope, action = antigravity_envelope(
             {"toolCall": {"name": "edit_file", "args": {"TargetFile": "a.py"}}})

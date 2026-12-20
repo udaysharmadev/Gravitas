@@ -904,11 +904,11 @@ def cmd_guard(args: argparse.Namespace) -> int:
     policy_state = "active"
     contract_warning = ""
     try:
-        contract = json.loads(contract_path.read_text()) if contract_path.exists() else None
-    except json.JSONDecodeError as error:
+        contract = json.loads(contract_path.read_text(encoding="utf-8")) if contract_path.exists() else None
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as error:
         contract = None
         policy_state = "degraded"
-        contract_warning = f"contract {contract_path} is not valid JSON ({error}); mutating actions denied"
+        contract_warning = f"contract {contract_path} could not be read as valid JSON ({error}); mutating actions denied"
     if contract is None and not contract_warning:
         policy_state = "unconfigured"
         contract_warning = (f"no contract at {contract_path}; mutating actions denied. "
