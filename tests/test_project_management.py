@@ -59,6 +59,50 @@ class ProjectManagementTests(unittest.TestCase):
             self.assertEqual(manage(root, source, "upgrade", apply=True)["skipped"][0]["reason"], "modified")
             self.assertEqual(target.read_bytes(), b"user change")
 
+    def test_host_stack_skills_are_managed_without_adopting_user_files(self):
+        for host, directory in (("antigravity", ".agents"), ("claude-code", ".claude")):
+            with self.subTest(host=host), tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                (root / "go.mod").write_text("module example.com/demo\n", encoding="utf-8")
+                (root / "Cargo.toml").write_text("[package]\nname = \"demo\"\n", encoding="utf-8")
+                existing = root / directory / "skills/gravitas-go/SKILL.md"
+                existing.parent.mkdir(parents=True)
+                existing.write_text("User-owned Go instructions\n", encoding="utf-8")
+                self.assertTrue(self.cli("init", "--host", host, "--root", temporary)["ok"])
+                files = load_manifest(root)
+                rust = f"{directory}/skills/gravitas-rust/SKILL.md"
+                core = f"{directory}/skills/gravitas/SKILL.md"
+                self.assertIn(rust, files)
+                self.assertIn(core, files)
+                self.assertNotIn(f"{directory}/skills/gravitas-go/SKILL.md", files)
+                (root / rust).write_text("Local Rust edits\n", encoding="utf-8")
+                settings = root / ".claude/settings.json"
+                settings_before = settings.read_bytes() if settings.exists() else None
+                result = self.cli("uninstall", "--root", temporary, "--apply")
+                self.assertIn({"path": rust, "reason": "modified"}, result["skipped"])
+                self.assertFalse((root / core).exists())
+                self.assertEqual(existing.read_text(encoding="utf-8"), "User-owned Go instructions\n")
+                self.assertEqual((root / rust).read_text(encoding="utf-8"), "Local Rust edits\n")
+                if settings_before is not None:
+                    self.assertEqual(settings.read_bytes(), settings_before)
+                    self.assertTrue((root / ".gravitas/claude-code-contract.json").is_file())
+
+    def test_claude_stack_skill_upgrade_uses_matching_template(self):
+        with tempfile.TemporaryDirectory() as directory:
+            base = Path(directory)
+            root, source = base / "project", base / "source"
+            relative = ".claude/skills/gravitas-go/SKILL.md"
+            target, template = root / relative, source / "skills/gravitas-go/SKILL.md"
+            target.parent.mkdir(parents=True)
+            template.parent.mkdir(parents=True)
+            target.write_bytes(b"old")
+            template.write_bytes(b"updated")
+            record_initialized(root, [{"installed": [str(target)]}])
+            result = manage(root, source, "upgrade", apply=True)
+            self.assertEqual(result["actions"], [{"path": relative, "action": "replace"}])
+            self.assertEqual(target.read_bytes(), b"updated")
+            self.assertEqual(manage(root, source, "upgrade")["actions"], [])
+
     def test_invalid_manifest_cannot_target_outside_project(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

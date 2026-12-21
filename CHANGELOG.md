@@ -14,6 +14,12 @@ This is a summary of merged development work, not a release. The package version
 - Recorded provider-free runtime-overhead measurements. They do not establish model-quality gains, task-level savings, or live-host performance.
 - Selected `gravitas-agent-runtime` as the candidate Python distribution name while preserving the `gravitas` CLI command; no PyPI release is published.
 - Added macOS 15 arm64 wheel/sdist install, repeat-install, and uninstall coverage to CI.
+- Added context budget continuation tokens, Markdown session reports, a status
+  table, and a Claude Code hook adapter with Go and Rust skills.
+- Hardened Windows UTF-8 hook handling and preserved current session authority
+  when recovering interrupted sessions.
+- Track newly installed Claude and language-specific skill files for safe
+  project upgrades and uninstall.
 
 See the [5.0 release-readiness checklist](docs/release-readiness.md) for migration guidance, open gates, and rollback steps.
 
