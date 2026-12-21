@@ -462,7 +462,39 @@ def cmd_summarize(args: argparse.Namespace) -> int:
     if not (session_dir / "contract.json").exists() and not (session_dir / "state.json").exists():
         print(json.dumps({"error": f"not a Gravitas session directory: {session_dir}"}))
         return 1
-    print(json.dumps(summarize_session(session_dir), indent=2))
+    try:
+        summary = summarize_session(session_dir, max_tokens=args.max_tokens)
+    except ValueError as error:
+        print(json.dumps({"error": str(error)}))
+        return 1
+    print(json.dumps(summary, indent=2))
+    if summary.get("budget", {}).get("status") == "budget_conflict":
+        return 1
+    return 0
+
+
+def cmd_disclose(args: argparse.Namespace) -> int:
+    """Serve a bounded symbol, line-range, or chunk from a workspace file."""
+    try:
+        from gravitas_context import disclose_file
+    except ModuleNotFoundError:
+        print(json.dumps({"error": f"runtime assets not found under {ROOT}; reinstall gravitas or run from a checkout"}))
+        return 1
+    try:
+        result = disclose_file(
+            Path(args.root),
+            args.path,
+            symbol=args.symbol,
+            start_line=args.start_line,
+            end_line=args.end_line,
+            chunk=args.chunk,
+            chunk_lines=args.chunk_lines,
+            continuation_token=args.continuation_token,
+        )
+    except (OSError, ValueError, RuntimeError, SyntaxError) as error:
+        print(json.dumps({"error": str(error)}))
+        return 1
+    print(json.dumps(result, indent=2))
     return 0
 
 
@@ -500,7 +532,8 @@ def cmd_context(args: argparse.Namespace) -> int:
                                      1024 if args.output_budget is None else args.output_budget,
                                      instruction_paths=args.instruction,
                                      disclosure=args.disclosure,
-                                     disclosure_lines=args.disclosure_lines)
+                                     disclosure_lines=args.disclosure_lines,
+                                     symptom=args.symptom)
         except (OSError, ValueError, RuntimeError) as error:
             print(json.dumps({"error": str(error)}))
             return 1
@@ -1319,7 +1352,18 @@ def main() -> int:
     decide.set_defaults(func=cmd_decide)
     summarize = sub.add_parser("summarize", help="Emit the durable compact session state for handoff or resume")
     summarize.add_argument("--session-dir", required=True)
+    summarize.add_argument("--max-tokens", type=int, help="Optional estimated token budget; degrades history fields while keeping contract")
     summarize.set_defaults(func=cmd_summarize)
+    disclose = sub.add_parser("disclose", help="Read a symbol, line range, or bounded chunk from a workspace file")
+    disclose.add_argument("--root", default=".")
+    disclose.add_argument("--path", required=True, help="Workspace-relative path to read")
+    disclose.add_argument("--symbol", help="Python function or class symbol name to disclose first")
+    disclose.add_argument("--start-line", type=int, help="1-based start line")
+    disclose.add_argument("--end-line", type=int, help="1-based end line")
+    disclose.add_argument("--chunk", type=int, default=1, help="1-based continuation chunk index")
+    disclose.add_argument("--chunk-lines", type=int, default=60, help="Lines per chunk (default: 60)")
+    disclose.add_argument("--continuation-token", help="Resume from a prior chunk or line-window continuation token")
+    disclose.set_defaults(func=cmd_disclose)
     trace = sub.add_parser("trace-lint", help="Inspect session ledgers for bounded diagnostic patterns; never gates completion")
     trace.add_argument("--session-dir", required=True)
     trace.add_argument("--max-events", type=int, default=5_000, help="Maximum JSONL records read per ledger (1-50000)")
@@ -1336,6 +1380,7 @@ def main() -> int:
     context.add_argument("--instruction", action="append", default=[], help="Workspace instruction or skill file to retain (repeatable)")
     context.add_argument("--disclosure", action="store_true", help="Enable progressive disclosure for non-required context files and include compact task reminder")
     context.add_argument("--disclosure-lines", type=int, default=40, help="Lines per disclosed chunk when --disclosure is enabled (default: 40)")
+    context.add_argument("--symptom", default="", help="Failure symptom or symbol used to rank and window disclosed files")
     context.set_defaults(func=cmd_context)
     scout = sub.add_parser("scout", help="Rank changed-file context with a hard source-line budget")
     scout.add_argument("--root", default=".")
