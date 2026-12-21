@@ -25,6 +25,8 @@ GravitasBench does not measure answers. It measures episodes: complete task traj
 | Evidence Integrity | EI | verified_successes / claimed_successes | Are completion claims backed by evidence? |
 | Solves per Quota Unit | SQE | successful_tasks / quota_consumed | Efficiency: reliability per quota unit |
 | Tokens per Solve | — | median and p90 total tokens over solved valid episodes | What did successful runs cost? |
+| Amortized Tokens per Success | — | total tokens across all valid attempts / successful episodes, only when every valid episode has token data | How much work, including failed attempts, did each success cost on average? |
+| Amortized Seconds per Success | — | total measured duration across all valid attempts / successful episodes, only when every valid episode has duration data | How much elapsed run time, including failed attempts, did each success cost on average? |
 | Time to First PASS | — | median and p90 from `started_at` to first timestamped validator PASS | How long until recorded verification succeeded? |
 | Failure Fingerprints | — | episode rates for repeated tool+args, ignored failed output, and claims without PASS evidence | Which process failures occurred? |
 
