@@ -113,6 +113,12 @@ def check_install() -> dict:
             capture_output=True, text=True, check=True, timeout=60)
         if json.loads(hook.stdout):
             raise RuntimeError(f"Installed Claude hook denied a scoped write: {hook.stdout}")
+        settings = (claude / ".claude/settings.json").read_bytes()
+        removed = run_json([str(cli), "uninstall", "--root", str(claude), "--apply"], claude, env)
+        if (removed.get("skipped") or (claude / ".claude/skills/gravitas/SKILL.md").exists()
+                or (claude / ".claude/settings.json").read_bytes() != settings
+                or not (claude / ".gravitas/claude-code-contract.json").is_file()):
+            raise RuntimeError(f"Claude uninstall did not preserve shared configuration: {removed!r}")
         return {"mode": info["mode"], "runtime_root": info["root"],
                 "python": sys.version.split()[0], "hosts": ["opencode", "antigravity", "claude-code"]}
 

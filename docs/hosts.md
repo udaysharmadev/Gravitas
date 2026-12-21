@@ -111,6 +111,36 @@ this adapter's matcher. The adapter does not provide an automatic completion
 gate. Local CLI fixtures cover hook payloads; a live Claude Code session has
 not been verified.
 
+## Host capability matrix
+
+The following is a source review dated 2026-12-21. Host features describe
+documented integration surfaces. Gravitas capabilities describe what this
+repository actually ships. A documented hook does not establish live behavior.
+
+| Capability | Antigravity | OpenCode | Claude Code | Gemini CLI | Codex |
+|---|---|---|---|---|---|
+| Portable skills | `.agents/skills/` | `.agents/skills/` | `.claude/skills/` | `.gemini/skills/` or `.agents/skills/` | `.agents/skills/` |
+| Gravitas integration | Native plugin | Plugin shim | Project initializer and hooks | Portable skills only | Portable skills only |
+| Before / after tools | Native hooks | Shim hooks | `PreToolUse` / `PostToolUse` | `BeforeTool` / `AfterTool` | `PreToolUse` / `PostToolUse` |
+| Session identity | Conversation ID | Session and call IDs | Adapter uses session ID | Session hooks and payload | Session hooks and payload |
+| Context injection | Native session hooks | Manual | Host supports it, adapter unwired | `SessionStart` additional context | `SessionStart` additional context |
+| Compaction recovery | Session state and resume | Manual | Host hooks, adapter unwired | `PreCompress` advisory | `PreCompact` / `PostCompact`, unwired |
+| Permission decisions | Native allow / deny / ask | Shim allow / deny | Adapter deny or ask; host rules apply | BeforeTool can deny | PreToolUse can block; non-managed hooks require trust |
+| Automatic completion gate | Native Stop hook | Manual verification | Manual verification; host has Stop | Manual verification; host has AfterAgent | Manual verification; host has Stop |
+
+Claude hook behavior has local subprocess fixture coverage only. Gemini CLI
+and Codex have no Gravitas native adapter in this checkout. In particular,
+host permissions, unsupported tools, hook startup failures and user interrupts
+can limit enforcement. Verify the installed host version and trust settings
+before relying on hooks.
+
+Sources for the host surfaces are the [Claude skills](https://code.claude.com/docs/en/skills)
+and [hooks guide](https://code.claude.com/docs/en/hooks-guide),
+[Gemini skills](https://geminicli.com/docs/cli/skills/) and
+[hooks reference](https://geminicli.com/docs/hooks/reference/), and
+[Codex skills](https://learn.chatgpt.com/docs/build-skills) and
+[hooks reference](https://learn.chatgpt.com/docs/hooks).
+
 ## Generic Agent Skills
 
 Without native enforcement, the skill still works: invariants,
