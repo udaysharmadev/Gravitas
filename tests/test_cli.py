@@ -158,6 +158,98 @@ class ExplainTests(unittest.TestCase):
         result = cli("explain", "--session-dir", "/nope/nothing", cwd=ROOT)
         self.assertNotEqual(result.returncode, 0)
 
+    def test_explain_markdown(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            session = self.make_session(tmp)
+            result = cli("explain", "--session-dir", str(session), "--markdown", cwd=ROOT)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("## Gravitas Session: `s1`", result.stdout)
+            self.assertIn("- [ ] **AC-1** (`PENDING`): login works", result.stdout)
+            self.assertIn("### Evidence Deficit", result.stdout)
+            self.assertIn("### Next Action\nrun tests", result.stdout)
+
+    def test_explain_markdown_sanitized_and_passed_formatting(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            session = self.make_session(tmp)
+            (session / "contract.json").write_text(json.dumps({
+                "mode": "fix",
+                "objective": "fix `auth`\nflow",
+                "acceptance_criteria": [{"id": "AC-1", "statement": "login `works`"}],
+                "allowed_write_scope": ["src/"],
+            }))
+            result = cli("explain", "--session-dir", str(session), "--markdown", cwd=ROOT)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("- **Objective:** fix 'auth' flow", result.stdout)
+            self.assertIn("- [ ] **AC-1** (`PENDING`): login 'works'", result.stdout)
+
+        import gravitas_cli
+        rendered = gravitas_cli._format_explain_markdown(
+            {"session": "s1", "mode": "fix", "phase": "verify", "objective": "done"},
+            {"AC-1": {"status": "PASS", "statement": "login works"}},
+            [],
+        )
+        self.assertIn("- [x] **AC-1** (`PASS`): login works", rendered)
+        self.assertIn("No evidence deficit. Ready for the completion gate.", rendered)
+
+    def test_explain_json_and_markdown_mutually_exclusive(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            session = self.make_session(tmp)
+            result = cli("explain", "--session-dir", str(session), "--json", "--markdown", cwd=ROOT)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("not allowed with argument", result.stderr)
+
+    def test_explain_out_writes_file(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            session = self.make_session(tmp)
+            out_file = Path(tmp) / "reports" / "session.md"
+            result = cli(
+                "explain", "--session-dir", str(session), "--markdown", "--out", str(out_file),
+                cwd=ROOT,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertTrue(out_file.is_file())
+            self.assertEqual(out_file.read_text(encoding="utf-8").strip(), result.stdout.strip())
+
+    def test_status_table_empty_and_with_session(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            empty = cli("status", "--root", tmp, "--table", cwd=ROOT)
+            self.assertEqual(empty.returncode, 0, empty.stderr)
+            self.assertIn("No Gravitas sessions found.", empty.stdout)
+
+            self.make_session(tmp)
+            table = cli("status", "--root", tmp, "--table", cwd=ROOT)
+            self.assertEqual(table.returncode, 0, table.stderr)
+            self.assertIn("SESSION", table.stdout)
+            self.assertIn("s1", table.stdout)
+            self.assertIn("fix login", table.stdout)
+
+    def test_init_claude_code_and_stack_detection(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            project = Path(tmp)
+            (project / "Cargo.toml").write_text("[package]\nname = \"demo\"\n", encoding="utf-8")
+            (project / "go.mod").write_text("module example.com/demo\n", encoding="utf-8")
+            (project / ".claude").mkdir()
+            (project / ".claude" / "settings.json").write_text('{"theme": "dark"}\n', encoding="utf-8")
+
+            first = cli("init", "--host", "claude-code", "--root", tmp, cwd=ROOT)
+            self.assertEqual(first.returncode, 0, first.stderr)
+            data = json.loads(first.stdout)
+            self.assertTrue(data["ok"])
+            self.assertEqual(data["host"], "claude-code")
+            self.assertEqual(data["detected_stack_skills"], ["gravitas-rust", "gravitas-go"])
+            self.assertTrue((project / ".claude" / "skills" / "gravitas-rust" / "SKILL.md").is_file())
+            self.assertTrue((project / ".claude" / "skills" / "gravitas-go" / "SKILL.md").is_file())
+            merged = json.loads((project / ".claude" / "settings.json").read_text(encoding="utf-8"))
+            self.assertEqual(merged["theme"], "dark")
+            self.assertIn("hooks", merged)
+            self.assertIn("GRAVITAS-CLAUDE-START", (project / "CLAUDE.md").read_text(encoding="utf-8"))
+
+            second = cli("init", "--host", "auto", "--root", tmp, cwd=ROOT)
+            self.assertEqual(second.returncode, 0, second.stderr)
+            second_data = json.loads(second.stdout)
+            self.assertEqual(second_data["hosts"], ["claude-code"])
+            self.assertEqual(second_data["results"][0]["installed"], [])
+
 
 class MigrateTests(unittest.TestCase):
     def test_mode_aliases_migrated(self):
