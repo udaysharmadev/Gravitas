@@ -61,7 +61,7 @@ from session_start import bootstrap_root_session
 def load_contract(session_dir: Path) -> dict:
     contract_path = session_dir / "contract.json"
     if contract_path.exists():
-        with open(contract_path) as f:
+        with open(contract_path, encoding="utf-8") as f:
             return json.load(f)
     return {}
 
@@ -72,13 +72,13 @@ def load_reads(session_dir: Path) -> set:
     evidence_path = session_dir / "evidence.jsonl"
     if not evidence_path.exists():
         return set()
-    with open(evidence_path) as f:
+    with open(evidence_path, encoding="utf-8", errors="replace") as f:
         for line in f:
             line = line.strip()
             if line:
                 try:
                     entry = json.loads(line)
-                    if entry.get("source") == "read" and isinstance(entry.get("file"), str):
+                    if isinstance(entry, dict) and entry.get("source") == "read" and isinstance(entry.get("file"), str):
                         recorded_hash = entry.get("file_sha256")
                         if isinstance(recorded_hash, str):
                             recorded_reads[entry["file"]] = recorded_hash
@@ -232,6 +232,16 @@ def main():
             return
 
     failures = load_failures(session_dir) if session_dir else []
+    mutating = (action.kind in ("write", "network")
+                or (action.kind == "execute" and action.mutation != "none"))
+    if mutating and any(entry.get("_ledger_corrupt") for entry in failures):
+        deny("Gravitas failure ledger contains invalid UTF-8; mutation denied fail-closed.")
+        return
+    if mutating and session_dir and (session_dir / "evidence.jsonl").exists():
+        valid, reason = verify_with_anchor(session_dir)
+        if not valid:
+            deny(f"Gravitas evidence ledger is invalid; mutation denied fail-closed ({reason}).")
+            return
     reads = load_reads(session_dir) if session_dir else set()
     fingerprint = action_fingerprint(envelope.tool, envelope.args)
 

@@ -73,7 +73,7 @@ def load_contract(session_dir: Path) -> dict | None:
     if not contract_path.exists():
         return None
     try:
-        with open(contract_path) as f:
+        with open(contract_path, encoding="utf-8") as f:
             contract = json.load(f)
     except (OSError, json.JSONDecodeError):
         return None
@@ -85,7 +85,7 @@ def load_evidence(session_dir: Path) -> list:
     if not evidence_path.exists():
         return []
     evidence = []
-    with open(evidence_path) as f:
+    with open(evidence_path, encoding="utf-8", errors="replace") as f:
         for line in f:
             line = line.strip()
             if line:
@@ -99,7 +99,7 @@ def load_evidence(session_dir: Path) -> list:
 def load_state(session_dir: Path) -> dict:
     state_path = session_dir / "state.json"
     if state_path.exists():
-        with open(state_path) as f:
+        with open(state_path, encoding="utf-8") as f:
             return json.load(f)
     return {}
 
@@ -134,7 +134,7 @@ def count_stop_gate_cycles(session_dir: Path) -> int:
 
 def record_stop_gate_cycle(session_dir: Path, decision: str, reason: str):
     gate_log = session_dir / "stop_gate.log"
-    with open(gate_log, "a") as f:
+    with open(gate_log, "a", encoding="utf-8") as f:
         f.write(json.dumps({
             "timestamp": datetime.now(timezone.utc).isoformat(),
             "decision": decision,
@@ -509,6 +509,11 @@ def main():
                 Path.cwd() / ".gravitas" / "opencode-completions.jsonl", session_id
             ))
     failures = load_failures(session_dir)
+    if any(entry.get("_ledger_corrupt") for entry in failures):
+        reason = "Completion gate: failure ledger contains invalid UTF-8; refusing completion."
+        record_stop_gate_cycle(session_dir, "continue", reason)
+        print(json.dumps({"decision": "continue", "reason": reason}))
+        return
 
     # Chain integrity comes first: a rewritten/tampered ledger must not gate
     # allow no matter how convincing the verdicts look.
