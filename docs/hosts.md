@@ -108,8 +108,7 @@ reads are bound to the session and file hash, so a changed file must be read
 again before another edit. Bash uses the shared command classifier, whose
 ability to enumerate side effects is limited. Other Claude tools are outside
 this adapter's matcher. The adapter does not provide an automatic completion
-gate. Local CLI fixtures cover hook payloads; a live Claude Code session has
-not been verified.
+gate. Local CLI fixtures and the loopback probe below cover hook payloads.
 
 ## Host capability matrix
 
@@ -128,11 +127,21 @@ repository actually ships. A documented hook does not establish live behavior.
 | Permission decisions | Native allow / deny / ask | Shim allow / deny | Adapter deny or ask; host rules apply | BeforeTool can deny | PreToolUse can block; non-managed hooks require trust |
 | Automatic completion gate | Native Stop hook | Manual verification | Manual verification; host has Stop | Manual verification; host has AfterAgent | Manual verification; host has Stop |
 
-Claude hook behavior has local subprocess fixture coverage only. Gemini CLI
-and Codex have no Gravitas native adapter in this checkout. In particular,
-host permissions, unsupported tools, hook startup failures and user interrupts
-can limit enforcement. Verify the installed host version and trust settings
-before relying on hooks.
+On 2026-12-21, Claude Code 2.1.316 ran in a disposable project against a
+loopback mock API. The host denied an edit before a read, recorded the read,
+then allowed and recorded the edit in the same session. Reproduce on POSIX
+with the checkout's Python dependencies and Claude Code installed.
+
+```bash
+python scripts/probe_claude_hooks.py
+```
+
+The probe uses a dummy key and an isolated home. It exercises one scripted
+trajectory without a model provider. Real model behavior and other host
+versions remain unverified. Gemini CLI and Codex have no Gravitas native
+adapter in this checkout. Host permissions, unsupported tools, hook startup
+failures and user interrupts can limit enforcement. Verify the installed host
+version and trust settings before relying on hooks.
 
 Sources for the host surfaces are the [Claude skills](https://code.claude.com/docs/en/skills)
 and [hooks guide](https://code.claude.com/docs/en/hooks-guide),
