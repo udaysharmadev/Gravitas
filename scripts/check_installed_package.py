@@ -75,14 +75,46 @@ def check_install() -> dict:
         repeated = run_json([str(cli), "init", "--host", "opencode", "--root", str(project)], project, env)
         if not repeated.get("ok") or snapshot(project) != before:
             raise RuntimeError("repeated init was not idempotent")
+        upgrade = run_json([str(cli), "upgrade", "--root", str(project)], project, env)
+        if upgrade.get("actions"):
+            raise RuntimeError("current installed templates should require no upgrade")
+        if not (project / ".gravitas/managed-files.json").is_file():
+            raise RuntimeError("init did not record ownership of created files")
+        removed = run_json([str(cli), "uninstall", "--root", str(project), "--apply"], project, env)
+        if removed.get("skipped"):
+            raise RuntimeError(f"freshly initialized project had unexpected uninstall conflicts: {removed!r}")
+        if (project / ".gravitas/managed-files.json").exists():
+            raise RuntimeError("uninstall left an empty management manifest")
+        if (project / ".agents/skills/gravitas/SKILL.md").exists():
+            raise RuntimeError("uninstall left a managed skill in place")
+        if not (project / ".gravitas/opencode-contract.json").is_file():
+            raise RuntimeError("uninstall removed the project contract")
+        if (project / "AGENTS.md").exists():
+            raise RuntimeError("uninstall left its generated AGENTS.md")
+        if json.loads((project / "opencode.json").read_text(encoding="utf-8")) != original:
+            raise RuntimeError("uninstall changed user OpenCode configuration")
 
         native = root / "native-project"
         native.mkdir()
         result = run_json([str(cli), "init", "--host", "antigravity", "--root", str(native)], native, env)
         if not result.get("ok") or not (native / ".agents/skills/gravitas/SKILL.md").is_file():
             raise RuntimeError("Antigravity skill initialization failed")
+        claude = root / "claude-project"
+        claude.mkdir()
+        result = run_json([str(cli), "init", "--host", "claude-code", "--root", str(claude)], claude, env)
+        for relative in (".claude/settings.json", ".gravitas/claude-code-contract.json",
+                         ".claude/skills/gravitas/SKILL.md", "CLAUDE.md"):
+            if not result.get("ok") or not (claude / relative).is_file():
+                raise RuntimeError(f"Claude init omitted {relative}")
+        hook = subprocess.run(
+            [str(cli), "claude-hook", "--event", "pre"], cwd=claude, env=env,
+            input=json.dumps({"cwd": str(claude), "session_id": "install-probe",
+                              "tool_name": "Write", "tool_input": {"file_path": "new.txt"}}),
+            capture_output=True, text=True, check=True, timeout=60)
+        if json.loads(hook.stdout):
+            raise RuntimeError(f"Installed Claude hook denied a scoped write: {hook.stdout}")
         return {"mode": info["mode"], "runtime_root": info["root"],
-                "python": sys.version.split()[0], "hosts": ["opencode", "antigravity"]}
+                "python": sys.version.split()[0], "hosts": ["opencode", "antigravity", "claude-code"]}
 
 
 def main() -> int:

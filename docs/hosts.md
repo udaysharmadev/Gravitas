@@ -94,6 +94,23 @@ terminated at its own deadline.
 | Session isolation | per-conversation | per-workspace contract |
 | Guard dependency | none (in-process) | python3 + `gravitas` on PATH |
 
+## Claude Code (hook adapter)
+
+Run `gravitas init --host claude-code --root <project>` with `gravitas` on
+`PATH`. The initializer preserves existing settings and adds PreToolUse and
+PostToolUse hooks in `.claude/settings.json`. It creates
+`.gravitas/claude-code-contract.json` with an initial workspace-wide write
+scope. Narrow that scope and select the appropriate mode for each task.
+Go and Rust skills are installed when the corresponding project markers exist.
+
+The adapter checks Read, Edit, Write, MultiEdit and Bash requests. Successful
+reads are bound to the session and file hash, so a changed file must be read
+again before another edit. Bash uses the shared command classifier, whose
+ability to enumerate side effects is limited. Other Claude tools are outside
+this adapter's matcher. The adapter does not provide an automatic completion
+gate. Local CLI fixtures cover hook payloads; a live Claude Code session has
+not been verified.
+
 ## Generic Agent Skills
 
 Without native enforcement, the skill still works: invariants,

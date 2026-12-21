@@ -15,9 +15,9 @@ import os
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
-from hook_runtime import ensure_jsonschema_runtime
 
 from child_session import claim_pending_child, has_child_marker
+from evidence_chain import archive_stale_anchor
 from session_context import conversation_key, enter_workspace, session_dir_for_payload
 
 
@@ -52,6 +52,11 @@ def bootstrap_root_session(payload: dict) -> None:
     session_dir = session_dir_for_payload(payload, create=True)
     if session_dir is None or (session_dir / "contract.json").exists():
         return
+
+    try:
+        archive_stale_anchor(session_dir)
+    except OSError:
+        pass
 
     now = datetime.now(timezone.utc).isoformat()
     contract = {
@@ -128,5 +133,4 @@ def main():
 
 
 if __name__ == "__main__":
-    ensure_jsonschema_runtime()
     main()

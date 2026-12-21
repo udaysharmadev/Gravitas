@@ -1,6 +1,7 @@
 """Context Engine tests: repo graph, retrieval, elision, summaries."""
 import json
 import hashlib
+import os
 import shutil
 import subprocess
 import sys
@@ -347,6 +348,91 @@ class SummaryTests(unittest.TestCase):
         self.assertFalse(summary["evidence_integrity"]["valid"])
         self.assertEqual(summary["evidence_integrity"]["reason"],
                          "evidence ledger changed during context compilation")
+
+    def test_direct_summary_rejects_ledger_change_during_verification(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            session = self.init(Path(tmp), {
+                "mode": "implement", "objective": "resume safely",
+                "acceptance_criteria": [{"id": "AC1", "statement": "pass"}],
+            })
+
+            def change_ledger(session_dir):
+                (session_dir / "evidence.jsonl").write_bytes(b"new ledger head\n")
+                return True, "chain valid"
+
+            with patch("evidence_chain.verify_with_anchor", side_effect=change_ledger):
+                summary = summarize_session(session)
+            self.assertFalse(summary["evidence_integrity"]["valid"])
+            self.assertEqual(summary["evidence_integrity"]["reason"],
+                             "evidence ledger changed during context compilation")
+            self.assertEqual(summary["acceptance_criteria"]["AC1"]["status"], "PENDING")
+
+    def test_resume_recovers_interrupted_state_from_anchored_events(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cwd = Path(tmp)
+            session = self.init(cwd, {
+                "mode": "implement", "objective": "recover state",
+                "acceptance_criteria": [{"id": "AC1", "statement": "verify change"}],
+            })
+            target = cwd / "source.py"
+            target.write_text("value = 1\n")
+            for name, args in (("view_file", {"AbsolutePath": str(target)}),
+                               ("write_to_file", {"TargetFile": str(target)})):
+                result = test_runtime.run_script("post_tool.py", {
+                    "toolCall": {"name": name, "args": args}, "success": True,
+                }, cwd=cwd)
+                self.assertEqual(result.returncode, 0, result.stderr)
+            (session / "state.json").write_text('{"phase":')
+            result = test_runtime.run_script("resume_session.py", None, "--session-dir", str(session), cwd=cwd)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            resumed = json.loads(result.stdout)
+            self.assertTrue(resumed["summary"]["evidence_integrity"]["valid"])
+            self.assertIn(str(target.resolve()), resumed["read_files"])
+            self.assertIn(str(target.resolve()), resumed["files_touched"])
+            self.assertEqual(resumed["pending_criteria"], ["AC1"])
+            self.assertTrue(resumed["recovery_warnings"])
+
+    def test_resume_refuses_corrupt_contract(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cwd = Path(tmp)
+            session = self.init(cwd, {"mode": "implement", "objective": "recover"})
+            for contents in ('{"mode":', '[]', '{}'):
+                with self.subTest(contents=contents):
+                    (session / "contract.json").write_text(contents)
+                    result = test_runtime.run_script("resume_session.py", None, "--session-dir", str(session), cwd=cwd)
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn("Cannot resume session", json.loads(result.stderr)["error"])
+
+    def test_resume_only_accepts_anchored_failure_resolutions(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cwd = Path(tmp)
+            session = self.init(cwd, {"mode": "implement", "objective": "recover failure"})
+            failures = session / "failures.jsonl"
+            failures.write_text("\n".join(json.dumps(entry) for entry in (
+                {"fingerprint": "fp", "error": "original failure"},
+                {"fingerprint": "fp", "resolved": True, "resolution_id": "forged", "reason": "invented"},
+            )) + "\n")
+
+            def resume():
+                result = test_runtime.run_script("resume_session.py", None, "--session-dir", str(session), cwd=cwd)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                return json.loads(result.stdout)["known_failures"]
+
+            self.assertTrue(resume())
+            home = str(cwd / ".test-user-home")
+            env = {**os.environ, "HOME": home}
+            if os.name == "nt":
+                env["USERPROFILE"] = home
+            result = subprocess.run([
+                sys.executable, str(ROOT / "gravitas_cli.py"), "resolve-failure",
+                "--session-dir", str(session), "--fingerprint", "fp",
+                "--reason", "target corrected", "--file", "source.py",
+            ], cwd=cwd, env=env, capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertEqual(resume(), [])
+            with failures.open("a", encoding="utf-8") as handle:
+                handle.write(json.dumps({"fingerprint": "fp", "error": "retry failed"}) + "\n")
+            self.assertEqual(resume(), ["retry failed"])
 
     def test_resume_recomputes_freshness_and_rejects_invalid_ledger(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -778,6 +864,80 @@ class ProgressiveDisclosureTests(unittest.TestCase):
         self.assertEqual(constrained["status"], "budget_conflict")
         self.assertGreater(constrained["budget"]["estimated_input_tokens"], tight_budget)
         self.assertEqual(constrained["task_reminder"]["objective"], contract["objective"])
+
+    def test_iter_source_files_prunes_skipped_dirs_and_respects_symbol_boundaries(self):
+        temp, root = make_repo()
+        self.addCleanup(temp.cleanup)
+        root = root.resolve()
+        (root / "node_modules" / "pkg").mkdir(parents=True)
+        write_lf(root / "node_modules" / "pkg" / "ignored.py", "def connect():\n    return 0\n")
+        (root / ".git" / "objects").mkdir(parents=True)
+        write_lf(root / ".git" / "objects" / "ignored.py", "def connect():\n    return 0\n")
+        write_lf(root / "partial_name.py", "def connect_v2():\n    return 1\n")
+        (root / "pkg").mkdir()
+        write_lf(root / "pkg" / "pyproject.toml", "[project]\nname = 'pkg'\n")
+        write_lf(root / "pkg" / "a.py", "def helper():\n    return 1\n")
+        write_lf(root / "pkg" / "b.py", "def other_helper():\n    return 2\n")
+
+        seen_walks = []
+        original_walk = gravitas_repo.os.walk
+
+        def recording_walk(top, *args, **kwargs):
+            for dirpath, dirnames, filenames in original_walk(top, *args, **kwargs):
+                seen_walks.append(Path(dirpath).name)
+                yield dirpath, dirnames, filenames
+
+        with patch.object(gravitas_repo.os, "walk", side_effect=recording_walk):
+            files = list(gravitas_repo.iter_source_files(root))
+
+        relatives = [p.relative_to(root).as_posix() for p in files]
+        self.assertNotIn("node_modules/pkg/ignored.py", relatives)
+        self.assertNotIn(".git/objects/ignored.py", relatives)
+        self.assertNotIn("node_modules", seen_walks)
+        self.assertNotIn(".git", seen_walks)
+        self.assertNotIn("objects", seen_walks)
+
+        index = get_index(root, refresh=False)
+        self.assertNotIn("partial_name.py", index["files"]["module.py"]["callers"])
+        self.assertEqual(
+            index["files"]["pkg/a.py"]["configured_by"],
+            ["pkg/pyproject.toml", "pyproject.toml"],
+        )
+        self.assertEqual(
+            index["files"]["pkg/b.py"]["configured_by"],
+            ["pkg/pyproject.toml", "pyproject.toml"],
+        )
+
+    def test_shared_active_failures_rearms_ban_after_new_failure(self):
+        import evidence_chain
+
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        session = Path(temp.name)
+        resolution = {
+            "fingerprint": "fp-1",
+            "resolution_id": "res-1",
+            "reason": "updated target",
+            "timestamp": "2026-12-14T00:00:00+00:00",
+            "required_reads": ["*"],
+            "criterion_ids": [],
+        }
+        failures_path = session / "failures.jsonl"
+        failures_path.write_text(
+            "\n".join([
+                json.dumps({"fingerprint": "fp-1", "tool": "edit_file"}),
+                json.dumps({**resolution, "resolved": True}),
+                json.dumps({"fingerprint": "fp-1", "tool": "edit_file"}),
+                "not-json",
+            ]) + "\n",
+            encoding="utf-8",
+        )
+        loaded = evidence_chain.load_failures(session)
+        self.assertEqual(len(loaded), 3)
+        active = evidence_chain.active_failures(loaded, {"res-1": resolution})
+        self.assertEqual(len(active), 1)
+        self.assertEqual(active[0]["fingerprint"], "fp-1")
+        self.assertNotIn("resolved", active[0])
 
 
 if __name__ == "__main__":

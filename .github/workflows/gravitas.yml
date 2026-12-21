@@ -47,7 +47,7 @@ jobs:
 
           fixture = json.loads(Path('benchmarks/repository_tasks/evidence_freshness/task.json').read_text())
           context = json.loads(Path('benchmarks/context_eval/cases.json').read_text())
-          for revision in (fixture['base_commit'], '3b65560a8fbd079111e30bc699d56229306420fe', context['commit']):
+          for revision in (fixture['base_commit'], '3b65560a8fbd079111e30bc699d56229306420fe', context['commit'], 'd10117b48053cd9dc1d39c1b6c53678d5320df72'):
               subprocess.run(['git', 'cat-file', '-e', revision + '^{commit}'], check=True)
               print('Fixture commit available:', revision)
           PY
@@ -71,7 +71,7 @@ jobs:
         run: python benchmarks/runner/validate.py --episodes benchmarks/results --allow-empty
 
       - name: Compile native hook scripts
-        run: python -m py_compile gravitas_cli.py gravitas_init.py scripts/bundle_manifest.py plugins/gravitas-antigravity/scripts/*.py skills/gravitas/scripts/*.py benchmarks/runner/*.py benchmarks/diagnostics/*.py
+        run: python -m py_compile gravitas_cli.py gravitas_init.py gravitas_manage.py scripts/bundle_manifest.py plugins/gravitas-antigravity/scripts/*.py skills/gravitas/scripts/*.py benchmarks/runner/*.py benchmarks/diagnostics/*.py
 
       - name: Smoke-test installed CLI
         run: gravitas doctor
@@ -143,7 +143,7 @@ jobs:
 
       - name: Compile native hook scripts
         shell: bash
-        run: python -m py_compile gravitas_cli.py gravitas_init.py scripts/bundle_manifest.py plugins/gravitas-antigravity/scripts/*.py skills/gravitas/scripts/*.py benchmarks/runner/*.py benchmarks/diagnostics/*.py
+        run: python -m py_compile gravitas_cli.py gravitas_init.py gravitas_manage.py scripts/bundle_manifest.py plugins/gravitas-antigravity/scripts/*.py skills/gravitas/scripts/*.py benchmarks/runner/*.py benchmarks/diagnostics/*.py
 
       - name: Build and validate Native bundle
         shell: bash
@@ -158,6 +158,9 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          # The package upgrade check builds its pinned rollback baseline.
+          fetch-depth: 0
 
       - name: Setup Python
         uses: actions/setup-python@v5

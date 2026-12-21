@@ -882,6 +882,17 @@ def opencode_session_evidence(root: Path, session_id: str) -> list[dict]:
     return entries + completions
 
 
+def cmd_claude_hook(args: argparse.Namespace) -> int:
+    from gravitas_claude import handle_hook
+
+    try:
+        payload = json.load(sys.stdin)
+    except (ValueError, TypeError):
+        payload = None
+    print(json.dumps(handle_hook(args.event, payload)))
+    return 0
+
+
 def cmd_guard(args: argparse.Namespace) -> int:
     """One policy decision for a host envelope on stdin/--envelope.
 
@@ -997,16 +1008,27 @@ def cmd_guard(args: argparse.Namespace) -> int:
     return 0
 
 
+def find_source_root() -> Path | None:
+    # Templates ship with the checkout and inside the wheel (share/gravitas).
+    for candidate in (MODULE_ROOT, installed_assets_root(), ROOT):
+        if candidate is not None and (candidate / "adapters" / "opencode" / "contract-template.json").exists():
+            return candidate
+    return None
+
+
 def cmd_init(args: argparse.Namespace) -> int:
     """Scaffold host configuration in a project directory."""
+    from gravitas_manage import load_manifest, record_initialized
+
     root = Path(args.root).resolve()
-    # Templates ship with the checkout and inside the wheel (share/gravitas).
-    for candidate in (Path.cwd(), MODULE_ROOT, ROOT):
-        if (candidate / "adapters" / "opencode" / "contract-template.json").exists():
-            source_root = candidate
-            break
-    else:
+    source_root = find_source_root()
+    if source_root is None:
         print(json.dumps({"ok": False, "error": "adapter templates not found; reinstall gravitas"}))
+        return 1
+    try:
+        load_manifest(root)
+    except (OSError, ValueError) as error:
+        print(json.dumps({"ok": False, "error": str(error)}))
         return 1
 
     def initialize_opencode() -> dict:
@@ -1040,6 +1062,11 @@ def cmd_init(args: argparse.Namespace) -> int:
             else:
                 results.append(init_antigravity(root, source_root=source_root))
         result = {"ok": all(r.get("ok") for r in results), "hosts": hosts, "results": results}
+    try:
+        record_initialized(root, result.get("results", [result]))
+    except (OSError, ValueError) as error:
+        print(json.dumps({"ok": False, "error": f"could not record managed files: {error}"}))
+        return 1
     print(json.dumps(result, indent=2))
     return 0 if result.get("ok") else 1
 
@@ -1087,6 +1114,22 @@ def _format_explain_markdown(summary: dict, states: dict, deficit: list) -> str:
     if summary.get("next_action"):
         lines.extend(["", "### Next Action", _md_inline(summary["next_action"])])
     return "\n".join(lines)
+
+
+def cmd_manage(args: argparse.Namespace) -> int:
+    from gravitas_manage import manage
+
+    source = find_source_root()
+    if source is None and args.subcommand == "upgrade":
+        print(json.dumps({"ok": False, "error": "adapter templates not found; reinstall gravitas"}))
+        return 1
+    try:
+        result = manage(Path(args.root), source or ROOT, args.subcommand, apply=args.apply)
+    except (OSError, ValueError) as error:
+        print(json.dumps({"ok": False, "error": str(error)}))
+        return 1
+    print(json.dumps(result, indent=2))
+    return 0
 
 
 def cmd_explain(args: argparse.Namespace) -> int:
@@ -1467,6 +1510,9 @@ def main() -> int:
     guard.add_argument("--envelope", default="", help="HostEnvelope JSON; reads stdin when empty")
     guard.add_argument("--contract", default="", help="Workspace contract JSON path (default: .gravitas/opencode-contract.json)")
     guard.set_defaults(func=cmd_guard)
+    claude_hook = sub.add_parser("claude-hook", help="Handle a Claude Code tool hook")
+    claude_hook.add_argument("--event", choices=["pre", "post"], required=True)
+    claude_hook.set_defaults(func=cmd_claude_hook)
     init = sub.add_parser("init", help="Scaffold host configuration (auto-detects opencode/antigravity/claude-code markers)")
     init.add_argument("--host", default="auto", choices=["auto", "opencode", "antigravity", "claude-code"])
     init.add_argument("--profile", default="balanced", choices=["fast", "balanced", "strict"])
@@ -1491,6 +1537,11 @@ def main() -> int:
     update = sub.add_parser("update", help="Check for a newer GRAVITAS release (offline-tolerant)")
     update.add_argument("--check", action="store_true", help="Query this repository for its latest stable GitHub Release")
     update.set_defaults(func=cmd_update)
+    for name in ("upgrade", "uninstall"):
+        command = sub.add_parser(name, help=f"Plan {name} of managed project files")
+        command.add_argument("--root", default=".")
+        command.add_argument("--apply", action="store_true", help="Apply the displayed plan")
+        command.set_defaults(func=cmd_manage)
     bench = sub.add_parser("bench", help="GravitasBench reproducibility CLI (doctor, build-corpus, pilot, run, report)")
     bench.add_argument("bench_args", nargs=argparse.REMAINDER)
     bench.set_defaults(func=cmd_bench)

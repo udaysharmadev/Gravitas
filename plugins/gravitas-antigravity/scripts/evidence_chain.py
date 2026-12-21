@@ -290,6 +290,37 @@ def _append_anchor(session_dir: Path, ledger_head: str) -> None:
             os.fsync(handle.fileno())
 
 
+def _archive_anchor_file(path: Path) -> Path:
+    """Rename an anchor file to a timestamped archive path without deleting it."""
+    stamp = int(time.time())
+    candidate = path.with_name(f"{path.name}.archived.{stamp}")
+    suffix = 0
+    while candidate.exists():
+        suffix += 1
+        candidate = path.with_name(f"{path.name}.archived.{stamp}.{suffix}")
+    os.replace(path, candidate)
+    return candidate
+
+
+def archive_stale_anchor(session_dir: Path) -> Path | None:
+    """Archive a prior anchor only before a workspace session has started.
+
+    Workspace state such as ``state.json`` is editable and cannot authorize
+    rotation after a contract or evidence ledger exists. A trusted fresh
+    SessionStart calls this before creating either file.
+    """
+    path = anchor_path(session_dir)
+    if not path.exists():
+        return None
+    with _evidence_lock(session_dir):
+        with file_lock(path.with_suffix(".lock"), mode=0o600):
+            if not path.exists():
+                return None
+            if (session_dir / "contract.json").exists() or (session_dir / "evidence.jsonl").exists():
+                return None
+            return _archive_anchor_file(path)
+
+
 def resolution_links(
     session_dir: Path,
     *,
@@ -386,6 +417,44 @@ def verified_resolution_records(session_dir: Path) -> dict[str, dict]:
                 except json.JSONDecodeError:
                     continue
     return resolution_records(evidence)
+
+
+def load_failures(session_dir: Path) -> list[dict]:
+    """Load failure and resolution markers from ``failures.jsonl``."""
+    failures_path = session_dir / "failures.jsonl"
+    if not failures_path.exists():
+        return []
+    failures: list[dict] = []
+    with failures_path.open(encoding="utf-8") as handle:
+        for line in handle:
+            line = line.strip()
+            if line:
+                try:
+                    entry = json.loads(line)
+                except json.JSONDecodeError:
+                    continue
+                if isinstance(entry, dict):
+                    failures.append(entry)
+    return failures
+
+
+def active_failures(failures: list, resolutions: dict) -> list[dict]:
+    """Apply resolution markers in order so a later failure re-arms its ban."""
+    latest_by_fingerprint: dict[str, dict] = {}
+    unkeyed: list[dict] = []
+    for entry in failures:
+        if not isinstance(entry, dict):
+            continue
+        fingerprint = entry.get("fingerprint")
+        if not fingerprint:
+            if not resolution_matches(entry, resolutions.get(entry.get("resolution_id"))):
+                unkeyed.append(entry)
+            continue
+        latest_by_fingerprint[fingerprint] = entry
+    return unkeyed + [
+        entry for entry in latest_by_fingerprint.values()
+        if not resolution_matches(entry, resolutions.get(entry.get("resolution_id")))
+    ]
 
 
 def last_event_hash(path: Path) -> str | None:

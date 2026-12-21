@@ -102,6 +102,30 @@ belongs to another project ([source repository](https://github.com/liamrobinson1
 Do not uninstall it by name unless you confirm it is an older source install of
 GRAVITAS. Use an isolated environment when unsure.
 
+For an existing source installation named `gravitas`, create a new virtual
+environment and install the current checkout there. Both distributions write
+the same CLI and asset paths, so avoid installing them together. Keep the old
+environment until `gravitas doctor` and your project checks pass in the new
+one. To roll back, reactivate the old environment and restore its matching
+Native bundle if you use Native. See [the migration guide](migration-guide.md)
+for session data changes.
+
+For projects initialized with the current CLI, preview and apply managed file
+updates or removal after installing the desired CLI version:
+
+```bash
+gravitas upgrade --root /path/to/project
+gravitas upgrade --root /path/to/project --apply
+gravitas uninstall --root /path/to/project
+gravitas uninstall --root /path/to/project --apply
+```
+
+These commands manage only files created and recorded by `gravitas init`.
+Modified files, existing files, project configuration and session contracts
+are preserved. Older projects without a manifest require manual review; the
+commands do not adopt existing files. Upgrade uses the installed templates and
+does not download a package. Review the plan before applying it.
+
 ## Troubleshooting
 
 - `npx` unavailable: install a current Node.js/npm release, then rerun Core.

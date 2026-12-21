@@ -703,6 +703,34 @@ class BenchmarkRunnerTests(unittest.TestCase):
         self.assertEqual(result["mcnemar"]["treatment_only"], 1)
         self.assertFalse(result["publication_ready"])
 
+    def test_bootstrap_keeps_repeated_runs_with_their_tasks(self):
+        pairs = [
+            {"baseline": {"task_id": task, "functional_solve": baseline},
+             "treatment": {"task_id": task, "functional_solve": treatment}}
+            for task, baseline, treatment in (("A", False, True), ("B", True, False))
+            for _ in range(50)
+        ]
+        self.assertEqual(compare.bootstrap_delta(pairs), [-1.0, 1.0])
+        self.assertEqual(compare.bootstrap_delta(list(reversed(pairs))), [-1.0, 1.0])
+        self.assertIsNone(compare.bootstrap_delta(pairs[:50]))
+        self.assertIsNone(compare.task_randomization(pairs[:50])["two_sided_p"])
+
+    def test_task_sign_flip_uses_joint_task_swaps(self):
+        pairs = [
+            {"baseline": {"task_id": task, "functional_solve": False},
+             "treatment": {"task_id": task, "functional_solve": True}}
+            for task in ("A", "B", "C") for _ in range(5)
+        ]
+        result = compare.task_randomization(pairs)
+        self.assertEqual(result, {"method": "exact_task_sign_flip", "two_sided_p": 0.25,
+                                  "tasks": 3, "draws": 8})
+        many = [{"baseline": {"task_id": str(i), "functional_solve": False},
+                 "treatment": {"task_id": str(i), "functional_solve": True}}
+                for i in range(17)]
+        sampled = compare.task_randomization(many, draws=200, seed=7)
+        self.assertEqual(sampled["method"], "monte_carlo_task_sign_flip")
+        self.assertEqual(sampled, compare.task_randomization(list(reversed(many)), draws=200, seed=7))
+
     def test_release_audit_accepts_current_registry_and_schemas(self):
         self.assertEqual(audit.audit(), [])
 

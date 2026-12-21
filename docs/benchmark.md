@@ -153,9 +153,13 @@ the pre-registration steps and a worked example. No model call is made by CI.
 - Holdout tasks (L10) are refused in dev runs without `--include-holdout`.
 - Every public performance number needs a versioned raw artifact and a
   reproducible experiment, not just a passing report flag.
-- Repeated runs are correlated within tasks. The current episode-level
-  bootstrap/McNemar outputs are exploratory; a release study must specify
-  its sampling unit and account for task clustering before inference.
+- Repeated runs are correlated within tasks. The paired bootstrap resamples
+  whole tasks and retains their runs, estimating the pooled solve-rate delta.
+  The sign-flip test swaps configurations jointly within each task; it assumes
+  independent tasks and exchangeable configurations under the null. With fewer
+  than two tasks, both results are unavailable. The episode-level McNemar p-value
+  is unadjusted for clustering and is descriptive when tasks have repeated runs.
+  A release study still needs a preregistered sampling design and interpretation.
 - The separate [offline repository fixture](../benchmarks/repository_tasks/evidence_freshness/README.md)
   archives a pinned MIT-licensed Gravitas revision and checks one historical
   bug against evaluator-side acceptance and existing regression tests. Its

@@ -2,22 +2,22 @@
   "hooks": {
     "PreToolUse": [
       {
-        "matcher": "Bash|Edit|Write|MultiEdit",
+        "matcher": "Bash|Edit|Write|MultiEdit|Read",
         "hooks": [
           {
             "type": "command",
-            "command": "gravitas guard --phase pre_tool"
+            "command": "gravitas claude-hook --event pre"
           }
         ]
       }
     ],
     "PostToolUse": [
       {
-        "matcher": "Bash|Edit|Write|MultiEdit",
+        "matcher": "Bash|Edit|Write|MultiEdit|Read",
         "hooks": [
           {
             "type": "command",
-            "command": "gravitas guard --phase post_tool"
+            "command": "gravitas claude-hook --event post"
           }
         ]
       }

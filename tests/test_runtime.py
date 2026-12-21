@@ -1171,6 +1171,19 @@ class RuntimeTests(unittest.TestCase):
         self.assertEqual(state["impact_graph"]["module.py"]["callers"], ["consumer.py", "test_module.py"])
         self.assertEqual(state["verification_targets"], ["test_module.py"])
 
+    def test_post_invocation_clears_stale_failures_for_empty_or_malformed_log(self):
+        session = self.init({"mode": "implement", "objective": "x"})
+        for contents in ("", "not-json\n", "null\n"):
+            with self.subTest(contents=contents):
+                state = json.loads((session / "state.json").read_text())
+                state["known_failures"] = [{"fingerprint": "old"}]
+                (session / "state.json").write_text(json.dumps(state))
+                (session / "failures.jsonl").write_text(contents)
+                result = run_script("post_invocation.py", {}, cwd=self.cwd)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                updated = json.loads((session / "state.json").read_text())
+                self.assertEqual(updated["known_failures"], [])
+
     def test_resume_session_emits_compact_state(self):
         session = self.init({"mode": "implement", "objective": "resume", "acceptance_criteria": ["AC1"]})
         state = json.loads((session / "state.json").read_text())
