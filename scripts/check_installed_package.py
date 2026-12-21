@@ -99,8 +99,22 @@ def check_install() -> dict:
         result = run_json([str(cli), "init", "--host", "antigravity", "--root", str(native)], native, env)
         if not result.get("ok") or not (native / ".agents/skills/gravitas/SKILL.md").is_file():
             raise RuntimeError("Antigravity skill initialization failed")
+        claude = root / "claude-project"
+        claude.mkdir()
+        result = run_json([str(cli), "init", "--host", "claude-code", "--root", str(claude)], claude, env)
+        for relative in (".claude/settings.json", ".gravitas/claude-code-contract.json",
+                         ".claude/skills/gravitas/SKILL.md", "CLAUDE.md"):
+            if not result.get("ok") or not (claude / relative).is_file():
+                raise RuntimeError(f"Claude init omitted {relative}")
+        hook = subprocess.run(
+            [str(cli), "claude-hook", "--event", "pre"], cwd=claude, env=env,
+            input=json.dumps({"cwd": str(claude), "session_id": "install-probe",
+                              "tool_name": "Write", "tool_input": {"file_path": "new.txt"}}),
+            capture_output=True, text=True, check=True, timeout=60)
+        if json.loads(hook.stdout):
+            raise RuntimeError(f"Installed Claude hook denied a scoped write: {hook.stdout}")
         return {"mode": info["mode"], "runtime_root": info["root"],
-                "python": sys.version.split()[0], "hosts": ["opencode", "antigravity"]}
+                "python": sys.version.split()[0], "hosts": ["opencode", "antigravity", "claude-code"]}
 
 
 def main() -> int:
