@@ -48,7 +48,7 @@ from gravitas_evidence import (
 
 #: Stop-gate attempt budget: after this many continue cycles the gate must
 #: terminate safely instead of looping forever. Termination is explicit
-#: unverified (decision allow + unverified:true), never a false PASS.
+#: unverified (decision allow + UNVERIFIED reason and allow-unverified log), never a false PASS.
 
 
 def legacy_requirement_met(requirement: object, entry: dict) -> bool:
@@ -289,7 +289,7 @@ def handoff_child(session_dir: Path, contract: dict) -> tuple[str, str] | None:
     if not parent_dir.is_dir():
         return (
             "unverified",
-            f"parent session {parent_session!r} not found; child work cannot be credited",
+            f"UNVERIFIED: parent session {parent_session!r} not found; child work cannot be credited",
         )
     try:
         complete_child_handoff(parent_dir, session_dir)
@@ -321,8 +321,8 @@ def main():
     # conversation, however, must not silently fall back to verified stop.
     if not session_dir:
         if conversation_key(payload):
-            print(json.dumps({"decision": "allow", "unverified": True, "reason":
-                              "Completion gate: native session was never initialized; no completion was verified"}))
+            print(json.dumps({"decision": "allow", "reason":
+                              "Completion gate: native session was never initialized; stopping as UNVERIFIED with no completion claim"}))
         else:
             print(json.dumps({"decision": "allow"}))
         return
@@ -330,7 +330,7 @@ def main():
     if conversation_key(payload) and not (session_dir / "contract.json").is_file():
         reason = "Completion gate: native session has no contract; stopping as UNVERIFIED with no completion claim"
         record_stop_gate_cycle(session_dir, "allow-unverified", reason)
-        print(json.dumps({"decision": "allow", "unverified": True, "reason": reason}))
+        print(json.dumps({"decision": "allow", "reason": reason}))
         return
 
     if conversation_key(payload) and not (session_dir / "state.json").is_file():
@@ -339,7 +339,7 @@ def main():
         if count_stop_gate_cycles(session_dir) >= 3:
             reason = "Completion gate circuit breaker: session state is missing; terminating as UNVERIFIED, not as completion"
             record_stop_gate_cycle(session_dir, "allow-unverified", reason)
-            print(json.dumps({"decision": "allow", "unverified": True, "reason": reason}))
+            print(json.dumps({"decision": "allow", "reason": reason}))
             return
         print(json.dumps({"decision": "continue", "reason": reason}))
         return
@@ -409,9 +409,7 @@ def main():
         record_stop_gate_cycle(session_dir, "allow-unverified", reason)
         print(json.dumps({
             "decision": "allow",
-            "unverified": True,
             "reason": reason,
-            "deficit": deficit_cb,
         }))
         return
 
@@ -480,7 +478,6 @@ def main():
                 record_stop_gate_cycle(session_dir, "allow-unverified", handoff_reason)
                 print(json.dumps({
                     "decision": "allow",
-                    "unverified": True,
                     "reason": handoff_reason,
                 }))
                 return
@@ -491,7 +488,7 @@ def main():
             reason = ("Provisional workspace-scoped session has no task-specific acceptance criteria; "
                       "stopping as UNVERIFIED, not as verified completion")
             record_stop_gate_cycle(session_dir, "allow-unverified", reason)
-            print(json.dumps({"decision": "allow", "unverified": True, "reason": reason}))
+            print(json.dumps({"decision": "allow", "reason": reason}))
             return
         record_stop_gate_cycle(session_dir, "allow", "advisory child complete")
         print(json.dumps({"decision": "allow"}))
@@ -516,12 +513,6 @@ def main():
         record_stop_gate_cycle(session_dir, "continue", reason)
         print(json.dumps({"decision": "continue", "reason": reason}))
         return
-    if any(entry.get("_ledger_corrupt") for entry in failures):
-        reason = "Completion gate: failure ledger contains invalid UTF-8; refusing completion."
-        record_stop_gate_cycle(session_dir, "continue", reason)
-        print(json.dumps({"decision": "continue", "reason": reason}))
-        return
-
     # Chain integrity comes first: a rewritten/tampered ledger must not gate
     # allow no matter how convincing the verdicts look.
     valid, chain_reason = verify_with_anchor(session_dir)
@@ -622,7 +613,6 @@ def main():
             record_stop_gate_cycle(session_dir, "allow-unverified", handoff_reason)
             print(json.dumps({
                 "decision": "allow",
-                "unverified": True,
                 "reason": handoff_reason,
             }))
             return

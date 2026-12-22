@@ -15,6 +15,7 @@ Output (stdout): JSON with decision: allow|deny|force_ask and an optional reason
 from __future__ import annotations
 import json
 import os
+import re
 import secrets
 import shlex
 import sys
@@ -92,6 +93,22 @@ def load_reads(session_dir: Path) -> set:
 
 def deny(reason: str):
     print(json.dumps({"decision": "deny", "reason": reason}))
+
+
+def _ps5_native_arg(value: str) -> str:
+    """Quote one argv item for Windows PowerShell 5.1 native command calls."""
+    if value == "":
+        return "'\"\"'"
+    escaped = re.sub(r'(\\*)"', lambda match: match.group(1) * 2 + r'\"', value)
+    if any(character.isspace() for character in escaped):
+        escaped = re.sub(r'(\\*)$', lambda match: match.group(1) * 2, escaped)
+    return "'" + escaped.replace("'", "''") + "'"
+
+
+def _format_native_validator_command(launch: list[str]) -> str:
+    if os.name == "nt":
+        return "& " + " ".join(_ps5_native_arg(part) for part in launch)
+    return shlex.join(launch)
 
 
 def native_validator_request(command: object) -> dict | None:
@@ -242,13 +259,16 @@ def main():
                 modified = []
             if modified:
                 if "Subagents" in envelope.args or "subagents" in envelope.args:
-                    original = envelope.args.get("Subagents", envelope.args.get("subagents"))
+                    key = "Subagents" if "Subagents" in envelope.args else "subagents"
+                    original = envelope.args[key]
                     overwrite = {
-                        "Subagents": json.dumps(modified) if isinstance(original, str) else modified
+                        key: json.dumps(modified) if isinstance(original, str) else modified
                     }
-                elif len(modified) == 1 and isinstance(modified[0].get("Prompt"), str):
+                elif len(modified) == 1 and isinstance(
+                    modified[0].get("Prompt", modified[0].get("prompt")), str
+                ):
                     prompt_key = "Prompt" if "Prompt" in envelope.args or "prompt" not in envelope.args else "prompt"
-                    overwrite = {prompt_key: modified[0]["Prompt"]}
+                    overwrite = {prompt_key: modified[0].get("Prompt", modified[0].get("prompt", ""))}
 
     # A native conversation without an initialized contract is deliberately
     # unable to mutate. This prevents one task from inheriting another task's
@@ -343,7 +363,7 @@ def main():
                     raise ValueError("native validator has an invalid asynchronous wait")
                 wait_ms = max(wait_ms, 310_000)
                 launch.extend(["--", *native_request["command"]])
-                rewritten = shlex.join(launch)
+                rewritten = _format_native_validator_command(launch)
                 rewritten_args = {**envelope.args, "CommandLine": rewritten,
                                   "WaitMsBeforeAsync": wait_ms, "RunPersistent": False}
                 native_intent = {"mutation_kind": "native_validator", "mutation_id": token,

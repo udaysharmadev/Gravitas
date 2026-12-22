@@ -80,7 +80,7 @@ def scopes_overlap(first: object, second: object) -> bool:
 #: Roles whose work is advisory: they may inspect and report, but they do
 #: not own parent acceptance criteria. Anything else is treated as an
 #: implementation child and inherits the parent's mutating scope.
-ADVISORY_HINTS = ("research", "browser", "investigat", "explore", "plan")
+ADVISORY_HINTS = ("research", "browser", "investigat", "explore", "plan", "impact-auditor")
 
 
 def parent_criterion_ids(contract: dict) -> list[str]:
@@ -438,13 +438,32 @@ def prompt_digest(value: object) -> str:
     return hashlib.sha256(normalize_prompt(value).encode("utf-8")).hexdigest()
 
 
-def subagent_specs(args: object) -> list[dict]:
-    """Extract Antigravity subagent specs from a tool argument object.
+_SUBAGENT_STRING_KEYS = (
+    "TypeName", "typeName", "type_name", "Type", "type",
+    "Role", "role", "Prompt", "prompt", "Model", "model", "Workspace", "workspace",
+)
 
-    Real hosts have emitted a JSON string, a list under ``Subagents``, and
-    flat single-subagent dicts containing ``Prompt`` directly. All three shapes
-    are accepted; malformed input yields no specs (no contract is invented).
-    """
+
+def _spec_type_name(spec: dict) -> str:
+    return str(
+        spec.get("TypeName") or spec.get("typeName")
+        or spec.get("type_name") or spec.get("Type") or spec.get("type") or ""
+    ).strip()
+
+
+def _valid_spec_fields(item: object) -> bool:
+    """Return True when a subagent spec has supported string fields and a prompt."""
+    if not isinstance(item, dict):
+        return False
+    for key in _SUBAGENT_STRING_KEYS:
+        if key in item and item[key] is not None and not isinstance(item[key], str):
+            return False
+    prompt = item.get("Prompt") if "Prompt" in item else item.get("prompt")
+    return isinstance(prompt, str) and bool(prompt.strip()) and bool(_spec_role(item) or _spec_type_name(item))
+
+
+def subagent_specs(args: object) -> list[dict]:
+    """Extract current top-level and legacy Antigravity subagent argument shapes."""
     if not isinstance(args, dict):
         return []
     if "Subagents" in args or "subagents" in args:
@@ -458,17 +477,13 @@ def subagent_specs(args: object) -> list[dict]:
             raw = [raw]
         if not isinstance(raw, list):
             return []
-        return [item for item in raw if isinstance(item, dict)]
-    prompt = args.get("Prompt", args.get("prompt"))
-    if isinstance(prompt, str) and prompt.strip():
-        return [args]
-    return []
+        return [item for item in raw if _valid_spec_fields(item)]
+    return [args] if _valid_spec_fields(args) else []
 
 
 def _spec_role(spec: dict) -> str:
     return str(
-        spec.get("Role") or spec.get("role") or spec.get("TypeName")
-        or spec.get("type_name") or spec.get("Type") or spec.get("type") or ""
+        spec.get("Role") or spec.get("role") or _spec_type_name(spec)
     ).strip()
 
 
@@ -476,9 +491,7 @@ def is_advisory_spec(spec: dict) -> bool:
     if spec.get("ReadOnly") is True or spec.get("read_only") is True:
         return True
     role = _spec_role(spec).lower()
-    type_name = str(
-        spec.get("TypeName") or spec.get("type_name") or spec.get("Type") or spec.get("type") or ""
-    ).strip().lower()
+    type_name = _spec_type_name(spec).lower()
     return any(hint in role or hint in type_name for hint in ADVISORY_HINTS)
 
 
@@ -569,9 +582,13 @@ def plan_child_contract(
         contract["delegation"] = "advisory"
     contract["timeout_seconds"] = child_timeout_seconds(spec)
     contract["role"] = role[:200]
-    contract["type_name"] = str(
-        spec.get("TypeName") or spec.get("type_name") or spec.get("Type") or spec.get("type") or ""
-    )[:200]
+    contract["type_name"] = _spec_type_name(spec)[:200]
+    model = spec.get("Model") if isinstance(spec.get("Model"), str) else spec.get("model")
+    if isinstance(model, str) and model.strip():
+        contract["model"] = model.strip()[:200]
+    workspace = spec.get("Workspace") if isinstance(spec.get("Workspace"), str) else spec.get("workspace")
+    if isinstance(workspace, str) and workspace.strip():
+        contract["workspace"] = workspace.strip()[:200]
     return contract
 
 
@@ -861,8 +878,8 @@ def _write_child_session(session_dir: Path, contract: dict, pending: dict) -> No
     os.replace(temporary, session_dir / "contract.json")
 
 
-def _is_unclaimed_provisional(session_dir: Path) -> bool:
-    """True only when contract.json is a workspace-bootstrap provisional contract."""
+def _can_upgrade_provisional_session(session_dir: Path) -> bool:
+    """True only when the root provisional session has no mutation evidence."""
     contract_path = session_dir / "contract.json"
     if not contract_path.is_file():
         return False
@@ -870,7 +887,13 @@ def _is_unclaimed_provisional(session_dir: Path) -> bool:
         data = json.loads(contract_path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return False
-    return isinstance(data, dict) and data.get("provisional") is True and not data.get("parent_session")
+    if (not isinstance(data, dict) or data.get("provisional") is not True
+            or data.get("parent_session") or data.get("child_key")):
+        return False
+    return not any(
+        entry.get("source") in ("write", "validator", "reproducer")
+        for entry in load_evidence(session_dir)
+    )
 
 
 def claim_pending_child(payload: object) -> Path | None:
@@ -884,13 +907,17 @@ def claim_pending_child(payload: object) -> Path | None:
     if not isinstance(payload, dict):
         return None
     existing = session_dir_for_payload(payload)
-    if existing and (existing / "contract.json").exists() and not _is_unclaimed_provisional(existing):
-        return existing
+    if existing and (existing / "contract.json").exists():
+        if not _can_upgrade_provisional_session(existing):
+            return existing
     found = find_pending_child(payload)
     if found is None:
-        existing = existing or session_dir_for_payload(payload)
-        if existing and (existing / "contract.json").exists() and not _is_unclaimed_provisional(existing):
-            return existing
+        # A concurrent hook can finish formalizing this session while pending
+        # child discovery runs. Return that completed contract, but never
+        # surface a still-provisional root as a claimed child session.
+        if existing and (existing / "contract.json").exists():
+            if not _can_upgrade_provisional_session(existing):
+                return existing
         return None
     pending, pending_path = found
     session_key = conversation_key(payload) or pending.get("child_key")
@@ -929,7 +956,7 @@ def claim_pending_child(payload: object) -> Path | None:
     ]
     session_dir.mkdir(parents=True, exist_ok=True)
     with state_lock(session_dir):
-        if not (session_dir / "contract.json").exists() or _is_unclaimed_provisional(session_dir):
+        if not (session_dir / "contract.json").exists() or _can_upgrade_provisional_session(session_dir):
             # Claim parent authority first. If creation fails, the parent
             # remains blocked and a later claim can retry.
             claim_child(parent_dir, pending.get("child_key", ""), session_key, criteria,
