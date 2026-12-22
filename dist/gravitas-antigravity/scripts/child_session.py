@@ -64,7 +64,7 @@ class ChildScopeConflict(ValueError):
     """An active sibling has overlapping or unknown write authority."""
 
 
-def scopes_overlap(first: list, second: list) -> bool:
+def scopes_overlap(first: object, second: object) -> bool:
     """Conservatively compare canonical file and directory scope entries."""
     if not isinstance(first, list) or not isinstance(second, list):
         return True
@@ -356,9 +356,12 @@ def validate_delegation(parent: dict, child: dict, parent_key: str) -> None:
     advisory = child.get("advisory", False)
     if type(advisory) is not bool or (advisory and identifiers):
         raise ValueError("advisory child criteria are invalid")
+    child_scope = child.get("allowed_write_scope")
+    if not isinstance(child_scope, list):
+        raise ValueError("child scope must be a list")
     derived = derive_child_contract(
         parent,
-        scope=child.get("allowed_write_scope"),
+        scope=child_scope,
         criteria=identifiers,
         mode=child["mode"],
         parent_session=parent_key,
@@ -411,9 +414,12 @@ def validate_child_authority(session_dir: Path, contract: dict) -> None:
         # after registration. Recheck active siblings before each action.
         scope = contract.get("allowed_write_scope")
         if normalize_mode(contract["mode"]) not in READ_ONLY_MODES and scope:
-            if any(not isinstance(item, dict) or
-                   (item is not matching[0] and item.get("status") not in TERMINAL_CHILD_STATUSES
-                    and scopes_overlap(scope, item.get("scope"))) for item in children):
+            if not isinstance(children, list) or any(
+                not isinstance(item, dict) or
+                (item is not matching[0] and item.get("status") not in TERMINAL_CHILD_STATUSES
+                 and scopes_overlap(scope, item.get("scope")))
+                for item in children
+            ):
                 raise ChildScopeConflict("active sibling scope overlaps or is unknown")
         session_dir, contract = parent_dir, parent
 
@@ -433,25 +439,30 @@ def prompt_digest(value: object) -> str:
 
 
 def subagent_specs(args: object) -> list[dict]:
-    """Extract Antigravity ``Subagents`` specs from a tool argument object.
+    """Extract Antigravity subagent specs from a tool argument object.
 
-    Real hosts have emitted both a JSON string and a list. Both shapes are
-    accepted; malformed input yields no specs (the spawn is still allowed,
-    but no contract is invented).
+    Real hosts have emitted a JSON string, a list under ``Subagents``, and
+    flat single-subagent dicts containing ``Prompt`` directly. All three shapes
+    are accepted; malformed input yields no specs (no contract is invented).
     """
     if not isinstance(args, dict):
         return []
-    raw = args.get("Subagents", args.get("subagents"))
-    if isinstance(raw, str):
-        try:
-            raw = json.loads(raw)
-        except (ValueError, TypeError):
+    if "Subagents" in args or "subagents" in args:
+        raw = args.get("Subagents", args.get("subagents"))
+        if isinstance(raw, str):
+            try:
+                raw = json.loads(raw)
+            except (ValueError, TypeError):
+                return []
+        if isinstance(raw, dict):
+            raw = [raw]
+        if not isinstance(raw, list):
             return []
-    if isinstance(raw, dict):
-        raw = [raw]
-    if not isinstance(raw, list):
-        return []
-    return [item for item in raw if isinstance(item, dict)]
+        return [item for item in raw if isinstance(item, dict)]
+    prompt = args.get("Prompt", args.get("prompt"))
+    if isinstance(prompt, str) and prompt.strip():
+        return [args]
+    return []
 
 
 def _spec_role(spec: dict) -> str:
@@ -465,7 +476,10 @@ def is_advisory_spec(spec: dict) -> bool:
     if spec.get("ReadOnly") is True or spec.get("read_only") is True:
         return True
     role = _spec_role(spec).lower()
-    return any(hint in role for hint in ADVISORY_HINTS)
+    type_name = str(
+        spec.get("TypeName") or spec.get("type_name") or spec.get("Type") or spec.get("type") or ""
+    ).strip().lower()
+    return any(hint in role or hint in type_name for hint in ADVISORY_HINTS)
 
 
 def _default_parent_contract() -> dict:
@@ -499,6 +513,7 @@ def plan_child_contract(
         if parent_mode in READ_ONLY_MODES or not isinstance(parent_scope, list) or not parent_scope:
             advisory = True
 
+    contract: dict = {}
     if advisory:
         contract = derive_child_contract(
             parent_contract,
@@ -655,22 +670,79 @@ def _load_pending(path: Path) -> dict | None:
     return data if isinstance(data, dict) else None
 
 
+_SYSTEM_MESSAGE_BLOCK = re.compile(r"<SYSTEM_MESSAGE>(.*?)</SYSTEM_MESSAGE>", re.DOTALL)
+_SYSTEM_MESSAGE_CONTENT = re.compile(
+    r"\[Message\].*?\bcontent=(.*?)(?=\r?\n\[Message\]|\Z)",
+    re.DOTALL,
+)
+
+
+def _resolve_transcript_path(payload: dict) -> Path | None:
+    transcript = payload.get("transcriptPath") or payload.get("transcript_path")
+    if isinstance(transcript, str) and transcript.strip():
+        return Path(transcript.strip()).expanduser()
+    artifact_dir = payload.get("artifactDirectoryPath") or payload.get("artifact_directory_path")
+    if isinstance(artifact_dir, str) and artifact_dir.strip():
+        return (
+            Path(artifact_dir.strip()).expanduser()
+            / ".system_generated"
+            / "logs"
+            / "transcript.jsonl"
+        )
+    return None
+
+
+def _extract_system_message_candidates(content: str) -> list[str]:
+    """Extract <SYSTEM_MESSAGE> bodies and inner [Message] ... content=... text."""
+    results: list[str] = []
+    blocks = [match.strip() for match in _SYSTEM_MESSAGE_BLOCK.findall(content) if match.strip()]
+    if not blocks:
+        stripped = (
+            content.replace("<SYSTEM_MESSAGE>", "")
+            .replace("</SYSTEM_MESSAGE>", "")
+            .strip()
+        )
+        if stripped:
+            blocks = [stripped]
+    for body in blocks:
+        results.append(body)
+        for match in _SYSTEM_MESSAGE_CONTENT.finditer(body):
+            inner = match.group(1).strip()
+            if not inner:
+                continue
+            results.append(inner)
+            if len(inner) >= 2 and inner[0] == inner[-1] and inner[0] in ('"', "'"):
+                unquoted = None
+                if inner[0] == '"':
+                    try:
+                        parsed = json.loads(inner)
+                        if isinstance(parsed, str) and parsed.strip():
+                            unquoted = parsed.strip()
+                    except ValueError:
+                        unquoted = None
+                if unquoted is None:
+                    unquoted = inner[1:-1].strip()
+                if unquoted:
+                    results.append(unquoted)
+    return results
+
+
 def _prompt_candidates(payload: dict) -> list[str]:
     """Prompts that may identify the child, including the transcript fallback.
 
     Antigravity puts the subagent prompt in ``lastUserInput`` and in the first
-    USER_EXPLICIT transcript record. Trying both keeps marker/hash matching
-    working across host versions and payload shapes.
+    USER_EXPLICIT or SYSTEM_MESSAGE transcript record. Trying both keeps
+    marker/hash matching working across host versions and payload shapes.
     """
     candidates = []
     for key in ("lastUserInput", "last_user_input", "prompt"):
         value = payload.get(key)
         if isinstance(value, str) and value.strip():
             candidates.append(value)
-    transcript = payload.get("transcriptPath") or payload.get("transcript_path")
-    if isinstance(transcript, str) and transcript:
+    transcript_path = _resolve_transcript_path(payload)
+    if transcript_path is not None:
         try:
-            with open(Path(transcript).expanduser(), encoding="utf-8") as handle:
+            with open(transcript_path, encoding="utf-8", errors="replace") as handle:
                 for _ in range(8):
                     line = handle.readline()
                     if not line:
@@ -681,8 +753,11 @@ def _prompt_candidates(payload: dict) -> list[str]:
                         continue
                     if not isinstance(entry, dict):
                         continue
-                    if entry.get("source") in ("USER_EXPLICIT", "USER_INPUT", "USER"):
-                        content = entry.get("content")
+                    source = entry.get("source")
+                    if source == "MODEL":
+                        continue
+                    content = entry.get("content")
+                    if source in ("USER_EXPLICIT", "USER_INPUT", "USER"):
                         if isinstance(content, str) and content.strip():
                             candidates.append(
                                 content.replace("<USER_REQUEST>", "")
@@ -690,6 +765,9 @@ def _prompt_candidates(payload: dict) -> list[str]:
                                 .strip()
                             )
                             break
+                    elif source == "SYSTEM" or entry.get("type") == "SYSTEM_MESSAGE":
+                        if isinstance(content, str) and content.strip():
+                            candidates.extend(_extract_system_message_candidates(content))
         except OSError:
             pass
     unique = []
@@ -783,15 +861,36 @@ def _write_child_session(session_dir: Path, contract: dict, pending: dict) -> No
     os.replace(temporary, session_dir / "contract.json")
 
 
+def _is_unclaimed_provisional(session_dir: Path) -> bool:
+    """True only when contract.json is a workspace-bootstrap provisional contract."""
+    contract_path = session_dir / "contract.json"
+    if not contract_path.is_file():
+        return False
+    try:
+        data = json.loads(contract_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    return isinstance(data, dict) and data.get("provisional") is True and not data.get("parent_session")
+
+
 def claim_pending_child(payload: object) -> Path | None:
-    """Create the child session for a matching pending spawn, if any."""
+    """Create the child session for a matching pending spawn, if any.
+
+    If Antigravity ran SessionStart before lastUserInput/transcript was
+    available, bootstrap_root_session may have written a provisional contract.
+    Allow a matching pending spawn to replace only that provisional contract so
+    the child is still bound to its parent's restricted authority and handoff.
+    """
     if not isinstance(payload, dict):
         return None
     existing = session_dir_for_payload(payload)
-    if existing and (existing / "contract.json").exists():
+    if existing and (existing / "contract.json").exists() and not _is_unclaimed_provisional(existing):
         return existing
     found = find_pending_child(payload)
     if found is None:
+        existing = existing or session_dir_for_payload(payload)
+        if existing and (existing / "contract.json").exists() and not _is_unclaimed_provisional(existing):
+            return existing
         return None
     pending, pending_path = found
     session_key = conversation_key(payload) or pending.get("child_key")
@@ -830,7 +929,7 @@ def claim_pending_child(payload: object) -> Path | None:
     ]
     session_dir.mkdir(parents=True, exist_ok=True)
     with state_lock(session_dir):
-        if not (session_dir / "contract.json").exists():
+        if not (session_dir / "contract.json").exists() or _is_unclaimed_provisional(session_dir):
             # Claim parent authority first. If creation fails, the parent
             # remains blocked and a later claim can retry.
             claim_child(parent_dir, pending.get("child_key", ""), session_key, criteria,
