@@ -85,6 +85,8 @@ def load_evidence(session_dir: Path) -> list:
     if not evidence_path.exists():
         return []
     evidence = []
+    # Decode legacy Windows bytes for diagnostics; verify_with_anchor below
+    # still reads strictly and blocks completion when the ledger is corrupt.
     with open(evidence_path, encoding="utf-8", errors="replace") as f:
         for line in f:
             line = line.strip()
@@ -509,6 +511,11 @@ def main():
                 Path.cwd() / ".gravitas" / "opencode-completions.jsonl", session_id
             ))
     failures = load_failures(session_dir)
+    if any(entry.get("_ledger_corrupt") for entry in failures):
+        reason = "Completion gate: failure ledger contains invalid UTF-8; refusing completion."
+        record_stop_gate_cycle(session_dir, "continue", reason)
+        print(json.dumps({"decision": "continue", "reason": reason}))
+        return
     if any(entry.get("_ledger_corrupt") for entry in failures):
         reason = "Completion gate: failure ledger contains invalid UTF-8; refusing completion."
         record_stop_gate_cycle(session_dir, "continue", reason)

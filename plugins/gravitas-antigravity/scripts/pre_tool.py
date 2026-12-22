@@ -148,14 +148,23 @@ def main():
         return
 
     session_dir = session_dir_for_payload(payload)
+    contract = load_contract(session_dir) if session_dir else {}
     # A subagent's first hook can arrive before its SessionStart handler has
-    # created a contract. Claim the pending spawn here so the child is never
-    # denied merely because initialization raced the first tool call.
-    if session_dir is None or not (session_dir / "contract.json").exists():
+    # claimed the pending spawn, OR SessionStart may have raced ahead of
+    # lastUserInput/transcript and written a provisional bootstrap contract.
+    # Claim the pending spawn here so the child receives its restricted
+    # contract and binds to the parent before its first tool call.
+    if (session_dir is None
+            or not (session_dir / "contract.json").exists()
+            or (contract.get("provisional") is True and not contract.get("parent_session"))):
         claimed = claim_pending_child(payload)
         if claimed is not None:
             session_dir = claimed
-        elif conversation_key(payload) and not has_child_marker(payload):
+        elif (
+            (session_dir is None or not (session_dir / "contract.json").exists())
+            and conversation_key(payload)
+            and not has_child_marker(payload)
+        ):
             # Derive the expected path without creating a directory when the
             # session was removed, so a user-local anchor remains visible.
             anchor_session_dir = session_dir or SESSION_ROOT / conversation_key(payload)
@@ -183,9 +192,31 @@ def main():
         return
     mode = normalize_mode(raw_mode)
 
-    if action.tool == "invoke_subagent" and contract.get("provisional") is True:
-        deny("Delegation is disabled for a provisional root session; create a formal task contract with acceptance criteria and child validators first.")
-        return
+    if action.tool == "invoke_subagent":
+        if "provisional" in contract and type(contract["provisional"]) is not bool:
+            deny("Contract has invalid provisional flag; delegation denied fail-closed.")
+            return
+        if contract.get("provisional") is True:
+            deny(
+                "Delegation is disabled for a provisional root session; create a formal task contract first "
+                "using `gravitas formalize --conversation-id <id> --contract <file>` (or `--contract-json`)."
+            )
+            return
+        delegation_policy = contract.get("delegation_policy")
+        if delegation_policy is not None and delegation_policy not in ("forbidden", "allowed", "required"):
+            deny(f"Invalid delegation_policy {delegation_policy!r}; delegation denied fail-closed.")
+            return
+        if delegation_policy == "forbidden":
+            deny("Delegation is disallowed by contract delegation_policy='forbidden'.")
+            return
+        if contract and not contract.get("parent_session"):
+            criteria = contract.get("acceptance_criteria")
+            if not isinstance(criteria, list) or (not criteria and not contract.get("advisory")):
+                deny(
+                    "Delegation requires a formal task contract with acceptance_criteria; "
+                    "run `gravitas formalize --conversation-id <id> --contract <file>` first."
+                )
+                return
 
     if (session_dir and contract and (action.kind in ("write", "execute", "network")
                                       or action.tool == "invoke_subagent")):
@@ -210,10 +241,14 @@ def main():
             except (OSError, ValueError):
                 modified = []
             if modified:
-                original = envelope.args.get("Subagents", envelope.args.get("subagents"))
-                overwrite = {
-                    "Subagents": json.dumps(modified) if isinstance(original, str) else modified
-                }
+                if "Subagents" in envelope.args or "subagents" in envelope.args:
+                    original = envelope.args.get("Subagents", envelope.args.get("subagents"))
+                    overwrite = {
+                        "Subagents": json.dumps(modified) if isinstance(original, str) else modified
+                    }
+                elif len(modified) == 1 and isinstance(modified[0].get("Prompt"), str):
+                    prompt_key = "Prompt" if "Prompt" in envelope.args or "prompt" not in envelope.args else "prompt"
+                    overwrite = {prompt_key: modified[0]["Prompt"]}
 
     # A native conversation without an initialized contract is deliberately
     # unable to mutate. This prevents one task from inheriting another task's
@@ -243,6 +278,7 @@ def main():
             deny(f"Gravitas evidence ledger is invalid; mutation denied fail-closed ({reason}).")
             return
     reads = load_reads(session_dir) if session_dir else set()
+
     fingerprint = action_fingerprint(envelope.tool, envelope.args)
 
     # A resolution re-arms exactly the latest failure for that fingerprint.
@@ -327,6 +363,7 @@ def main():
         # later hook or user approval prevents execution. It closes the gap
         # where a completed mutation has no PostToolUse event.
         anchor_error = None
+        verify_reason = ""
         try:
             intent = {"source": "write", "file": None, "mutation_phase": "intent"}
             if native_intent is not None:
@@ -339,7 +376,7 @@ def main():
                 kind = "native_file" if action.kind == "write" else "native_shell"
                 intent.update({"mutation_kind": kind, "mutation_id": operation})
             append_evidence(session_dir, intent)
-            valid, _ = verify_with_anchor(session_dir)
+            valid, verify_reason = verify_with_anchor(session_dir)
         except (OSError, ValueError) as error:
             valid = False
             anchor_error = error
@@ -347,7 +384,8 @@ def main():
             if isinstance(anchor_error, ValueError) and "jsonschema" in str(anchor_error):
                 deny("Gravitas hooks require the 'jsonschema' Python package to anchor mutation intent; install jsonschema or make a Python with it available on PATH.")
             else:
-                deny("Gravitas could not anchor mutation intent; denied fail-closed.")
+                detail = f"{type(anchor_error).__name__}: {anchor_error}" if anchor_error else verify_reason
+                deny(f"Gravitas could not anchor mutation intent ({detail}); denied fail-closed.")
             return
     if decision == "allow":
         result: dict[str, object] = {"decision": "allow"}

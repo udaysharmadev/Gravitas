@@ -125,7 +125,8 @@ def main():
         if contract.get("provisional") is True:
             print(json.dumps({"injectSteps": [{"type": "text", "text": (
                 "Gravitas created a provisional contract scoped to this workspace from the user's request. "
-                "You may inspect and edit within that scope. Delegation is disabled until a formal contract is created. "
+                "You may inspect and edit within that scope. Delegation is disabled until a formal contract is created "
+                "with `gravitas formalize --conversation-id <id> --contract <file>` (or `--contract-json`). "
                 "Because no task-specific acceptance criteria or validators were inferred, report completion as UNVERIFIED; "
                 "do not claim that Gravitas verified the task." )}]}))
             return
