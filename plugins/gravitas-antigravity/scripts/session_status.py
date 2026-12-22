@@ -27,7 +27,7 @@ def load_jsonl(path: Path) -> list:
     if not path.exists():
         return []
     entries = []
-    with open(path) as f:
+    with open(path, encoding='utf-8') as f:
         for line in f:
             line = line.strip()
             if line:
@@ -36,6 +36,38 @@ def load_jsonl(path: Path) -> list:
                 except json.JSONDecodeError:
                     pass
     return entries
+
+
+def _normalize_criteria(raw_criteria: list) -> list[tuple[str, str]]:
+    """Return (criterion_id, display_label) pairs for contract criteria."""
+    normalized: list[tuple[str, str]] = []
+    for index, criterion in enumerate(raw_criteria, 1):
+        if isinstance(criterion, dict):
+            identifier = str(criterion.get('id', f'AC-{index:03d}'))
+            statement = criterion.get('statement')
+            label = f'{identifier}: {statement}' if statement else identifier
+        else:
+            identifier = str(criterion)
+            label = identifier
+        normalized.append((identifier, label))
+    return normalized
+
+
+def _passed_criteria(evidence: list) -> set[str]:
+    """Collect criterion ids from PASS evidence entries (current and legacy shapes)."""
+    passed: set[str] = set()
+    for entry in evidence:
+        if not isinstance(entry, dict) or entry.get('verdict') != 'PASS':
+            continue
+        criterion_ids = entry.get('criterion_ids')
+        if isinstance(criterion_ids, list):
+            for criterion_id in criterion_ids:
+                if isinstance(criterion_id, str) and criterion_id:
+                    passed.add(criterion_id)
+        criterion = entry.get('criterion')
+        if isinstance(criterion, str) and criterion:
+            passed.add(criterion)
+    return passed
 
 
 def main():
@@ -51,26 +83,28 @@ def main():
 
     # Load files
     state_path = session_dir / 'state.json'
-    state = json.loads(state_path.read_text()) if state_path.exists() else {}
+    state = json.loads(state_path.read_text(encoding='utf-8')) if state_path.exists() else {}
     contract_path = session_dir / 'contract.json'
-    contract = json.loads(contract_path.read_text()) if contract_path.exists() else {}
+    contract = json.loads(contract_path.read_text(encoding='utf-8')) if contract_path.exists() else {}
     evidence = load_jsonl(session_dir / 'evidence.jsonl')
     failures = load_jsonl(session_dir / 'failures.jsonl')
 
     # Compute coverage
-    all_criteria = contract.get('acceptance_criteria', [])
-    passed = {e['criterion'] for e in evidence if e.get('verdict') == 'PASS'}
-    pending = [c for c in all_criteria if c not in passed]
+    criteria = _normalize_criteria(contract.get('acceptance_criteria', []))
+    passed = _passed_criteria(evidence)
+    satisfied = [cid for cid, _ in criteria if cid in passed]
+    pending = [cid for cid, _ in criteria if cid not in passed]
+    budget = contract.get('budget_profile', contract.get('budget', 'balanced'))
 
     print(f'Session: {session_dir.name}')
     print(f'Mode: {contract.get("mode", "unknown")}')
     print(f'Phase: {state.get("phase", "unknown")}')
-    print(f'Budget: {contract.get("budget", "balanced")}')
+    print(f'Budget: {budget}')
     print()
-    print(f'Acceptance Criteria: {len(passed)}/{len(all_criteria)} satisfied')
-    for c in all_criteria:
-        status = '✅' if c in passed else '⬜'
-        print(f'  {status} {c}')
+    print(f'Acceptance Criteria: {len(satisfied)}/{len(criteria)} satisfied')
+    for cid, label in criteria:
+        status = '[PASS]' if cid in passed else '[PENDING]'
+        print(f'  {status} {label}')
     print()
     if state.get('files_touched'):
         print(f'Files touched: {len(state["files_touched"])}')
