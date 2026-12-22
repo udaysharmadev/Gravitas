@@ -85,6 +85,8 @@ def load_evidence(session_dir: Path) -> list:
     if not evidence_path.exists():
         return []
     evidence = []
+    # Decode legacy Windows bytes for diagnostics; verify_with_anchor below
+    # still reads strictly and blocks completion when the ledger is corrupt.
     with open(evidence_path, encoding="utf-8", errors="replace") as f:
         for line in f:
             line = line.strip()
@@ -511,7 +513,6 @@ def main():
         record_stop_gate_cycle(session_dir, "continue", reason)
         print(json.dumps({"decision": "continue", "reason": reason}))
         return
-
     # Chain integrity comes first: a rewritten/tampered ledger must not gate
     # allow no matter how convincing the verdicts look.
     valid, chain_reason = verify_with_anchor(session_dir)

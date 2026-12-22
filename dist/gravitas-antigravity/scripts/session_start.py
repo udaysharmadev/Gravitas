@@ -6,7 +6,7 @@ starts. Parent sessions without a pending spawn are left untouched: the native
 uninitialized-conversation guard remains fail-closed for them.
 
 Input (stdin): Antigravity SessionStart payload.
-Output (stdout): empty JSON object.
+Output (stdout): empty JSON object or injectSteps with systemMessage.
 """
 from __future__ import annotations
 
@@ -123,13 +123,12 @@ def main():
         except (OSError, ValueError):
             contract = {}
         if contract.get("provisional") is True:
-            message = (
+            print(json.dumps({"injectSteps": [{"systemMessage": {"systemMessage": (
                 "Gravitas created a provisional contract scoped to this workspace from the user's request. "
-                "You may inspect and edit within that scope. Delegation is disabled until a formal contract is created. "
+                "You may inspect and edit within that scope. Delegation is disabled until a formal contract is created "
+                "with `gravitas formalize --conversation-id <id> --contract <file>` (or `--contract-json`). "
                 "Because no task-specific acceptance criteria or validators were inferred, report completion as UNVERIFIED; "
-                "do not claim that Gravitas verified the task."
-            )
-            print(json.dumps({"injectSteps": [{"systemMessage": {"systemMessage": message}}]}))
+                "do not claim that Gravitas verified the task." )}}]}))
             return
     print(json.dumps({}))
 
