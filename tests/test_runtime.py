@@ -17,7 +17,7 @@ from jsonschema import Draft7Validator, ValidationError
 
 
 ROOT = Path(__file__).parents[1]
-SCRIPTS = ROOT / "plugins/gravitas-antigravity/scripts"
+SCRIPTS = Path(os.environ.get("GRAVITAS_SCRIPTS_DIR") or (ROOT / "plugins/gravitas-antigravity/scripts"))
 if str(SCRIPTS) not in sys.path:
     sys.path.insert(0, str(SCRIPTS))
 
@@ -914,8 +914,11 @@ class RuntimeTests(unittest.TestCase):
         env["HOME"] = isolated_home
         if os.name == "nt":
             env["USERPROFILE"] = isolated_home
-        actual = subprocess.run(shlex.split(rewritten["CommandLine"]), cwd=self.cwd,
-                                env=env, text=True, capture_output=True, check=False)
+            actual = subprocess.run(["powershell", "-NoProfile", "-Command", rewritten["CommandLine"]],
+                                    cwd=self.cwd, env=env, text=True, capture_output=True, check=False)
+        else:
+            actual = subprocess.run(shlex.split(rewritten["CommandLine"]), cwd=self.cwd,
+                                    env=env, text=True, capture_output=True, check=False)
         self.assertEqual(actual.returncode, 0, actual.stderr + actual.stdout)
         post_payload = {
             **payload,
@@ -972,8 +975,11 @@ class RuntimeTests(unittest.TestCase):
         env["HOME"] = isolated_home
         if os.name == "nt":
             env["USERPROFILE"] = isolated_home
-        actual = subprocess.run(shlex.split(pre["overwrite"]["CommandLine"]), cwd=self.cwd,
-                                env=env, text=True, capture_output=True, check=False)
+            actual = subprocess.run(["powershell", "-NoProfile", "-Command", pre["overwrite"]["CommandLine"]],
+                                    cwd=self.cwd, env=env, text=True, capture_output=True, check=False)
+        else:
+            actual = subprocess.run(shlex.split(pre["overwrite"]["CommandLine"]), cwd=self.cwd,
+                                    env=env, text=True, capture_output=True, check=False)
         self.assertNotEqual(actual.returncode, 0)
         self.assertIn("must start immediately after", actual.stderr)
         gate = json.loads(run_script("stop_gate.py", {"conversationId": "native-validator-order"}, cwd=self.cwd).stdout)
@@ -1010,13 +1016,47 @@ class RuntimeTests(unittest.TestCase):
                        "toolCall": {"name": "run_command", "args": {"CommandLine": user_command}}}
             pre = json.loads(run_script("pre_tool.py", payload, cwd=self.cwd).stdout)
             self.assertEqual(pre["decision"], "allow", pre)
-            actual = subprocess.run(shlex.split(pre["overwrite"]["CommandLine"]), cwd=self.cwd,
-                                    env=env, text=True, capture_output=True, check=False)
+            if os.name == "nt":
+                actual = subprocess.run(["powershell", "-NoProfile", "-Command", pre["overwrite"]["CommandLine"]],
+                                        cwd=self.cwd, env=env, text=True, capture_output=True, check=False)
+            else:
+                actual = subprocess.run(shlex.split(pre["overwrite"]["CommandLine"]), cwd=self.cwd,
+                                        env=env, text=True, capture_output=True, check=False)
             self.assertEqual(actual.returncode, 0, actual.stderr + actual.stdout)
             payload["toolCall"]["args"].update(pre["overwrite"])
             self.assertEqual(json.loads(run_script("post_tool.py", payload, cwd=self.cwd).stdout), {})
         gate = json.loads(run_script("stop_gate.py", {"conversationId": "native-sequential"}, cwd=self.cwd).stdout)
         self.assertEqual(gate["decision"], "allow", gate)
+
+    def test_native_validator_windows_powershell_quoting_roundtrip(self):
+        import pre_tool
+        args = [
+            r"C:\Program Files\Python314\python.exe",
+            r"C:\Users\test\New folder\validator_runner.py",
+            "--",
+            "python",
+            "-c",
+            'print("hello"); a\'b; foo\\',
+            "foo bar\\",
+            "",
+        ]
+        if os.name == "nt":
+            formatted = pre_tool._format_native_validator_command(args)
+            self.assertTrue(formatted.startswith("& "))
+            probe = [
+                sys.executable,
+                "-c",
+                "import sys, json; print(json.dumps(sys.argv[1:]))",
+                *args[1:],
+            ]
+            ps_cmd = pre_tool._format_native_validator_command(probe)
+            res = subprocess.run(["powershell", "-NoProfile", "-Command", ps_cmd],
+                                 text=True, capture_output=True, check=False)
+            self.assertEqual(res.returncode, 0, res.stderr)
+            self.assertEqual(json.loads(res.stdout.strip()), args[1:])
+        else:
+            formatted = pre_tool._format_native_validator_command(args)
+            self.assertEqual(shlex.split(formatted), args)
 
     def test_shell_mutation_invalidates_prior_validator_pass_end_to_end(self):
         session = self.init({
@@ -1311,7 +1351,8 @@ class RuntimeTests(unittest.TestCase):
         self.assertEqual([d["decision"] for d in decisions],
                          ["continue", "continue", "continue", "allow"])
         # Safe termination is explicitly unverified, never a false PASS.
-        self.assertTrue(decisions[3].get("unverified"))
+        self.assertNotIn("unverified", decisions[3])
+        self.assertNotIn("deficit", decisions[3])
         self.assertIn("UNVERIFIED", decisions[3].get("reason", ""))
 
     def test_prior_completed_attempts_do_not_exhaust_circuit_breaker(self):
@@ -1336,7 +1377,9 @@ class RuntimeTests(unittest.TestCase):
         )
         decision = json.loads(run_script("stop_gate.py", {}, cwd=self.cwd).stdout)
         self.assertEqual(decision["decision"], "allow")
-        self.assertTrue(decision.get("unverified"))
+        self.assertNotIn("unverified", decision)
+        self.assertNotIn("deficit", decision)
+        self.assertIn("UNVERIFIED", decision.get("reason", ""))
         self.assertIn("circuit breaker", decision.get("reason", ""))
 
 

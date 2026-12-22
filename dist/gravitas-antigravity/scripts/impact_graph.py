@@ -36,9 +36,10 @@ def _normalize_changed(root: Path, changed: str) -> str | None:
     return relative if relative is not None and (root / relative).is_file() else None
 
 
-def related_files(root: Path, changed: str) -> dict:
+def related_files(root: Path, changed: str, *, index: dict | None = None) -> dict:
     """Legacy-compatible per-file relations, graph-backed."""
-    index = get_index(root)
+    if index is None:
+        index = get_index(root)
     relative = _normalize_changed(root, changed)
     if relative is None or relative not in index.get("files", {}):
         return {"callers": [], "tests": [], "config": [],
@@ -56,12 +57,18 @@ def related_files(root: Path, changed: str) -> dict:
 
 def build_impact_graph(root: Path, changed_files: list[str]) -> tuple[dict, list[str]]:
     root = root.resolve()
-    graph = {}
+    relatives: list[str] = []
     for changed in sorted(set(changed_files)):
         relative = _relative_changed(root, changed)
-        if relative is None:
-            continue
-        graph[relative] = related_files(root, changed)
+        if relative is not None:
+            relatives.append(relative)
+    if not relatives:
+        return {}, []
+    index = get_index(root)
+    graph = {
+        relative: related_files(root, relative, index=index)
+        for relative in relatives
+    }
     targets = sorted({target for related in graph.values()
                       for target in related["tests"] + related["config"]})
     return graph, targets

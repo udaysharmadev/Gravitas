@@ -123,11 +123,13 @@ def main():
         except (OSError, ValueError):
             contract = {}
         if contract.get("provisional") is True:
-            print(json.dumps({"injectSteps": [{"type": "text", "text": (
+            message = (
                 "Gravitas created a provisional contract scoped to this workspace from the user's request. "
                 "You may inspect and edit within that scope. Delegation is disabled until a formal contract is created. "
                 "Because no task-specific acceptance criteria or validators were inferred, report completion as UNVERIFIED; "
-                "do not claim that Gravitas verified the task." )}]}))
+                "do not claim that Gravitas verified the task."
+            )
+            print(json.dumps({"injectSteps": [{"systemMessage": {"systemMessage": message}}]}))
             return
     print(json.dumps({}))
 

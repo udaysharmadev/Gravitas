@@ -15,6 +15,7 @@ Output (stdout): JSON with decision: allow|deny|force_ask and an optional reason
 from __future__ import annotations
 import json
 import os
+import re
 import secrets
 import shlex
 import sys
@@ -94,6 +95,22 @@ def deny(reason: str):
     print(json.dumps({"decision": "deny", "reason": reason}))
 
 
+def _ps5_native_arg(value: str) -> str:
+    """Quote one argv item for Windows PowerShell 5.1 passing to a native executable."""
+    if value == "":
+        return "'\"\"'"
+    escaped = re.sub(r'(\\*)"', lambda match: match.group(1) * 2 + r'\"', value)
+    if any(char.isspace() for char in escaped):
+        escaped = re.sub(r'(\\*)$', lambda match: match.group(1) * 2, escaped)
+    return "'" + escaped.replace("'", "''") + "'"
+
+
+def _format_native_validator_command(launch: list[str]) -> str:
+    if os.name == "nt":
+        return "& " + " ".join(_ps5_native_arg(part) for part in launch)
+    return shlex.join(launch)
+
+
 def native_validator_request(command: object) -> dict | None:
     """Parse the explicit native-validator form; never execute shell syntax."""
     if not isinstance(command, str):
@@ -148,14 +165,22 @@ def main():
         return
 
     session_dir = session_dir_for_payload(payload)
+    contract = load_contract(session_dir) if session_dir else {}
     # A subagent's first hook can arrive before its SessionStart handler has
     # created a contract. Claim the pending spawn here so the child is never
     # denied merely because initialization raced the first tool call.
-    if session_dir is None or not (session_dir / "contract.json").exists():
+    if (session_dir is None
+            or not (session_dir / "contract.json").exists()
+            or (contract.get("provisional") is True and not contract.get("parent_session"))):
         claimed = claim_pending_child(payload)
         if claimed is not None:
             session_dir = claimed
-        elif conversation_key(payload) and not has_child_marker(payload):
+            contract = load_contract(session_dir)
+        elif (
+            (session_dir is None or not (session_dir / "contract.json").exists())
+            and conversation_key(payload)
+            and not has_child_marker(payload)
+        ):
             # Derive the expected path without creating a directory when the
             # session was removed, so a user-local anchor remains visible.
             anchor_session_dir = session_dir or SESSION_ROOT / conversation_key(payload)
@@ -174,9 +199,9 @@ def main():
                 try:
                     bootstrap_root_session(payload)
                     session_dir = session_dir_for_payload(payload)
+                    contract = load_contract(session_dir) if session_dir else {}
                 except (OSError, ValueError):
                     pass
-    contract = load_contract(session_dir) if session_dir else {}
     raw_mode = contract.get("mode", "implement")
     if raw_mode not in MODES and raw_mode not in MODE_ALIASES:
         deny(f"Unknown contract mode {raw_mode!r}; denied fail-closed.")
@@ -210,10 +235,15 @@ def main():
             except (OSError, ValueError):
                 modified = []
             if modified:
-                original = envelope.args.get("Subagents", envelope.args.get("subagents"))
-                overwrite = {
-                    "Subagents": json.dumps(modified) if isinstance(original, str) else modified
-                }
+                if "Subagents" in envelope.args or "subagents" in envelope.args:
+                    key = "Subagents" if "Subagents" in envelope.args else "subagents"
+                    original = envelope.args[key]
+                    overwrite = {key: json.dumps(modified) if isinstance(original, str) else modified}
+                else:
+                    prompt_key = "Prompt" if "Prompt" in envelope.args or "prompt" not in envelope.args else "prompt"
+                    prompt_value = modified[0].get("Prompt", modified[0].get("prompt", ""))
+                    if isinstance(prompt_value, str) and prompt_value:
+                        overwrite = {prompt_key: prompt_value}
 
     # A native conversation without an initialized contract is deliberately
     # unable to mutate. This prevents one task from inheriting another task's
@@ -307,7 +337,7 @@ def main():
                     raise ValueError("native validator has an invalid asynchronous wait")
                 wait_ms = max(wait_ms, 310_000)
                 launch.extend(["--", *native_request["command"]])
-                rewritten = shlex.join(launch)
+                rewritten = _format_native_validator_command(launch)
                 rewritten_args = {**envelope.args, "CommandLine": rewritten,
                                   "WaitMsBeforeAsync": wait_ms, "RunPersistent": False}
                 native_intent = {"mutation_kind": "native_validator", "mutation_id": token,
