@@ -146,7 +146,7 @@ def load_task(path):
         import yaml
     except ImportError as error:
         raise RuntimeError("PyYAML is required: pip install -r benchmarks/runner/requirements.txt") from error
-    task = yaml.safe_load(Path(path).read_text())
+    task = yaml.safe_load(Path(path).read_text(encoding="utf-8"))
     if not isinstance(task, dict) or not task.get("task_id") or not task.get("success_criteria"):
         raise RuntimeError(f"Invalid task file: {path}")
     return task
@@ -157,7 +157,7 @@ def load_manifest():
         import yaml
     except ImportError as error:
         raise RuntimeError("PyYAML is required: pip install -r benchmarks/runner/requirements.txt") from error
-    return yaml.safe_load((ROOT / "benchmarks" / "manifest.yaml").read_text())
+    return yaml.safe_load((ROOT / "benchmarks" / "manifest.yaml").read_text(encoding="utf-8"))
 
 
 def result_path(path):
@@ -190,7 +190,7 @@ def main():
     episode = build_episode(task, args.model, args.configuration, response, tokens, time.monotonic() - start, error)
     output = result_path(args.output)
     output.parent.mkdir(parents=True, exist_ok=True)
-    output.write_text(json.dumps(episode, indent=2) + "\n")
+    output.write_text(json.dumps(episode, indent=2) + "\n", encoding="utf-8")
     print(f"Wrote {output}")
     return 0 if not error else 2
 

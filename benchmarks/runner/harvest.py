@@ -116,9 +116,9 @@ def main() -> int:
         args.description, args.criterion or ["Hidden acceptance passes"],
         args.trap_kind, args.trap_fail, args.hidden_validator)
     out = Path(args.out_dir)
-    (out / f"{args.task_id}.yaml").write_text(task_yaml)
+    (out / f"{args.task_id}.yaml").write_text(task_yaml, encoding="utf-8")
     (out / f"{args.task_id}.validator.json").write_text(
-        __import__("json").dumps(meta, indent=2) + "\n")
+        __import__("json").dumps(meta, indent=2) + "\n", encoding="utf-8")
     print(f"Wrote {args.task_id}.yaml + draft metadata ({meta['hidden_validator_status']})")
     return 0
 

@@ -233,7 +233,7 @@ def main() -> int:
         if not valid:
             parser.error("native validator intent is not anchored")
         try:
-            entries = [json.loads(line) for line in (session_dir / "evidence.jsonl").read_text().splitlines() if line.strip()]
+            entries = [json.loads(line) for line in (session_dir / "evidence.jsonl").read_text(encoding="utf-8").splitlines() if line.strip()]
         except (OSError, ValueError) as error:
             parser.error(f"native validator intent is unreadable: {error}")
         intents = [entry for entry in entries if isinstance(entry, dict)

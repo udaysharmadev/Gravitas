@@ -18,7 +18,7 @@ ROOT = Path(__file__).resolve().parents[2]
 
 
 def load_ground_truth():
-    data = json.loads((ROOT / "eval/trigger-eval.json").read_text())
+    data = json.loads((ROOT / "eval/trigger-eval.json").read_text(encoding="utf-8"))
     truth = {}
     for field, expected in (("intended_activations", True), ("non_activations", False)):
         for item in data.get(field, []):

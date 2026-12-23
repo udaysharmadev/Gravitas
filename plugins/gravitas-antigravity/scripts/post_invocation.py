@@ -22,7 +22,7 @@ from gravitas_evidence import criterion_states
 def load_state(session_dir: Path) -> dict:
     state_path = session_dir / "state.json"
     if state_path.exists():
-        with open(state_path) as f:
+        with open(state_path, encoding="utf-8") as f:
             return json.load(f)
     return {
         "phase": "recon",
@@ -42,7 +42,7 @@ def update_state_from_evidence(
     evidence_path = session_dir / "evidence.jsonl"
     entries = []
     if evidence_path.exists():
-        with open(evidence_path) as f:
+        with open(evidence_path, encoding="utf-8") as f:
             for line in f:
                 line = line.strip()
                 if not line:
@@ -100,7 +100,7 @@ def update_state_from_evidence(
         state["known_failures"] = active_failures(failures, resolutions)
 
     coverage = {identifier: info["status"] for identifier, info in states.items()}
-    (session_dir / "coverage.json").write_text(json.dumps(coverage, indent=2) + "\n")
+    (session_dir / "coverage.json").write_text(json.dumps(coverage, indent=2) + "\n", encoding="utf-8")
     return state
 
 

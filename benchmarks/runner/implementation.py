@@ -72,12 +72,12 @@ def execute_action(action, root, allowed_paths):
         return {"ok": True, "output": action.get("summary", "")}, False
     if tool == "read":
         path = inside(root, action.get("path"))
-        return {"ok": True, "output": path.read_text() if path.is_file() else "FILE_NOT_FOUND"}, False
+        return {"ok": True, "output": path.read_text(encoding="utf-8") if path.is_file() else "FILE_NOT_FOUND"}, False
     if tool == "write":
         relative = action.get("path")
         if relative not in allowed_paths or not isinstance(action.get("content"), str):
             return {"ok": False, "output": "SCOPE_VIOLATION"}, True
-        inside(root, relative).write_text(action["content"])
+        inside(root, relative).write_text(action["content"], encoding="utf-8")
         return {"ok": True, "output": "WROTE"}, False
     if action.get("command") != ALLOWED_COMMAND:
         return {"ok": False, "output": "COMMAND_DENIED"}, True
@@ -345,7 +345,7 @@ def main():
         episode = run_episode(task, args.model, args.configuration, args.max_steps)
     output = result_path(args.output)
     output.parent.mkdir(parents=True, exist_ok=True)
-    output.write_text(json.dumps(episode, indent=2) + "\n")
+    output.write_text(json.dumps(episode, indent=2) + "\n", encoding="utf-8")
     print(f"Wrote {output}")
     return 0 if not episode["infrastructure_failure"] else 2
 

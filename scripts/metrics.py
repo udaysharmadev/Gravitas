@@ -59,7 +59,7 @@ def measure_complexity(code: str) -> dict[str, Any]:
 
 def analyze_file(file_path: str) -> dict[str, Any]:
     """Analyze a single file."""
-    with open(file_path) as f:
+    with open(file_path, encoding="utf-8") as f:
         code = f.read()
 
     metrics = measure_complexity(code)
@@ -164,7 +164,7 @@ def main():
     # Save to file
     output_file = Path("benchmarks/results/metrics_report.md")
     output_file.parent.mkdir(parents=True, exist_ok=True)
-    with open(output_file, "w") as f:
+    with open(output_file, "w", encoding="utf-8") as f:
         f.write(report)
 
     print(f"\nReport saved to: {output_file}")
