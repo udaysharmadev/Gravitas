@@ -75,7 +75,7 @@ class VerificationWorkflowTests(unittest.TestCase):
                 self.assertIn("scripts/check_built_package.py", step["run"])
 
         macos = document["jobs"]["macos-package-install"]
-        self.assertEqual(macos["runs-on"], "macos-15")
+        self.assertEqual(macos["runs-on"], "macos-15-intel")
         setup_python = next(step for step in macos["steps"] if step.get("uses") == "actions/setup-python@v5")
         self.assertEqual(setup_python["with"]["python-version"], "3.14")
 
