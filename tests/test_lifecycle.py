@@ -14,7 +14,9 @@ import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).parents[1]
-SCRIPTS = Path(os.environ.get("GRAVITAS_SCRIPTS_DIR") or (ROOT / "plugins" / "gravitas-antigravity" / "scripts"))
+SCRIPTS = Path(
+    os.environ.get("GRAVITAS_SCRIPTS_DIR") or ROOT / "plugins" / "gravitas-antigravity" / "scripts"
+).expanduser().resolve()
 MALFORMED_FIXTURE = ROOT / "tests" / "fixtures" / "antigravity" / "malformed.json"
 UNINITIALIZED_FIXTURE = ROOT / "tests" / "fixtures" / "lifecycle" / "uninitialized-session.json"
 if str(SCRIPTS) not in sys.path:

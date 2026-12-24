@@ -17,7 +17,9 @@ from jsonschema import Draft7Validator, ValidationError
 
 
 ROOT = Path(__file__).parents[1]
-SCRIPTS = Path(os.environ.get("GRAVITAS_SCRIPTS_DIR") or (ROOT / "plugins/gravitas-antigravity/scripts"))
+SCRIPTS = Path(
+    os.environ.get("GRAVITAS_SCRIPTS_DIR") or ROOT / "plugins" / "gravitas-antigravity" / "scripts"
+).expanduser().resolve()
 if str(SCRIPTS) not in sys.path:
     sys.path.insert(0, str(SCRIPTS))
 
