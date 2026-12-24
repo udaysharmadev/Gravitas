@@ -1,45 +1,63 @@
-"""Antigravity native plugin runtime compatibility tests.
+"""Check the checkout's Antigravity hook and subagent contracts.
 
-Verifies the installed Windows Antigravity plugin scripts under
-~/.gemini/config/plugins/gravitas-native/scripts against the documented
-Antigravity protojson hook contracts (SessionStart, PreToolUse, Stop) and
-top-level invoke_subagent payload schemas.
+Set GRAVITAS_SCRIPTS_DIR to test a specific installation instead.
 """
 from __future__ import annotations
 
-import importlib.util
 import json
 import os
 import subprocess
 import sys
 import tempfile
 import unittest
+from contextlib import ExitStack, contextmanager
 from pathlib import Path
 from unittest.mock import patch
 
-INSTALLED_SCRIPTS = Path(
-    os.environ.get("GRAVITAS_SCRIPTS_DIR")
-    or (Path.home() / ".gemini" / "config" / "plugins" / "gravitas-native" / "scripts")
-)
-if INSTALLED_SCRIPTS.is_dir() and str(INSTALLED_SCRIPTS) not in sys.path:
-    sys.path.insert(0, str(INSTALLED_SCRIPTS))
+CHECKOUT_SCRIPTS = Path(__file__).resolve().parents[1] / "plugins" / "gravitas-antigravity" / "scripts"
 
 
-def _load_installed_module(name: str):
-    if str(INSTALLED_SCRIPTS) in sys.path:
-        sys.path.remove(str(INSTALLED_SCRIPTS))
-    sys.path.insert(0, str(INSTALLED_SCRIPTS))
-    existing = sys.modules.get(name)
-    target = (INSTALLED_SCRIPTS / f"{name}.py").resolve()
-    if existing is not None and getattr(existing, "__file__", None):
-        if Path(existing.__file__).resolve() == target:
-            return existing
-    spec = importlib.util.spec_from_file_location(name, target)
-    assert spec is not None and spec.loader is not None
-    module = importlib.util.module_from_spec(spec)
-    sys.modules[name] = module
-    spec.loader.exec_module(module)
-    return module
+def _scripts_dir() -> Path:
+    # Resolve before subprocesses switch to their temporary workspaces.
+    return Path(os.environ.get("GRAVITAS_SCRIPTS_DIR") or CHECKOUT_SCRIPTS).expanduser().resolve()
+
+
+SCRIPTS = _scripts_dir()
+
+
+@contextmanager
+def _plugin_imports(directory: Path):
+    # Hook scripts use bare sibling imports. Isolate those names from other suites.
+    names = {path.stem for path in directory.glob("*.py")}
+    saved = {name: sys.modules.pop(name) for name in names if name in sys.modules}
+    with patch.object(sys, "path", [str(directory), *sys.path]):
+        try:
+            yield
+        finally:
+            for name in names:
+                sys.modules.pop(name, None)
+            sys.modules.update(saved)
+
+
+class PluginDiscoveryTests(unittest.TestCase):
+    def test_checkout_default_and_relative_override(self):
+        with patch.dict(os.environ, {"GRAVITAS_SCRIPTS_DIR": ""}):
+            self.assertEqual(_scripts_dir(), CHECKOUT_SCRIPTS.resolve())
+            os.environ["GRAVITAS_SCRIPTS_DIR"] = "plugin/scripts"
+            self.assertEqual(_scripts_dir(), (Path.cwd() / "plugin/scripts").resolve())
+
+    def test_plugin_imports_restore_cached_modules_and_search_path(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            scripts = Path(tmp)
+            (scripts / "session_context.py").write_text("version = 2", encoding="utf-8")
+            original_path = sys.path.copy()
+            cached = object()
+            with patch.dict(sys.modules, {"session_context": cached}):
+                with _plugin_imports(scripts):
+                    import session_context
+                    self.assertEqual(session_context.version, 2)
+                self.assertIs(sys.modules["session_context"], cached)
+                self.assertEqual(sys.path, original_path)
 
 
 def validate_session_start_response(output: object) -> None:
@@ -99,7 +117,7 @@ def run_plugin_script(name: str, raw_stdin: str, cwd: Path, *, home_root: Path) 
     if os.name == "nt":
         env["USERPROFILE"] = isolated_home
     return subprocess.run(
-        [sys.executable, str(INSTALLED_SCRIPTS / name)],
+        [sys.executable, str(SCRIPTS / name)],
         input=raw_stdin,
         text=True,
         capture_output=True,
@@ -116,7 +134,7 @@ def run_plugin_cli(name: str, *args: str, cwd: Path, home_root: Path) -> subproc
     if os.name == "nt":
         env["USERPROFILE"] = isolated_home
     return subprocess.run(
-        [sys.executable, str(INSTALLED_SCRIPTS / name), *args],
+        [sys.executable, str(SCRIPTS / name), *args],
         text=True,
         capture_output=True,
         cwd=cwd,
@@ -125,8 +143,15 @@ def run_plugin_cli(name: str, *args: str, cwd: Path, home_root: Path) -> subproc
     )
 
 
-@unittest.skipUnless(INSTALLED_SCRIPTS.is_dir(), "Installed gravitas-native plugin not present")
 class NativePluginCompatTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        if not SCRIPTS.is_dir():
+            raise FileNotFoundError(f"Missing native plugin scripts directory: {SCRIPTS}")
+        stack = ExitStack()
+        cls.addClassCleanup(stack.close)
+        stack.enter_context(_plugin_imports(SCRIPTS))
+
     def _init_formal_session(self, workspace: Path, conv_id: str, task_id: str, contract: dict) -> Path:
         res = run_plugin_cli(
             "init_session.py",
@@ -291,7 +316,7 @@ class NativePluginCompatTests(unittest.TestCase):
             self.assertEqual(allowed, {"decision": "allow"})
 
     def test_malformed_child_session_payload_creates_no_false_evidence(self):
-        child_session = _load_installed_module("child_session")
+        import child_session
 
         malformed_cases = [
             None,
@@ -346,7 +371,7 @@ class NativePluginCompatTests(unittest.TestCase):
             self.assertFalse(parent_state.get("child_sessions"))
 
     def test_valid_top_level_child_session_payload_and_registration(self):
-        child_session = _load_installed_module("child_session")
+        import child_session
 
         args = {
             "TypeName": "investigator",
@@ -616,8 +641,8 @@ class NativePluginCompatTests(unittest.TestCase):
             self.assertEqual(parent_stop_ok, {"decision": "allow"})
 
     def test_build_impact_graph_and_repo_index_avoid_redundant_rebuilds(self):
-        gravitas_repo = _load_installed_module("gravitas_repo")
-        impact_graph = _load_installed_module("impact_graph")
+        import gravitas_repo
+        import impact_graph
 
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp) / "repo"
