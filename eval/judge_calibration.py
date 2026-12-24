@@ -41,7 +41,7 @@ def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--samples", required=True)
     args = parser.parse_args()
-    samples = [json.loads(line) for line in Path(args.samples).read_text().splitlines() if line.strip()]
+    samples = [json.loads(line) for line in Path(args.samples).read_text(encoding="utf-8").splitlines() if line.strip()]
     print(json.dumps(calibrate(samples), indent=2))
     return 0
 

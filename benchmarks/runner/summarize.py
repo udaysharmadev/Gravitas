@@ -71,10 +71,10 @@ def main():
     parser.add_argument("--episodes", required=True)
     parser.add_argument("--output")
     args = parser.parse_args()
-    episodes = [json.loads(path.read_text()) for path in sorted(Path(args.episodes).glob("*.json"))]
+    episodes = [json.loads(path.read_text(encoding="utf-8")) for path in sorted(Path(args.episodes).glob("*.json"))]
     result = json.dumps(summarize(episodes), indent=2)
     if args.output:
-        Path(args.output).write_text(result + "\n")
+        Path(args.output).write_text(result + "\n", encoding="utf-8")
     else:
         print(result)
 

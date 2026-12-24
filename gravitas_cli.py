@@ -1230,7 +1230,7 @@ def cmd_explain(args: argparse.Namespace) -> int:
     summary = summarize_session(session_dir)
     contract_path = session_dir / "contract.json"
     try:
-        contract = json.loads(contract_path.read_text()) if contract_path.exists() else {}
+        contract = json.loads(contract_path.read_text(encoding="utf-8")) if contract_path.exists() else {}
     except json.JSONDecodeError:
         contract = {}
     states = summary.get("acceptance_criteria", {})

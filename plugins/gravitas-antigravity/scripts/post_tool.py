@@ -47,7 +47,7 @@ def action_fingerprint(tool_name: str, tool_input: dict) -> str:
 
 def append_jsonl(path: Path, entry: dict):
     path.parent.mkdir(parents=True, exist_ok=True)
-    with open(path, "a") as f:
+    with open(path, "a", encoding="utf-8") as f:
         f.write(json.dumps(entry) + "\n")
 
 
@@ -186,7 +186,7 @@ def main():
             valid, _ = verify_with_anchor(session_dir)
             if valid:
                 try:
-                    entries = [json.loads(line) for line in (session_dir / "evidence.jsonl").read_text().splitlines() if line.strip()]
+                    entries = [json.loads(line) for line in (session_dir / "evidence.jsonl").read_text(encoding="utf-8").splitlines() if line.strip()]
                 except (OSError, ValueError):
                     entries = []
                 intents = [entry for entry in entries if isinstance(entry, dict)
