@@ -16,14 +16,15 @@ Capability levels, weakest to strongest:
 - ``destructive``: deletes, overwrites blindly, touches infrastructure, or
   exfiltrates (network upload, cloud/infra CLIs).
 
-Shell classification is tokenizer-based (shlex + operator scan), not a
-denylist regex: unparsable input fails closed to ``mutation`` at minimum.
+Shell classification is tokenizer-based (quoted word + operator scan), not
+a denylist regex: unparsable input fails closed to ``mutation`` at minimum.
+Quoted separators and redirection operators are ordinary text; quoted
+redirection targets are resolved with quotes removed.
 """
 from __future__ import annotations
 
 import os
 import re
-import shlex
 import sys
 import unicodedata
 from dataclasses import dataclass, field
@@ -166,12 +167,248 @@ _GIT_EXEC_CONFIG = ("external", "pager", "command", "fsmonitor", "editor", "help
 DESTRUCTIVE_GIT = frozenset({"reset", "clean", "checkout", "restore", "rm"})
 
 _SUBSTITUTION = re.compile(r"\$\(|`[^`]*`|[<>]\(")
-_REDIRECT = re.compile(r"(?<![-=<])(?:(?:>>?|&>>?)(?![(=>])(?:\s|$|&[\d-]|[^\s|&;()<>=])|<(?![<(=>])\s*[^\s|&;()<>=])")
-_PIPE = re.compile(r"\|")
+
+#: Characters that end an unquoted word while reading a redirect target.
+_REDIRECT_WORD_TERMINATORS = " \t\r\n;&|<>()"
 
 
-def _basename(argv0: str) -> str:
+def _shell_posix(windows: bool | None = None) -> bool:
+    """Whether POSIX quoting/escape rules apply (host default unless simulated)."""
+    return os.name != "nt" if windows is None else not windows
+
+
+def _basename(argv0: str, *, windows: bool | None = None) -> str:
+    """Executable name without a directory prefix (and without a Windows suffix)."""
+    if os.name == "nt" if windows is None else windows:
+        value = argv0.rsplit("\\", 1)[-1].rsplit("/", 1)[-1]
+        for suffix in (".exe", ".cmd", ".bat", ".com"):
+            if value.lower().endswith(suffix) and len(value) > len(suffix):
+                return value[:-len(suffix)]
+        return value
     return argv0.rsplit("/", 1)[-1]
+
+
+def _scan_quote(text: str, start: int, *, posix: bool) -> tuple[int, bool]:
+    """Return (end_index, closed) for the quoted span starting at ``text[start]``."""
+    quote = text[start]
+    index = start + 1
+    while index < len(text):
+        char = text[index]
+        if quote == '"' and posix and char == "\\" and index + 1 < len(text):
+            index += 2
+            continue
+        if char == quote:
+            return index + 1, True
+        index += 1
+    return len(text), False
+
+
+def _append_quoted(word: list, text: str, start: int, *, posix: bool) -> tuple[int, bool]:
+    """Append the unescaped content of a quoted span to ``word``.
+
+    POSIX double quotes honor backslash escapes for ``$``, backtick, ``"``,
+    ``\\`` and line continuation; single quotes are literal. Under Windows
+    semantics backslash is a literal path separator and quotes only group.
+    """
+    quote = text[start]
+    index = start + 1
+    while index < len(text):
+        char = text[index]
+        if quote == '"':
+            if posix and char == "\\" and index + 1 < len(text):
+                escaped = text[index + 1]
+                if escaped in '$`"\\':
+                    word.append(escaped)
+                elif escaped != "\n":
+                    word.append("\\")
+                    word.append(escaped)
+                index += 2
+                continue
+            if char == '"':
+                return index + 1, True
+            word.append(char)
+            index += 1
+            continue
+        if char == "'":
+            return index + 1, True
+        word.append(char)
+        index += 1
+    return len(text), False
+
+
+def _read_shell_word(text: str, start: int, *, posix: bool,
+                     terminators: str, strict: bool = True) -> tuple[str, int]:
+    """Read one word from ``start`` until an unquoted terminator."""
+    word: list = []
+    index = start
+    while index < len(text):
+        char = text[index]
+        if char in terminators:
+            break
+        if char in ("'", '"'):
+            index, closed = _append_quoted(word, text, index, posix=posix)
+            if not closed and strict:
+                raise ValueError("unterminated quote in shell command")
+            continue
+        if posix and char == "\\":
+            if index + 1 >= len(text):
+                if strict:
+                    raise ValueError("unterminated escape in shell command")
+                word.append(char)
+                index += 1
+                continue
+            word.append(text[index + 1])
+            index += 2
+            continue
+        word.append(char)
+        index += 1
+    return "".join(word), index
+
+
+def _shell_words(segment: str, *, posix: bool) -> list[str]:
+    """Split one shell segment into argv words, honoring quotes and escapes."""
+    words: list = []
+    index = 0
+    while index < len(segment):
+        while index < len(segment) and segment[index].isspace():
+            index += 1
+        if index >= len(segment):
+            break
+        word, index = _read_shell_word(segment, index, posix=posix,
+                                       terminators=" \t\r\n")
+        words.append(word)
+    return words
+
+
+def split_shell_words(command: str, *, windows: bool | None = None) -> list[str]:
+    """Split a command line into words using host quoting rules.
+
+    POSIX rules match ``shlex.split(posix=True)`` for quoting and escapes;
+    under Windows semantics backslashes stay path separators. Raises
+    ``ValueError`` on unterminated quotes or a dangling POSIX escape.
+    """
+    return _shell_words(command, posix=_shell_posix(windows))
+
+
+def _split_shell_segments(text: str, *, posix: bool) -> tuple[list[str], bool]:
+    """Split on unquoted command separators, keeping redirections assembled.
+
+    Returns (segments, pipeline_seen). Quoted separators and operators are
+    ordinary text: ``grep "a|b" f`` is one segment and not a pipeline.
+    """
+    segments: list = []
+    buffer: list = []
+    pipeline = False
+    index = 0
+    while index < len(text):
+        char = text[index]
+        if char in ("'", '"'):
+            end, _ = _scan_quote(text, index, posix=posix)
+            buffer.append(text[index:end])
+            index = end
+            continue
+        if posix and char == "\\" and index + 1 < len(text):
+            buffer.append(text[index:index + 2])
+            index += 2
+            continue
+        previous = text[index - 1] if index else ""
+        following = text[index + 1] if index + 1 < len(text) else ""
+        if char in ";\r\n":
+            segments.append("".join(buffer))
+            buffer = []
+        elif char == "&":
+            # Keep &>, &>>, >& and <& operators intact; bare & is a separator.
+            if following == ">" or previous in (">", "<"):
+                buffer.append(char)
+            else:
+                segments.append("".join(buffer))
+                buffer = []
+        elif char == "|":
+            if previous == ">":
+                buffer.append(char)  # >| clobber redirection
+            else:
+                pipeline = True
+                segments.append("".join(buffer))
+                buffer = []
+        else:
+            buffer.append(char)
+        index += 1
+    segments.append("".join(buffer))
+    return [segment for segment in segments if segment.strip()], pipeline
+
+
+def _redirect_target(text: str, start: int, *, posix: bool) -> tuple[str, int]:
+    """Read the target word after a redirection operator, or ("", index)."""
+    index = start
+    while index < len(text) and text[index] in " \t\r\n":
+        index += 1
+    if index >= len(text) or text[index] == "&":
+        return "", index
+    return _read_shell_word(text, index, posix=posix,
+                            terminators=_REDIRECT_WORD_TERMINATORS, strict=False)
+
+
+def _scan_redirections(text: str, *, posix: bool) -> tuple[bool, list]:
+    """Return (operator_seen, file_targets) for unquoted shell redirections.
+
+    Quoted operators are ordinary text. A quoted or escaped target is returned
+    with quotes removed, so ``echo x > "my dir/out.txt"`` yields the real path
+    instead of truncating at the space. Descriptor duplications (``2>&1``,
+    ``<&0``) and heredocs/herestrings have no file target.
+    """
+    detected = False
+    targets: list = []
+    index = 0
+    while index < len(text):
+        char = text[index]
+        if char in ("'", '"'):
+            index, _ = _scan_quote(text, index, posix=posix)
+            continue
+        if posix and char == "\\" and index + 1 < len(text):
+            index += 2
+            continue
+        following = text[index + 1] if index + 1 < len(text) else ""
+        if char == "&" and following == ">":
+            detected = True
+            operator_end = index + 2
+            if operator_end < len(text) and text[operator_end] == ">":
+                operator_end += 1
+            target, index = _redirect_target(text, operator_end, posix=posix)
+            if target:
+                targets.append(target)
+            continue
+        if char == ">":
+            detected = True
+            if following == "&":
+                # >& duplicates a descriptor for digits/-, otherwise redirects both.
+                target, index = _redirect_target(text, index + 2, posix=posix)
+                if target and not (target.isdigit() or target == "-"):
+                    targets.append(target)
+                continue
+            operator_end = index + 1
+            if following in (">", "|"):
+                operator_end += 1  # >> append or >| clobber redirection
+            target, index = _redirect_target(text, operator_end, posix=posix)
+            if target:
+                targets.append(target)
+            continue
+        if char == "<":
+            if following in ("<", "("):
+                index += 2  # heredoc/herestring or process substitution
+                continue
+            detected = True
+            if following == "&":
+                _, index = _redirect_target(text, index + 2, posix=posix)
+                continue
+            operator_end = index + 1
+            if following == ">":
+                operator_end += 1  # <> read-write redirection
+            target, index = _redirect_target(text, operator_end, posix=posix)
+            if target:
+                targets.append(target)
+            continue
+        index += 1
+    return detected, targets
 
 
 #: Environment variables that can run code, inject libraries, or alter binary execution.
@@ -307,7 +544,8 @@ def _strip_wrapper_flags(wrapper: str, argv: list) -> list:
     return argv
 
 
-def _strip_wrappers(argv: list, dangerous: list[str] | None = None, info: dict | None = None) -> list:
+def _strip_wrappers(argv: list, dangerous: list[str] | None = None, info: dict | None = None,
+                    *, windows: bool | None = None) -> list:
     """Remove env assignments and wrapper commands so `env rm x` etc. dispatch on the real binary."""
     argv = list(argv)
     wrapper_seen = False
@@ -320,7 +558,7 @@ def _strip_wrappers(argv: list, dangerous: list[str] | None = None, info: dict |
                     dangerous.append(name)
             argv = argv[1:]
             continue
-        w = _basename(head)
+        w = _basename(head, windows=windows)
         if w in _WRAPPERS:
             wrapper_seen = True
             argv = argv[1:]
@@ -491,7 +729,7 @@ def _is_sed_inplace(arg: str) -> bool:
     return False
 
 
-def _operand_paths(segment: str) -> list[str]:
+def _operand_paths(segment: str, *, windows: bool | None = None) -> list[str]:
     """Extract enumerable file operands (tee targets, dd of=).
 
     Heuristic and incomplete by design: code-execution side effects
@@ -499,12 +737,12 @@ def _operand_paths(segment: str) -> list[str]:
     by capability level, not scope.
     """
     try:
-        argv = shlex.split(segment, posix=True)
+        argv = _shell_words(segment, posix=_shell_posix(windows))
     except ValueError:
         return []
     if not argv:
         return []
-    binary = _basename(argv[0])
+    binary = _basename(argv[0], windows=windows)
     rest = argv[1:]
     if binary == "tee":
         return [arg for arg in rest if not arg.startswith("-") and arg not in ("--",)]
@@ -535,24 +773,25 @@ def _operand_paths(segment: str) -> list[str]:
     return []
 
 
-def classify_shell_segment(segment: str, _depth: int = 0) -> dict:
+def classify_shell_segment(segment: str, _depth: int = 0, *, windows: bool | None = None) -> dict:
     """Classify one pipeline segment (no top-level | ; &)."""
+    posix = _shell_posix(windows)
     try:
-        argv = shlex.split(segment, posix=True)
+        argv = _shell_words(segment, posix=posix)
     except ValueError:
         return {"mutation": "mutation", "reason": "unparsable shell segment fails closed"}
     if not argv:
         return {"mutation": "none", "reason": "empty segment"}
     dangerous_vars: list[str] = []
     info: dict = {}
-    argv = _strip_wrappers(argv, dangerous=dangerous_vars, info=info)
+    argv = _strip_wrappers(argv, dangerous=dangerous_vars, info=info, windows=windows)
     if not argv:
         return {"mutation": "mutation", "reason": "wrapper-only segment fails closed"}
     if info.get("unknown_wrapper_flag"):
         flag = info["unknown_wrapper_flag"]
         return {"mutation": "destructive", "executable": flag, "argv": argv,
                 "reason": f"unrecognized wrapper flag {flag!r} fails closed to destructive"}
-    result = _classify_shell_segment_binary(argv, segment, _depth=_depth)
+    result = _classify_shell_segment_binary(argv, segment, _depth=_depth, windows=windows)
     if dangerous_vars and LEVELS.index(result["mutation"]) < LEVELS.index("mutation"):
         result["mutation"] = "mutation"
         var_names = ", ".join(dict.fromkeys(dangerous_vars))
@@ -562,8 +801,9 @@ def classify_shell_segment(segment: str, _depth: int = 0) -> dict:
     return result
 
 
-def _classify_shell_segment_binary(argv: list, segment: str, _depth: int = 0) -> dict:
-    binary = _basename(argv[0])
+def _classify_shell_segment_binary(argv: list, segment: str, _depth: int = 0,
+                                   *, windows: bool | None = None) -> dict:
+    binary = _basename(argv[0], windows=windows)
     rest = argv[1:]
 
     if binary in DESTRUCTIVE_BINARIES:
@@ -646,7 +886,7 @@ def _classify_shell_segment_binary(argv: list, segment: str, _depth: int = 0) ->
         tail = [a for a in rest if not a.startswith("-") and a != "--"]
         if tail:
             # Classify the trailing command with the same machinery.
-            inner_result = classify_shell_segment(" ".join(tail), _depth=_depth + 1)
+            inner_result = classify_shell_segment(" ".join(tail), _depth=_depth + 1, windows=windows)
             level = inner_result["mutation"]
             if LEVELS.index(level) < LEVELS.index("mutation"):
                 level = "mutation"
@@ -678,7 +918,7 @@ def _classify_shell_segment_binary(argv: list, segment: str, _depth: int = 0) ->
             inner_reason = f"{binary} {rest[0]} executes arbitrary code"
             if payload and _depth < 2:
                 try:
-                    inner = classify_shell(payload, _depth=_depth + 1)
+                    inner = classify_shell(payload, _depth=_depth + 1, windows=windows)
                     if LEVELS.index(inner["mutation"]) > LEVELS.index(inner_level):
                         inner_level = inner["mutation"]
                         inner_reason += f" (inner: {inner['reason']})"
@@ -745,14 +985,15 @@ def _classify_shell_segment_binary(argv: list, segment: str, _depth: int = 0) ->
             "reason": f"unknown executable {binary!r} fails closed"}
 
 
-def classify_shell(command: str, _depth: int = 0) -> dict:
+def classify_shell(command: str, _depth: int = 0, *, windows: bool | None = None) -> dict:
     """Classify a full shell command line. Worst segment wins."""
+    posix = _shell_posix(windows)
     text = command.strip()
     if not text:
         return {"mutation": "none", "reason": "empty command"}
     if _depth > 2:
         return {"mutation": "mutation", "reason": "nested shell depth fails closed"}
-    segments = [seg for seg in re.split(r"[;&|\r\n]+", text) if seg.strip()]
+    segments, pipeline = _split_shell_segments(text, posix=posix)
     worst = "none"
     reasons = []
     executable = ""
@@ -764,32 +1005,32 @@ def classify_shell(command: str, _depth: int = 0) -> dict:
         # outer segments may still be destructive (e.g. curl $(id)).
         worst = "mutation"
         reasons.append("command substitution executes nested code")
-    if _PIPE.search(text):
+    if pipeline:
         worst = "mutation"
         reasons.append("pipeline moves data between processes")
-    if _REDIRECT.search(text):
+    redirected, redirect_targets = _scan_redirections(text, posix=posix)
+    if redirected:
         worst = "mutation"
         reasons.append("redirection writes outside argv")
-        for match in re.finditer(r"(?:>>?|&>>?|<)\s*([^\s;&|]+)", text):
-            target = match.group(1)
-            if not target.startswith("&") and target not in paths:
+        for target in redirect_targets:
+            if target not in paths:
                 paths.append(target)
     for segment in segments:
-        operand_paths = _operand_paths(segment)
+        operand_paths = _operand_paths(segment, windows=windows)
         for operand in operand_paths:
             if operand not in paths:
                 paths.append(operand)
         try:
-            seg_argv = _strip_wrappers(shlex.split(segment, posix=True))
+            seg_argv = _strip_wrappers(_shell_words(segment, posix=posix), windows=windows)
         except ValueError:
             seg_argv = []
-        if seg_argv and _basename(seg_argv[0]) == "git":
+        if seg_argv and _basename(seg_argv[0], windows=windows) == "git":
             _, git_dirs = _strip_git_globals(seg_argv[1:])
             for operand in git_dirs:
                 if operand not in paths:
                     paths.append(operand)
     for segment in segments:
-        result = classify_shell_segment(segment)
+        result = classify_shell_segment(segment, windows=windows)
         if LEVELS.index(result["mutation"]) > LEVELS.index(worst):
             worst = result["mutation"]
             executable = result.get("executable", "")

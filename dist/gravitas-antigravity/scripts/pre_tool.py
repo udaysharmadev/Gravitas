@@ -22,7 +22,7 @@ import sys
 from pathlib import Path
 from hook_runtime import ensure_jsonschema_runtime
 
-from gravitas_action import antigravity_envelope, canonical_path, workspace_roots
+from gravitas_action import antigravity_envelope, canonical_path, split_shell_words, workspace_roots
 from child_session import (
     claim_pending_child,
     has_child_marker,
@@ -111,17 +111,20 @@ def _format_native_validator_command(launch: list[str]) -> str:
     return shlex.join(launch)
 
 
-def native_validator_request(command: object) -> dict | None:
+def native_validator_request(command: object, *, windows: bool | None = None) -> dict | None:
     """Parse the explicit native-validator form; never execute shell syntax."""
     if not isinstance(command, str):
         return None
     try:
-        args = shlex.split(command)
+        args = split_shell_words(command, windows=windows)
     except ValueError:
         if "--native" in command:
             raise ValueError("invalid native validator command")
         return None
-    if args[:3] != ["gravitas", "validator", "--native"]:
+    if len(args) < 3:
+        return None
+    head = args[0].replace("\\", "/").rsplit("/", 1)[-1].lower()
+    if head not in ("gravitas", "gravitas.exe", "gravitas.cmd", "gravitas.bat") or args[1:3] != ["validator", "--native"]:
         return None
     args = args[3:]
     if "--" not in args:
