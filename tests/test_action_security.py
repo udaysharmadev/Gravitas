@@ -223,6 +223,76 @@ class ClassifierHardeningTests(unittest.TestCase):
             with self.subTest(command=command):
                 self.assertEqual(classify_shell(command)["mutation"], "none", command)
 
+    def test_quoted_operators_and_separators_are_ordinary_text(self):
+        for command in (
+            'grep -E "foo|bar" file.txt',
+            "rg 'foo|bar' src",
+            'grep "a; b" file.txt',
+            'echo "a && b"',
+            'echo "a || b"',
+            'echo "a > b"',
+            "ls 'dir > name'",
+            'git log --grep="fix|bug"',
+        ):
+            with self.subTest(command=command):
+                result = classify_shell(command)
+                self.assertEqual(result["mutation"], "none", command)
+                self.assertEqual(result["paths"], [], command)
+
+    def test_quoted_redirection_targets_are_extracted_whole(self):
+        for command, expected in (
+            ('echo hi > "out file.txt"', ["out file.txt"]),
+            ("echo hi > 'out file.txt'", ["out file.txt"]),
+            ('echo hi >> "my dir/out.txt"', ["my dir/out.txt"]),
+            ('cat < "in file.txt"', ["in file.txt"]),
+            ('echo hi > "my dir"/out.txt', ["my dir/out.txt"]),
+        ):
+            with self.subTest(command=command):
+                result = classify_shell(command)
+                self.assertEqual(result["paths"], expected, command)
+                self.assertEqual(result["mutation"], "mutation", command)
+
+    def test_redirect_operators_without_quotes_still_extract_targets(self):
+        for command, expected in (
+            ("echo hi >& out.txt", ["out.txt"]),
+            ("echo hi >| out.txt", ["out.txt"]),
+            ("echo hi &> out.txt", ["out.txt"]),
+            ("echo hi &>> out.txt", ["out.txt"]),
+            ("echo hi 2>&1", []),
+            ("echo hi >&2", []),
+            ("cat <<EOF > out.txt", ["out.txt"]),
+        ):
+            with self.subTest(command=command):
+                result = classify_shell(command)
+                self.assertEqual(result["mutation"], "mutation", command)
+                self.assertEqual(result["paths"], expected, command)
+
+    def test_unterminated_quote_in_redirect_target_fails_closed(self):
+        for command in ('echo hi > "out file.txt', "echo hi > 'out file.txt"):
+            with self.subTest(command=command):
+                self.assertEqual(classify_shell(command)["mutation"], "mutation", command)
+
+    def test_posix_backslash_is_an_escape_not_a_separator(self):
+        self.assertEqual(classify_shell(r"echo hi > out\ file.txt", windows=False)["paths"],
+                         ["out file.txt"])
+        escaped = classify_shell(r"tee out\file.txt", windows=False)
+        self.assertEqual(escaped["paths"], ["outfile.txt"])
+        self.assertEqual(classify_shell(r"C:\Program Files\Git\bin\rm.exe", windows=False)["mutation"],
+                         "mutation")
+
+    def test_windows_backslash_paths_are_preserved(self):
+        tee = classify_shell(r"tee C:\repo\src\out.txt", windows=True)
+        self.assertEqual(tee["paths"], [r"C:\repo\src\out.txt"])
+        self.assertEqual(tee["mutation"], "destructive")
+        git = classify_shell(r"git -C C:\repo status", windows=True)
+        self.assertIn(r"C:\repo", git["paths"])
+        self.assertEqual(git["mutation"], "none")
+        redirect = classify_shell(r'echo hi > "C:\My Dir\out.txt"', windows=True)
+        self.assertEqual(redirect["paths"], [r"C:\My Dir\out.txt"])
+        rm = classify_shell(r'"C:\Program Files\Git\bin\rm.exe" -rf C:\repo', windows=True)
+        self.assertEqual(rm["mutation"], "destructive")
+        self.assertEqual(rm["executable"], "rm")
+
 
 class ShellScopeTests(unittest.TestCase):
     def test_stray_redirect_denied_in_implement(self):
@@ -287,6 +357,40 @@ class ShellScopeTests(unittest.TestCase):
                           "args": {"CommandLine": "echo x > secrets/key.py"}}},
             cwd=cwd)
         self.assertEqual(json.loads(shell.stdout)["decision"], "deny")
+        for step, command in enumerate(('echo x > "secrets/confidential notes.txt"',
+                                        "echo x > 'secrets/my notes.txt'"), start=4):
+            quoted = test_runtime.run_script(
+                "pre_tool.py",
+                {"conversationId": "c1", "stepIdx": step,
+                 "toolCall": {"name": "run_command",
+                              "args": {"CommandLine": command}}},
+                cwd=cwd)
+            self.assertEqual(json.loads(quoted.stdout)["decision"], "deny", quoted.stdout)
+            self.assertIn("Forbidden scope", json.loads(quoted.stdout)["reason"])
+
+    def test_quoted_redirect_with_space_obeys_scope(self):
+        allowed = decide('echo hi > "src/out file.txt"', allowed_scope=["src"],
+                         roots=[Path("/repo")])
+        self.assertEqual(allowed[0], "allow")
+        stray = decide('echo hi > "tests/out file.txt"', allowed_scope=["src"],
+                       roots=[Path("/repo")])
+        self.assertEqual(stray[0], "deny")
+        self.assertIn("Scope violation", stray[1])
+        forbidden = decide('echo x > "secrets/confidential notes.txt"',
+                           allowed_scope=["."], forbidden_scope=["secrets"], roots=[Path("/repo")])
+        self.assertEqual(forbidden[0], "deny")
+        self.assertIn("Forbidden scope", forbidden[1])
+        single = decide("echo x > 'secrets/my notes.txt'", allowed_scope=["."],
+                        forbidden_scope=["secrets"], roots=[Path("/repo")])
+        self.assertEqual(single[0], "deny")
+        self.assertIn("Forbidden scope", single[1])
+
+    def test_quoted_pipe_query_allowed_in_read_only_mode(self):
+        action = normalize("run_command", {"CommandLine": 'grep -E "foo|bar" file.txt'})
+        decision, reason = evaluate_action(
+            action, mode="plan", allowed_scope=[], reads=set(),
+            failed_fingerprints=set(), roots=[Path("/repo")], fingerprint="x")
+        self.assertEqual(decision, "allow", reason)
 
     def test_guard_enforces_forbidden_scope(self):
         temp = tempfile.TemporaryDirectory()
