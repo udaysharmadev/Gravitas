@@ -111,7 +111,7 @@ class SessionFormalisationTests(unittest.TestCase):
             payload, session_dir, start_json = self._bootstrap(project_ws, "space-conv", home_root=root)
 
             # Hook diagnostic uses absolute --workspace and --session-dir paths.
-            notice = start_json["injectSteps"][0]["text"]
+            notice = start_json["injectSteps"][0]["systemMessage"]["systemMessage"]
             self.assertIn(f'--workspace "{project_ws.resolve()}"', notice)
             self.assertIn(f'--session-dir "{session_dir.resolve()}"', notice)
 

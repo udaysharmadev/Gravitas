@@ -109,7 +109,7 @@ class DelegationGovernanceTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             ws = Path(td)
             payload, session_dir, start_json = self._bootstrap(ws, "prov-actionable")
-            notice = start_json["injectSteps"][0]["text"]
+            notice = start_json["injectSteps"][0]["systemMessage"]["systemMessage"]
             self.assertIn("gravitas formalize", notice)
             self.assertIn("init_session.py", notice)
             rel_session_dir = str(session_dir.relative_to(ws))
