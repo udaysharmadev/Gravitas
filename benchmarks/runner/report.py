@@ -25,7 +25,8 @@ DISCLOSURES = [
     "Publication requires at least 30 distinct tasks with 5 valid paired runs per task, explicit repository provenance, and matched model/task/evaluator revisions.",
     "Provenance checks validate declarations and pairing, not artifact authenticity; independent review of raw evidence is still required.",
     "All rates carry Wilson 95% confidence intervals; continuous metrics report median and p90.",
-    "Tokens-per-solve and time-to-first-PASS use solved valid episodes only; first-PASS time requires an offset-aware start and validator evidence timestamps.",
+    "Median/p90 solved-run tokens use solved episodes only; amortized tokens and seconds per success include failed valid attempts and require complete measurement coverage.",
+    "First-PASS time requires an offset-aware start and validator evidence timestamps.",
     "Failure fingerprints use episode rates: repeated exact tool+args, a write within 3 actions of a failed tool result with no intervening read, and a completion claim with no PASS validator evidence.",
     "All-pairs comparisons are descriptive; exact model, host, and harness revisions are shown and publication gates remain in force.",
 ]
@@ -176,8 +177,8 @@ def _configuration_table(identities):
 
 def _efficiency_table(summary):
     rows = [
-        "| Configuration | solved-token n | median tokens / solve | p90 tokens / solve | first-PASS n | median seconds to first PASS | p90 seconds to first PASS |",
-        "|---|---:|---:|---:|---:|---:|---:|",
+        "| Configuration | solved-token n | median solved tokens | p90 solved tokens | first-PASS n | median seconds to first PASS | p90 seconds to first PASS | token coverage | duration coverage | tokens / success | seconds / success |",
+        "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
     ]
     for config, metrics in summary.items():
         rows.append("| " + " | ".join([
@@ -186,6 +187,9 @@ def _efficiency_table(summary):
             str(metrics.get("time_to_first_pass_n", 0)),
             _display(metrics.get("median_time_to_first_pass_seconds")),
             _display(metrics.get("p90_time_to_first_pass_seconds")),
+            f"{metrics.get('token_cost_n', 0)}/{metrics.get('runs', 0)}",
+            f"{metrics.get('duration_cost_n', 0)}/{metrics.get('runs', 0)}",
+            _display(metrics.get("tokens_per_success")), _display(metrics.get("seconds_per_success")),
         ]) + " |")
     return rows
 
@@ -254,6 +258,7 @@ def write_summary_csv(summary, path, identities=None):
         "median_duration_seconds", "p90_duration_seconds",
         "model", "effort", "model_revision", "host_revision", "harness_revision",
         "tokens_per_solve_n", "median_tokens_per_solve", "p90_tokens_per_solve",
+        "token_cost_n", "duration_cost_n", "tokens_per_success", "seconds_per_success",
         "time_to_first_pass_n", "median_time_to_first_pass_seconds", "p90_time_to_first_pass_seconds",
         "exact_repeat_rate", "exact_repeat_ci95_low", "exact_repeat_ci95_high", "exact_repeat_n",
         "tool_output_ignored_rate", "tool_output_ignored_ci95_low", "tool_output_ignored_ci95_high",
@@ -297,6 +302,8 @@ def write_summary_csv(summary, path, identities=None):
                 "tokens_per_solve_n": metrics.get("tokens_per_solve_n", 0),
                 "median_tokens_per_solve": metrics.get("median_tokens_per_solve") if metrics.get("median_tokens_per_solve") is not None else "",
                 "p90_tokens_per_solve": metrics.get("p90_tokens_per_solve") if metrics.get("p90_tokens_per_solve") is not None else "",
+                **{key: metrics.get(key) if metrics.get(key) is not None else "" for key in
+                   ("token_cost_n", "duration_cost_n", "tokens_per_success", "seconds_per_success")},
                 "time_to_first_pass_n": metrics.get("time_to_first_pass_n", 0),
                 "median_time_to_first_pass_seconds": metrics.get("median_time_to_first_pass_seconds") if metrics.get("median_time_to_first_pass_seconds") is not None else "",
                 "p90_time_to_first_pass_seconds": metrics.get("p90_time_to_first_pass_seconds") if metrics.get("p90_time_to_first_pass_seconds") is not None else "",

@@ -14,6 +14,8 @@ from pathlib import Path
 
 AGENTS_START = "<!-- GRAVITAS-OPENCODE-START"
 AGENTS_END = "GRAVITAS-OPENCODE-END -->"
+CLAUDE_START = "<!-- GRAVITAS-CLAUDE-START"
+CLAUDE_END = "GRAVITAS-CLAUDE-END -->"
 
 
 def _check_targets(root: Path, trees: list[tuple[Path, Path]], paths: list[Path]) -> str | None:
@@ -41,7 +43,25 @@ def detect_hosts(root: Path) -> list[str]:
         hosts.append("opencode")
     if (root / ".agents").is_dir() or (root / "AGENTS.md").exists():
         hosts.append("antigravity")
+    if (root / ".claude").is_dir() or (root / "CLAUDE.md").exists():
+        hosts.append("claude-code")
     return hosts
+
+
+def detect_stack_skills(root: Path) -> list[str]:
+    """Detect language-specific Gravitas skills from project root markers."""
+    root = Path(root)
+    skills = []
+    if ((root / "pyproject.toml").exists() or (root / "setup.py").exists()
+            or (root / "requirements.txt").exists()):
+        skills.append("gravitas-python")
+    if (root / "package.json").exists() or (root / "tsconfig.json").exists():
+        skills.append("gravitas-typescript")
+    if (root / "Cargo.toml").exists():
+        skills.append("gravitas-rust")
+    if (root / "go.mod").exists():
+        skills.append("gravitas-go")
+    return skills
 
 
 def detect_ecosystem(root: Path) -> dict:
@@ -99,20 +119,25 @@ def _merge_json(target: Path, fragment: dict, installed: list, skipped: list,
         skipped.append(str(target))
 
 
-def _ensure_agents_block(agents_md: Path, snippet: str, installed: list, skipped: list) -> bool:
-    if agents_md.exists():
-        text = agents_md.read_text(encoding="utf-8")
-        if AGENTS_START in text:
-            skipped.append(str(agents_md))
+def _ensure_marked_block(target_md: Path, snippet: str, start_marker: str,
+                         installed: list, skipped: list) -> bool:
+    if target_md.exists():
+        text = target_md.read_text(encoding="utf-8")
+        if start_marker in text:
+            skipped.append(str(target_md))
             return False
         text = text.rstrip("\n") + "\n\n" + snippet
         created = False
     else:
         text = "# Project Instructions\n\n" + snippet
         created = True
-    agents_md.write_text(text, encoding="utf-8")
-    installed.append(str(agents_md))
+    target_md.write_text(text, encoding="utf-8")
+    installed.append(str(target_md))
     return created
+
+
+def _ensure_agents_block(agents_md: Path, snippet: str, installed: list, skipped: list) -> bool:
+    return _ensure_marked_block(agents_md, snippet, AGENTS_START, installed, skipped)
 
 
 def opencode_plugin_api(version: str | None) -> str:
@@ -236,6 +261,7 @@ def init_opencode(root: Path, *, profile: str = "balanced", source_root: Path,
     return {"ok": True, "host": "opencode", "profile": profile,
             "plugin_api": plugin_api,
             "root": str(root), "installed": installed, "skipped": skipped,
+            "detected_stack_skills": detect_stack_skills(root),
             "managed_files": [str(root / "AGENTS.md")] if owns_agents else [],
             "detected_validators": [v["id"] for v in ecosystem["validators"]],
             "detected_ci": ecosystem["ci"], "warnings": warnings}
@@ -247,14 +273,109 @@ def init_antigravity(root: Path, *, source_root: Path) -> dict:
     source_root = Path(source_root).resolve()
     installed: list[str] = []
     skipped: list[str] = []
+    stack_skills = detect_stack_skills(root)
     trees = [(source_root / "skills" / skill, root / ".agents" / "skills" / skill)
-             for skill in ("gravitas", "gravitas-highstakes")]
+             for skill in ("gravitas", "gravitas-highstakes", *stack_skills)]
     error = _check_targets(root, trees, [])
     if error:
         return {"ok": False, "error": error, "installed": [], "skipped": []}
-    for skill in ("gravitas", "gravitas-highstakes"):
+    for skill in ("gravitas", "gravitas-highstakes", *stack_skills):
         _copy_tree(source_root / "skills" / skill, root / ".agents" / "skills" / skill,
                    installed, skipped)
     return {"ok": True, "host": "antigravity", "root": str(root),
             "installed": installed, "skipped": skipped,
+            "detected_stack_skills": stack_skills,
             "next": "agy plugin install <path-to>/dist/gravitas-antigravity"}
+
+
+def _claude_settings(target: Path, fragment: dict) -> tuple[dict, bool]:
+    """Add hook groups without replacing existing Claude settings or hooks."""
+    current = json.loads(target.read_text(encoding="utf-8")) if target.exists() else {}
+    if not isinstance(current, dict) or not isinstance(current.get("hooks", {}), dict):
+        raise ValueError("Claude settings and hooks must be JSON objects")
+    hooks = current.setdefault("hooks", {})
+    changed = False
+    for event, groups in fragment["hooks"].items():
+        existing = hooks.setdefault(event, [])
+        if not isinstance(existing, list):
+            raise ValueError(f"Claude {event} hooks must be a list")
+        old_phase = {"PreToolUse": "pre_tool", "PostToolUse": "post_tool"}.get(event)
+        old_hook = {"type": "command", "command": f"gravitas guard --phase {old_phase}"}
+        for group in list(existing):
+            if (old_phase and isinstance(group, dict)
+                    and group.get("matcher") == "Bash|Edit|Write|MultiEdit"
+                    and isinstance(group.get("hooks"), list) and old_hook in group["hooks"]):
+                group["hooks"].remove(old_hook)
+                if not group["hooks"]:
+                    existing.remove(group)
+                changed = True
+        for group in groups:
+            if group not in existing:
+                existing.append(group)
+                changed = True
+    return current, changed
+
+
+def init_claude_code(root: Path, *, source_root: Path) -> dict:
+    """Install Claude Code skills, hook settings, and CLAUDE.md block."""
+    root = Path(root).resolve()
+    source_root = Path(source_root).resolve()
+    adapter = source_root / "adapters" / "claude-code"
+    installed: list[str] = []
+    skipped: list[str] = []
+    warnings: list[str] = []
+
+    for required in (adapter / "settings-snippet.json", adapter / "CLAUDE-snippet.md",
+                     adapter / "contract-template.json"):
+        if not required.exists():
+            return {"ok": False, "error": f"adapter template missing: {required.name}",
+                    "installed": [], "skipped": [], "warnings": []}
+
+    try:
+        settings_fragment = json.loads((adapter / "settings-snippet.json").read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as error:
+        return {"ok": False, "error": f"settings-snippet.json unreadable: {error}",
+                "installed": [], "skipped": [], "warnings": []}
+
+    stack_skills = detect_stack_skills(root)
+    trees = [(source_root / "skills" / skill, root / ".claude" / "skills" / skill)
+             for skill in ("gravitas", "gravitas-highstakes", *stack_skills)]
+    error = _check_targets(root, trees, [root / name for name in (
+        ".claude/settings.json", "CLAUDE.md", ".gravitas/claude-code-contract.json")])
+    if error:
+        return {"ok": False, "error": error, "installed": [], "skipped": [], "warnings": []}
+    settings = root / ".claude" / "settings.json"
+    try:
+        settings_data, settings_changed = _claude_settings(settings, settings_fragment)
+    except (OSError, ValueError) as error:
+        return {"ok": False, "error": f"Claude settings left untouched: {error}",
+                "installed": [], "skipped": [], "warnings": []}
+    for skill in ("gravitas", "gravitas-highstakes", *stack_skills):
+        skill_src = source_root / "skills" / skill
+        if not skill_src.is_dir():
+            warnings.append(f"skill source missing: {skill_src}; skipped")
+            continue
+        _copy_tree(skill_src, root / ".claude" / "skills" / skill, installed, skipped)
+
+    if settings_changed or not settings.exists():
+        settings.parent.mkdir(parents=True, exist_ok=True)
+        settings.write_text(json.dumps(settings_data, indent=2) + "\n", encoding="utf-8")
+        installed.append(str(settings))
+    else:
+        skipped.append(str(settings))
+    contract = root / ".gravitas" / "claude-code-contract.json"
+    if contract.exists():
+        skipped.append(str(contract))
+    else:
+        contract.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(adapter / "contract-template.json", contract)
+        installed.append(str(contract))
+    snippet = (adapter / "CLAUDE-snippet.md").read_text(encoding="utf-8")
+    _ensure_marked_block(root / "CLAUDE.md", snippet, CLAUDE_START, installed, skipped)
+
+    ecosystem = detect_ecosystem(root)
+    return {"ok": True, "host": "claude-code", "root": str(root),
+            "installed": installed, "skipped": skipped,
+            "detected_stack_skills": stack_skills,
+            "detected_validators": [v["id"] for v in ecosystem["validators"]],
+            "detected_ci": ecosystem["ci"], "warnings": warnings}

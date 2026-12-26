@@ -40,6 +40,11 @@ source install of GRAVITAS. A separate virtual environment avoids conflicts.
 - Validator evidence carries current command, contract, and source-snapshot
   bindings. Older PASS records remain in their ledgers but must be rerun to
   satisfy the current completion gate.
+- New Claude Code installations and detected Go/Rust skills record ownership
+  for project upgrade and uninstall. Existing untracked files are preserved.
+  Review `gravitas upgrade --root <project>` or
+  `gravitas uninstall --root <project>` before adding `--apply`. Shared
+  settings, instructions and task contracts remain project-owned.
 
 ## Updating existing session data
 

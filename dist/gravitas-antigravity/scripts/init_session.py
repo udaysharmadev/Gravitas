@@ -395,7 +395,7 @@ def main():
                 'acceptance_criteria': [],
                 'budget': 'balanced'
             }
-    except (OSError, json.JSONDecodeError) as error:
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as error:
         parser.error(f"could not load contract: {error}")
 
     if args.formalize:

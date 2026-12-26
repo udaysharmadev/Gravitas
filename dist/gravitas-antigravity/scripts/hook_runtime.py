@@ -10,7 +10,7 @@ from pathlib import Path
 
 
 def _configure_utf8_stdio() -> None:
-    """Ensure hook stdio uses UTF-8 on Windows instead of the legacy ANSI code page."""
+    """Use UTF-8 for the host protocol even on Windows code-page consoles."""
     for stream in (sys.stdin, sys.stdout, sys.stderr):
         if stream is not None and hasattr(stream, "reconfigure"):
             try:

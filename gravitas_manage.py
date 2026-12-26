@@ -9,7 +9,7 @@ import tempfile
 from pathlib import Path, PurePosixPath
 
 MANIFEST = ".gravitas/managed-files.json"
-SKILLS = ("gravitas", "gravitas-highstakes")
+SKILLS = ("gravitas", "gravitas-highstakes", "gravitas-go", "gravitas-rust")
 
 
 def digest(data: bytes) -> str:
@@ -33,7 +33,10 @@ def source_for(relative: str, api: str, kind: str = "template") -> str | None:
     parts = PurePosixPath(relative).parts
     if relative == "AGENTS.md" and kind == "instructions":
         return "adapters/opencode/AGENTS-snippet.md"
-    if len(parts) >= 4 and parts[:2] == (".agents", "skills") and parts[2] in SKILLS:
+    if kind != "template":
+        return None
+    if (len(parts) >= 4 and parts[0] in (".agents", ".claude")
+            and parts[1] == "skills" and parts[2] in SKILLS):
         return "/".join(("skills", *parts[2:]))
     if len(parts) == 3 and parts[:2] == (".opencode", "agents") and parts[2].endswith(".md"):
         return "adapters/opencode/agents/" + parts[2]

@@ -94,6 +94,62 @@ terminated at its own deadline.
 | Session isolation | per-conversation | per-workspace contract |
 | Guard dependency | none (in-process) | python3 + `gravitas` on PATH |
 
+## Claude Code (hook adapter)
+
+Run `gravitas init --host claude-code --root <project>` with `gravitas` on
+`PATH`. The initializer preserves existing settings and adds PreToolUse and
+PostToolUse hooks in `.claude/settings.json`. It creates
+`.gravitas/claude-code-contract.json` with an initial workspace-wide write
+scope. Narrow that scope and select the appropriate mode for each task.
+Go and Rust skills are installed when the corresponding project markers exist.
+
+The adapter checks Read, Edit, Write, MultiEdit and Bash requests. Successful
+reads are bound to the session and file hash, so a changed file must be read
+again before another edit. Bash uses the shared command classifier, whose
+ability to enumerate side effects is limited. Other Claude tools are outside
+this adapter's matcher. The adapter does not provide an automatic completion
+gate. Local CLI fixtures and the loopback probe below cover hook payloads.
+
+## Host capability matrix
+
+The following is a source review dated 2026-12-21. Host features describe
+documented integration surfaces. Gravitas capabilities describe what this
+repository actually ships. A documented hook does not establish live behavior.
+
+| Capability | Antigravity | OpenCode | Claude Code | Gemini CLI | Codex |
+|---|---|---|---|---|---|
+| Portable skills | `.agents/skills/` | `.agents/skills/` | `.claude/skills/` | `.gemini/skills/` or `.agents/skills/` | `.agents/skills/` |
+| Gravitas integration | Native plugin | Plugin shim | Project initializer and hooks | Portable skills only | Portable skills only |
+| Before / after tools | Native hooks | Shim hooks | `PreToolUse` / `PostToolUse` | `BeforeTool` / `AfterTool` | `PreToolUse` / `PostToolUse` |
+| Session identity | Conversation ID | Session and call IDs | Adapter uses session ID | Session hooks and payload | Session hooks and payload |
+| Context injection | Native session hooks | Manual | Host supports it, adapter unwired | `SessionStart` additional context | `SessionStart` additional context |
+| Compaction recovery | Session state and resume | Manual | Host hooks, adapter unwired | `PreCompress` advisory | `PreCompact` / `PostCompact`, unwired |
+| Permission decisions | Native allow / deny / ask | Shim allow / deny | Adapter deny or ask; host rules apply | BeforeTool can deny | PreToolUse can block; non-managed hooks require trust |
+| Automatic completion gate | Native Stop hook | Manual verification | Manual verification; host has Stop | Manual verification; host has AfterAgent | Manual verification; host has Stop |
+
+On 2026-12-21, Claude Code 2.1.316 ran in a disposable project against a
+loopback mock API. The host denied an edit before a read, recorded the read,
+then allowed and recorded the edit in the same session. Reproduce on POSIX
+with the checkout's Python dependencies and Claude Code installed.
+
+```bash
+python scripts/probe_claude_hooks.py
+```
+
+The probe uses a dummy key and an isolated home. It exercises one scripted
+trajectory without a model provider. Real model behavior and other host
+versions remain unverified. Gemini CLI and Codex have no Gravitas native
+adapter in this checkout. Host permissions, unsupported tools, hook startup
+failures and user interrupts can limit enforcement. Verify the installed host
+version and trust settings before relying on hooks.
+
+Sources for the host surfaces are the [Claude skills](https://code.claude.com/docs/en/skills)
+and [hooks guide](https://code.claude.com/docs/en/hooks-guide),
+[Gemini skills](https://geminicli.com/docs/cli/skills/) and
+[hooks reference](https://geminicli.com/docs/hooks/reference/), and
+[Codex skills](https://learn.chatgpt.com/docs/build-skills) and
+[hooks reference](https://learn.chatgpt.com/docs/hooks).
+
 ## Generic Agent Skills
 
 Without native enforcement, the skill still works: invariants,

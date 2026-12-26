@@ -17,7 +17,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from child_session import claim_pending_child, has_child_marker
-from evidence_chain import LockAcquisitionError, atomic_write_text, file_lock
+from evidence_chain import LockAcquisitionError, archive_stale_anchor, atomic_write_text, file_lock
 from session_context import conversation_key, enter_workspace, session_dir_for_payload
 
 
@@ -55,6 +55,10 @@ def bootstrap_root_session(payload: dict) -> None:
     with file_lock(session_dir / ".state.lock"):
         if (session_dir / "contract.json").exists():
             return
+        try:
+            archive_stale_anchor(session_dir)
+        except OSError:
+            pass
         now = datetime.now(timezone.utc).isoformat()
         contract = {
             "mode": "implement",

@@ -33,6 +33,7 @@ from evidence_chain import (
     LockAcquisitionError,
     active_failures,
     append_evidence,
+    anchor_path,
     file_sha256,
     load_failures,
     native_operation_id,
@@ -49,7 +50,12 @@ from gravitas_policy import (
     normalize,
     normalize_mode,
 )
-from session_context import conversation_key, enter_workspace, session_dir_for_payload
+from session_context import (
+    SESSION_ROOT,
+    conversation_key,
+    enter_workspace,
+    session_dir_for_payload,
+)
 from session_start import bootstrap_root_session
 
 
@@ -76,7 +82,7 @@ def load_reads(session_dir: Path) -> set:
             if line:
                 try:
                     entry = json.loads(line)
-                    if entry.get("source") == "read" and isinstance(entry.get("file"), str):
+                    if isinstance(entry, dict) and entry.get("source") == "read" and isinstance(entry.get("file"), str):
                         recorded_hash = entry.get("file_sha256")
                         if isinstance(recorded_hash, str):
                             recorded_reads[entry["file"]] = recorded_hash
@@ -171,18 +177,30 @@ def main():
         if claimed is not None:
             session_dir = claimed
         elif (
-            conversation_key(payload)
+            (session_dir is None or not (session_dir / "contract.json").exists())
+            and conversation_key(payload)
             and not has_child_marker(payload)
-            and os.environ.get("GRAVITAS_STRICT_UNINITIALIZED") != "1"
         ):
-            # A conversation that started before Gravitas was installed/enabled
-            # never received a SessionStart hook. Bootstrap a workspace-bounded
-            # provisional contract on demand instead of forcing a new session.
-            try:
-                bootstrap_root_session(payload)
-                session_dir = session_dir_for_payload(payload)
-            except (OSError, ValueError):
-                pass
+            # Derive the expected path without creating a directory when the
+            # session was removed, so a user-local anchor remains visible.
+            anchor_session_dir = session_dir or SESSION_ROOT / conversation_key(payload)
+            has_prior_anchor = anchor_path(anchor_session_dir).exists()
+            if has_prior_anchor:
+                # A surviving user-local anchor proves this conversation key
+                # had a prior lifecycle. PreToolUse cannot rotate it or
+                # recreate a missing contract; only a new SessionStart may.
+                if action.kind != "read":
+                    deny("Gravitas found a prior session anchor without its workspace contract; mutation denied fail-closed.")
+                    return
+            elif os.environ.get("GRAVITAS_STRICT_UNINITIALIZED") != "1":
+                # A conversation that started before Gravitas was installed/enabled
+                # never received a SessionStart hook. Bootstrap a workspace-bounded
+                # provisional contract on demand instead of forcing a new session.
+                try:
+                    bootstrap_root_session(payload)
+                    session_dir = session_dir_for_payload(payload)
+                except (OSError, ValueError):
+                    pass
     if contract_error is None:
         try:
             contract = load_contract(session_dir) if session_dir else {}
@@ -315,23 +333,17 @@ def main():
             return
 
     failures = load_failures(session_dir) if session_dir else []
-    reads = load_reads(session_dir) if session_dir else set()
-
-    # Never let a damaged historical ledger authorize a mutation. Read-only
-    # tools remain available so the session can be inspected and repaired.
     mutating = (action.kind in ("write", "network")
                 or (action.kind == "execute" and action.mutation != "none"))
-    if mutating and any(
-        isinstance(entry, dict) and entry.get("_ledger_corrupt") is True
-        for entry in failures
-    ):
+    if mutating and any(entry.get("_ledger_corrupt") for entry in failures):
         deny("Gravitas failure ledger contains invalid UTF-8; mutation denied fail-closed.")
         return
     if mutating and session_dir and (session_dir / "evidence.jsonl").exists():
-        valid, chain_reason = verify_with_anchor(session_dir)
+        valid, reason = verify_with_anchor(session_dir)
         if not valid:
-            deny(f"Gravitas evidence ledger is invalid; mutation denied fail-closed ({chain_reason}).")
+            deny(f"Gravitas evidence ledger is invalid; mutation denied fail-closed ({reason}).")
             return
+    reads = load_reads(session_dir) if session_dir else set()
 
     fingerprint = action_fingerprint(envelope.tool, envelope.args)
 

@@ -26,6 +26,13 @@ The current checked-in runners do not emit `started_at` or `evidence_events`,
 so their reports correctly leave first-PASS latency as `n/a` until timestamped
 ledger rows are included in episode data.
 
+They also report amortized tokens and elapsed seconds per successful episode.
+These divide the sum across all valid attempts, including failed attempts, by
+the number of successful episodes. The token and duration coverage counts are
+shown alongside the values. A cost is `n/a` if no episode succeeds or any valid
+episode lacks that measurement. This makes retry cost visible while keeping
+infrastructure failures out of model-cost totals.
+
 The report CLI accepts `--all-pairs` to render every pair of valid
 configurations. The comparison JSON and report include each side's declared
 model, model revision, host revision, and harness revision. All-pairs output is

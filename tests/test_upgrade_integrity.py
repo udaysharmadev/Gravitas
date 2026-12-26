@@ -137,7 +137,8 @@ class LatestValidatorTests(unittest.TestCase):
                     owned("lint", "PASS", 2, criteria=[], contract=contract),
                     owned("lint", "FAIL", 3, criteria=[], contract=contract)]
         output = io.StringIO()
-        with patch.object(stop_gate, "session_dir_for_payload", return_value=Path("session")), \
+        with tempfile.TemporaryDirectory() as directory, \
+             patch.object(stop_gate, "session_dir_for_payload", return_value=Path(directory)), \
              patch.object(stop_gate, "load_contract", return_value=contract), \
              patch.object(stop_gate, "load_evidence", return_value=evidence), \
              patch.object(stop_gate, "load_state", return_value={}), \

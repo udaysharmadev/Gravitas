@@ -362,6 +362,43 @@ class ProvisionalRootFormalizationTests(unittest.TestCase):
             contract = json.loads((session_dir / "contract.json").read_text(encoding="utf-8"))
             self.assertNotIn("provisional", contract)
 
+    def test_init_session_formalize_rejects_traversing_task_id(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            workspace = root / "ws"
+            workspace.mkdir()
+            escaped = workspace / "escape"
+            res = run_init(
+                "--formalize",
+                "--task-id", "../../escape",
+                "--contract-json", json.dumps(formal_contract_for(workspace)),
+                cwd=workspace,
+                home_root=workspace,
+            )
+            self.assertNotEqual(res.returncode, 0)
+            self.assertFalse(escaped.exists())
+
+    def test_formalize_reports_invalid_utf8_contract_without_traceback(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            workspace = root / "ws"
+            workspace.mkdir()
+            invalid_contract = root / "invalid-contract.json"
+            invalid_contract.write_bytes(b"\xff\xfe")
+            for run in (
+                lambda: run_cli(
+                    "formalize", "--task-id", "safe-task", "--contract", str(invalid_contract),
+                    cwd=workspace, home_root=workspace,
+                ),
+                lambda: run_init(
+                    "--formalize", "--task-id", "safe-task", "--contract", str(invalid_contract),
+                    cwd=workspace, home_root=workspace,
+                ),
+            ):
+                result = run()
+                self.assertNotEqual(result.returncode, 0)
+                self.assertNotIn("Traceback", result.stderr)
+
     def test_session_start_restart_on_provisional_preserves_state_and_evidence(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

@@ -122,7 +122,11 @@ gravitas uninstall --root /path/to/project --apply
 
 These commands manage only files created and recorded by `gravitas init`.
 Modified files, existing files, project configuration and session contracts
-are preserved. Older projects without a manifest require manual review; the
+are preserved. Newly installed Claude Code and Antigravity skills, including
+detected Go and Rust skills, are tracked alongside OpenCode components.
+Claude settings, task contracts and shared instruction files are preserved.
+Previously installed skills absent from the manifest remain untracked.
+Older projects without a manifest require manual review; the
 commands do not adopt existing files. Upgrade uses the installed templates and
 does not download a package. Review the plan before applying it.
 

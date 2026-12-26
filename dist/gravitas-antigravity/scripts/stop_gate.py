@@ -690,6 +690,16 @@ def main():
                 Path.cwd() / ".gravitas" / "opencode-completions.jsonl", session_id
             ))
     failures = load_failures(session_dir)
+    if any(entry.get("_ledger_corrupt") for entry in failures):
+        reason = "Completion gate: failure ledger contains invalid UTF-8; refusing completion."
+        record_stop_gate_cycle(session_dir, "continue", reason)
+        print(json.dumps({"decision": "continue", "reason": reason}))
+        return
+    if any(entry.get("_ledger_corrupt") for entry in failures):
+        reason = "Completion gate: failure ledger contains invalid UTF-8; refusing completion."
+        record_stop_gate_cycle(session_dir, "continue", reason)
+        print(json.dumps({"decision": "continue", "reason": reason}))
+        return
 
     # Chain integrity comes first: a rewritten/tampered ledger must not gate
     # allow no matter how convincing the verdicts look.

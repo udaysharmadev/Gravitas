@@ -105,6 +105,41 @@ class BenchmarkRunnerTests(unittest.TestCase):
         self.assertEqual(result["median_time_to_first_pass_seconds"], 20)
         self.assertEqual(result["p90_time_to_first_pass_seconds"], 28)
 
+    def test_success_cost_includes_failed_attempts_and_requires_complete_measurements(self):
+        episodes = [
+            {"configuration": "c", "functional_solve": True, "tokens": {"total": 100}, "duration_seconds": 10},
+            {"configuration": "c", "functional_solve": False, "tokens": {"total": 300}, "duration_seconds": 30},
+            {"configuration": "c", "functional_solve": True, "tokens": {"total": 5}, "infrastructure_failure": True},
+        ]
+        result = metrics.aggregate(episodes)["c"]
+        self.assertEqual(result["tokens_per_success"], 400)
+        self.assertEqual(result["seconds_per_success"], 40)
+        self.assertEqual(result["token_cost_n"], 2)
+        self.assertEqual(result["duration_cost_n"], 2)
+        episodes[1].pop("duration_seconds")
+        episodes[1]["tokens"] = {}
+        result = metrics.aggregate(episodes)["c"]
+        self.assertIsNone(result["tokens_per_success"])
+        self.assertIsNone(result["seconds_per_success"])
+        self.assertEqual(result["token_cost_n"], 1)
+        self.assertEqual(result["duration_cost_n"], 1)
+        markdown = report.render_markdown(metrics.aggregate(episodes), [])
+        self.assertIn("| c | 1 | 100 | 100 | 0 | n/a | n/a | 1/2 | 1/2 | n/a | n/a |", markdown)
+        episodes[0]["functional_solve"] = False
+        result = metrics.aggregate(episodes)["c"]
+        self.assertIsNone(result["tokens_per_success"])
+        self.assertIsNone(result["seconds_per_success"])
+
+    def test_episode_metrics_ignores_invalid_duration_for_cost_coverage(self):
+        episodes = [
+            {"configuration": "c", "functional_solve": True, "tokens": {"total": 100}, "duration_seconds": 10},
+            {"configuration": "c", "functional_solve": False, "tokens": {"total": 300}, "duration_seconds": float("nan")},
+        ]
+        result = metrics.aggregate(episodes)["c"]
+        self.assertEqual(result["tokens_per_success"], 400)
+        self.assertIsNone(result["seconds_per_success"])
+        self.assertEqual(result["duration_cost_n"], 1)
+
     def test_failure_fingerprint_rates_match_seeded_episode_counts(self):
         episodes = [
             {
@@ -188,7 +223,7 @@ class BenchmarkRunnerTests(unittest.TestCase):
             report_path, csv_path = report.write_report(summary, [], directory, episodes=[episode])
             markdown = report_path.read_text(encoding="utf-8")
             self.assertIn("median seconds to first PASS", markdown)
-            self.assertIn("| c | 1 | 120 | 120 | 0 | n/a | n/a |", markdown)
+            self.assertIn("| c | 1 | 120 | 120 | 0 | n/a | n/a | 1/1 | 1/1 | 120.0 | 0.1 |", markdown)
             self.assertIn("model-r1", markdown)
             self.assertIn("host-r1", markdown)
             with csv_path.open(encoding="utf-8", newline="") as handle:
@@ -196,6 +231,10 @@ class BenchmarkRunnerTests(unittest.TestCase):
             self.assertEqual(row["model_revision"], "model-r1")
             self.assertEqual(row["host_revision"], "host-r1")
             self.assertEqual(row["median_tokens_per_solve"], "120")
+            self.assertEqual(row["tokens_per_success"], "120.0")
+            self.assertEqual(row["seconds_per_success"], "0.1")
+            self.assertEqual(row["token_cost_n"], "1")
+            self.assertEqual(row["duration_cost_n"], "1")
             self.assertEqual(row["median_time_to_first_pass_seconds"], "")
             self.assertEqual(row["exact_repeat_rate"], "")
             self.assertEqual(row["exact_repeat_ci95_low"], "")

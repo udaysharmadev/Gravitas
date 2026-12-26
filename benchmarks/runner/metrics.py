@@ -148,6 +148,10 @@ def episode_metrics(episode):
     total_tokens = tokens.get("total") if isinstance(tokens, dict) else None
     if type(total_tokens) is not int or total_tokens < 0:
         total_tokens = None
+    duration = episode.get("duration_seconds")
+    if (type(duration) not in (int, float) or duration < 0
+            or isinstance(duration, float) and not math.isfinite(duration)):
+        duration = None
     fingerprints = _trajectory_fingerprints(episode)
     claimed_success = bool(episode.get("claimed_success"))
     validator_outputs = episode.get("validator_outputs", [])
@@ -176,7 +180,7 @@ def episode_metrics(episode):
         "time_to_first_pass_seconds": _time_to_first_pass(episode),
         **fingerprints,
         "cache_read_tokens": tokens.get("cache_read") if isinstance(tokens, dict) else None,
-        "duration_seconds": episode.get("duration_seconds"),
+        "duration_seconds": duration,
         "quota_consumed": episode.get("quota_consumed", 0),
         "impact_graph_total": (episode.get("impact_graph") or {}).get("files_in_impact_graph"),
         "impact_graph_read": (episode.get("impact_graph") or {}).get("files_read_from_impact_graph"),
@@ -208,6 +212,15 @@ def _aggregate_config(runs):
     time_to_first_pass = [run["time_to_first_pass_seconds"] for run in runs
                           if run["time_to_first_pass_seconds"] is not None]
     quota_total = sum(run["quota_consumed"] for run in runs)
+    solves = sum(run["functional_solve"] for run in runs)
+    # Include failed attempts in the cost of producing a successful task. Missing
+    # measurements make the total unknown, even when a solve was recorded.
+    tokens_per_success = (
+        round(sum(valid_tokens) / solves, 4) if solves and len(valid_tokens) == len(runs) else None
+    )
+    seconds_per_success = (
+        round(sum(durations) / solves, 4) if solves and len(durations) == len(runs) else None
+    )
     return {
         "runs": len(runs),
         "fsr": wilson_rate([run["functional_solve"] for run in runs]),
@@ -224,6 +237,10 @@ def _aggregate_config(runs):
         "median_tool_calls": median(run["tool_calls"] for run in runs) if runs else None,
         "median_tokens": median(valid_tokens) if valid_tokens else None,
         "p90_tokens": round(percentile(valid_tokens, 90), 4) if valid_tokens else None,
+        "token_cost_n": len(valid_tokens),
+        "duration_cost_n": len(durations),
+        "tokens_per_success": tokens_per_success,
+        "seconds_per_success": seconds_per_success,
         "tokens_per_solve_n": len(tokens_per_solve),
         "median_tokens_per_solve": median(tokens_per_solve) if tokens_per_solve else None,
         "p90_tokens_per_solve": round(percentile(tokens_per_solve, 90), 4) if tokens_per_solve else None,

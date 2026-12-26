@@ -601,6 +601,37 @@ def _append_anchor(session_dir: Path, ledger_head: str) -> None:
             os.fsync(handle.fileno())
 
 
+def _archive_anchor_file(path: Path) -> Path:
+    """Rename an anchor file to a timestamped archive path without deleting it."""
+    stamp = int(time.time())
+    candidate = path.with_name(f"{path.name}.archived.{stamp}")
+    suffix = 0
+    while candidate.exists():
+        suffix += 1
+        candidate = path.with_name(f"{path.name}.archived.{stamp}.{suffix}")
+    os.replace(path, candidate)
+    return candidate
+
+
+def archive_stale_anchor(session_dir: Path) -> Path | None:
+    """Archive a prior anchor only before a workspace session has started.
+
+    Workspace state such as ``state.json`` is editable and cannot authorize
+    rotation after a contract or evidence ledger exists. A trusted fresh
+    SessionStart calls this before creating either file.
+    """
+    path = anchor_path(session_dir)
+    if not path.exists():
+        return None
+    with _evidence_lock(session_dir):
+        with file_lock(path.with_suffix(".lock"), mode=0o600):
+            if not path.exists():
+                return None
+            if (session_dir / "contract.json").exists() or (session_dir / "evidence.jsonl").exists():
+                return None
+            return _archive_anchor_file(path)
+
+
 def resolution_links(
     session_dir: Path,
     *,
@@ -706,14 +737,11 @@ def load_failures(session_dir: Path) -> list[dict]:
         return []
     failures: list[dict] = []
     raw = failures_path.read_bytes()
-    corrupt_encoding = False
     try:
         contents = raw.decode("utf-8")
     except UnicodeDecodeError:
-        # Older Windows hooks may have written bytes in the active code page.
-        # Salvage parseable records but retain a fail-closed corruption marker.
         contents = raw.decode("utf-8", errors="replace")
-        corrupt_encoding = True
+        failures.append({"_ledger_corrupt": True, "message": "failure ledger contains invalid UTF-8"})
     for line in contents.splitlines():
         line = line.strip()
         if line:
@@ -723,8 +751,6 @@ def load_failures(session_dir: Path) -> list[dict]:
                 continue
             if isinstance(entry, dict):
                 failures.append(entry)
-    if corrupt_encoding:
-        failures.append({"_ledger_corrupt": True, "message": "failure ledger contains invalid UTF-8"})
     return failures
 
 
