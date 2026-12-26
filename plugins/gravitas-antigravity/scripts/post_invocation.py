@@ -49,7 +49,7 @@ def update_state_from_evidence(
     evidence_path = session_dir / "evidence.jsonl"
     entries = []
     if evidence_path.exists():
-        with open(evidence_path) as f:
+        with open(evidence_path, encoding="utf-8") as f:
             for line in f:
                 line = line.strip()
                 if not line:

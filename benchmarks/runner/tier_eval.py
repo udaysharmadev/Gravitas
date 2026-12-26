@@ -20,7 +20,7 @@ LEVELS = {"direct", "compact", "deep"}
 
 
 def load_cases():
-    return json.loads((ROOT / "eval/tier-eval.json").read_text())["cases"]
+    return json.loads((ROOT / "eval/tier-eval.json").read_text(encoding="utf-8"))["cases"]
 
 
 def load_predictions(path: str) -> dict:

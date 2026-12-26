@@ -82,8 +82,8 @@ def materialize(task_id, destination):
     (destination / "src").mkdir(parents=True)
     (destination / "tests").mkdir()
     name, implementation, _ = case_for(task_id)
-    (destination / "src" / "target.py").write_text(implementation)
-    (destination / "tests" / "test_smoke.py").write_text(SMOKE_TEST)
+    (destination / "src" / "target.py").write_text(implementation, encoding="utf-8")
+    (destination / "tests" / "test_smoke.py").write_text(SMOKE_TEST, encoding="utf-8")
     return {"fixture_kind": name, "allowed_write_scope": ["src/target.py"],
             "hidden_validator_hash": hidden_test_hash(task_id),
             "validator": "hidden acceptance test (sha256 recorded, content withheld)"}

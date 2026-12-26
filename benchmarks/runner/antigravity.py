@@ -42,7 +42,7 @@ def run_episode(
                 text=True
             )
             
-            with open(raw_events_path, "w") as raw_file:
+            with open(raw_events_path, "w", encoding="utf-8") as raw_file:
                 if process.stdout:
                     for line in process.stdout:
                         raw_file.write(line)

@@ -92,7 +92,8 @@ class ProvisionalRootFormalizationTests(unittest.TestCase):
             "lastUserInput": "Investigate and delegate review",
         }
         start = run_hook("session_start.py", payload, plugin, home_root=workspace)
-        self.assertIn("UNVERIFIED", start["injectSteps"][0]["text"])
+        injected_message = start["injectSteps"][0]["systemMessage"]["systemMessage"]
+        self.assertIn("UNVERIFIED", injected_message)
         key = conversation_key(payload)
         assert key is not None
         session_dir = workspace / ".gravitas" / "sessions" / key

@@ -343,19 +343,25 @@ def load_index(root: Path) -> dict | None:
     return index
 
 
-def refresh_index(root: Path, index: dict, *, force_paths: set[str] | None = None) -> dict:
+def _refresh_index(
+    root: Path, index: dict, *, force_paths: set[str] | None = None
+) -> tuple[dict, bool]:
     """Rebuild entries whose stat/content changed; drop deleted files."""
     root = root.resolve()
     files = index.get("files", {})
     texts: dict[str, str] = {}
     force_paths = force_paths or set()
-    changed = False
+    changed = bool(force_paths)
     status: dict = {}
     issues: list[dict] = []
     previous_issues = {issue.get("path") for issue in index.get("limitations", [])}
+    had_limit = any(issue.get("reason") == "source-file-limit" for issue in index.get("limitations", []))
     current = {p.relative_to(root).as_posix() for p in iter_source_files(root, status=status)}
-    if status.get("truncated"):
+    has_limit = bool(status.get("truncated"))
+    if has_limit:
         issues.append({"reason": "source-file-limit"})
+    if had_limit != has_limit:
+        changed = True
     for relative in list(files):
         if relative not in current:
             del files[relative]
@@ -403,8 +409,16 @@ def refresh_index(root: Path, index: dict, *, force_paths: set[str] | None = Non
                 "line_count": line_count,
             }
             changed = True
-    _attach_relations(index, root, issues, texts=texts)
-    return index
+    if changed or issues:
+        _attach_relations(index, root, issues, texts=texts)
+        return index, True
+    return index, False
+
+
+def refresh_index(root: Path, index: dict, *, force_paths: set[str] | None = None) -> dict:
+    """Rebuild entries whose stat/content changed; drop deleted files."""
+    updated, _ = _refresh_index(root, index, force_paths=force_paths)
+    return updated
 
 
 def get_index(root: Path, *, refresh: bool = True) -> dict:
@@ -415,8 +429,9 @@ def get_index(root: Path, *, refresh: bool = True) -> dict:
         save_index(root, index)
         return index
     if refresh:
-        index = refresh_index(root, index)
-        save_index(root, index)
+        index, changed = _refresh_index(root, index)
+        if changed:
+            save_index(root, index)
     return index
 
 

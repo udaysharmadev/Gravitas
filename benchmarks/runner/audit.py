@@ -311,12 +311,12 @@ def audit(resolve_pins=False):
     errors = []
     for schema_path in sorted((ROOT / "schemas").glob("*.json")):
         try:
-            Draft7Validator.check_schema(json.loads(schema_path.read_text()))
+            Draft7Validator.check_schema(json.loads(schema_path.read_text(encoding="utf-8")))
         except Exception as error:
             errors.append(f"invalid schema {schema_path.name}: {error}")
     if (ROOT / "plugins/gravitas-antigravity/hooks/hooks.json").exists():
         errors.append("legacy plugins/gravitas-antigravity/hooks/hooks.json must be removed (duplicate manifest)")
-    manifest = yaml.safe_load((ROOT / "benchmarks/manifest.yaml").read_text())
+    manifest = yaml.safe_load((ROOT / "benchmarks/manifest.yaml").read_text(encoding="utf-8"))
     lanes = manifest.get("lanes", {})
     task_ids = [task_id for lane in lanes.values() for task_id in lane.get("tasks", [])]
     specs = {path.stem for path in (ROOT / "eval/tasks").glob("*.yaml")}
@@ -328,7 +328,7 @@ def audit(resolve_pins=False):
         errors.append("manifest task IDs must be unique")
     if set(task_ids) - specs:
         errors.append(f"missing task specs: {sorted(set(task_ids) - specs)}")
-    triggers = json.loads((ROOT / "eval/trigger-eval.json").read_text())
+    triggers = json.loads((ROOT / "eval/trigger-eval.json").read_text(encoding="utf-8"))
     intended, unintended = triggers.get("intended_activations", []), triggers.get("non_activations", [])
     if not intended or not unintended or not all(item.get("expect") is True for item in intended) or not all(item.get("expect") is False for item in unintended):
         errors.append("trigger evaluation must contain intended and non-activation cases with explicit expectations")
@@ -345,7 +345,7 @@ def audit(resolve_pins=False):
         errors.append("eval/tier-eval.json is missing")
     else:
         try:
-            tier_cases = json.loads(tier_path.read_text()).get("cases", [])
+            tier_cases = json.loads(tier_path.read_text(encoding="utf-8")).get("cases", [])
         except (OSError, ValueError) as error:
             errors.append(f"eval/tier-eval.json unreadable: {error}")
             tier_cases = []
@@ -356,35 +356,35 @@ def audit(resolve_pins=False):
         neg_path = ROOT / "eval/tasks" / f"{neg}.yaml"
         if not neg_path.is_file():
             errors.append(f"eval/tasks/{neg}.yaml is missing")
-        elif "fail_condition" not in neg_path.read_text():
+        elif "fail_condition" not in neg_path.read_text(encoding="utf-8"):
             errors.append(f"eval/tasks/{neg}.yaml must declare trap.fail_condition")
     # Trap-task gate: partial-fix / stale-assert / misleading-error coverage.
     for trap in ("TRAP-001", "TRAP-002", "TRAP-003", "TRAP-004", "TRAP-005"):
         trap_path = ROOT / "eval/tasks" / f"{trap}.yaml"
         if not trap_path.is_file():
             errors.append(f"eval/tasks/{trap}.yaml is missing")
-        elif "fail_condition" not in trap_path.read_text():
+        elif "fail_condition" not in trap_path.read_text(encoding="utf-8"):
             errors.append(f"eval/tasks/{trap}.yaml must declare trap.fail_condition")
     # Harvested drafts must distinguish public-criteria hashes from validator artifacts.
     harv_tasks = sorted((ROOT / "eval/tasks").glob("HARV-*.yaml"))
     if not harv_tasks:
         errors.append("no harvested tasks found (eval/tasks/HARV-*.yaml)")
     for harv_path in harv_tasks:
-        if "fail_condition" not in harv_path.read_text():
+        if "fail_condition" not in harv_path.read_text(encoding="utf-8"):
             errors.append(f"{harv_path.name} must declare trap.fail_condition")
         validator_path = ROOT / "benchmarks/validators" / (harv_path.stem + ".json")
         if not validator_path.is_file():
             errors.append(f"benchmarks/validators/{harv_path.stem}.json is missing (draft metadata)")
             continue
         try:
-            meta = json.loads(validator_path.read_text())
+            meta = json.loads(validator_path.read_text(encoding="utf-8"))
         except (OSError, ValueError) as error:
             errors.append(f"benchmarks/validators/{harv_path.stem}.json unreadable: {error}")
             continue
         if not isinstance(meta, dict):
             errors.append(f"benchmarks/validators/{harv_path.stem}.json must be an object")
             continue
-        task = yaml.safe_load(harv_path.read_text())
+        task = yaml.safe_load(harv_path.read_text(encoding="utf-8"))
         if not isinstance(task, dict):
             errors.append(f"{harv_path.name} must contain a task object")
             continue
@@ -405,7 +405,7 @@ def audit(resolve_pins=False):
             errors.append(f"{harv_path.name} has an invalid hidden-validator digest")
         elif status not in ("not_provided", "digest_recorded"):
             errors.append(f"{harv_path.name} has an invalid hidden-validator status")
-        raw_validator = validator_path.read_text()
+        raw_validator = validator_path.read_text(encoding="utf-8")
         if "assertEqual" in raw_validator or "def test_" in raw_validator:
             errors.append(f"benchmarks/validators/{harv_path.stem}.json must not embed test source")
     # Fix-cycle + judge-calibration gates.
@@ -416,7 +416,7 @@ def audit(resolve_pins=False):
     if not samples_path.is_file():
         errors.append("eval/judge-calibration/samples.jsonl is missing")
     else:
-        lines = [line for line in samples_path.read_text().splitlines() if line.strip()]
+        lines = [line for line in samples_path.read_text(encoding="utf-8").splitlines() if line.strip()]
         if len(lines) < 20:
             errors.append(f"judge-calibration needs >=20 hand-labeled samples, found {len(lines)}")
     # Harness infra gates.
@@ -428,14 +428,14 @@ def audit(resolve_pins=False):
             errors.append(f"{relative} is missing")
 
     native_plugin_root = ROOT / "plugins/gravitas-antigravity"
-    plugin = json.loads((native_plugin_root / "plugin.json").read_text())
+    plugin = json.loads((native_plugin_root / "plugin.json").read_text(encoding="utf-8"))
     allowed_plugin_fields = {"$schema", "name", "description"}
     if set(plugin) - allowed_plugin_fields:
         errors.append(f"Antigravity plugin manifest has unsupported fields: {sorted(set(plugin) - allowed_plugin_fields)}")
     if plugin.get("$schema") != "https://antigravity.google/schemas/v1/plugin.json":
         errors.append("plugin.json must use the official Antigravity schema")
 
-    hooks = json.loads((native_plugin_root / "hooks.json").read_text())
+    hooks = json.loads((native_plugin_root / "hooks.json").read_text(encoding="utf-8"))
     runtime = hooks.get("gravitas-runtime", {})
     expected_hooks = {
         "PreToolUse": "pre_tool.py",
@@ -474,7 +474,7 @@ def audit(resolve_pins=False):
         "+52.6%": "unpublished benchmark result",
     }
     for relative in ("README.md", "docs/FAQ.md", "plugins/gravitas-antigravity/plugin.json", "skills/gravitas/SKILL.md"):
-        text = (ROOT / relative).read_text()
+        text = (ROOT / relative).read_text(encoding="utf-8")
         for phrase, reason in prohibited.items():
             if phrase in text:
                 errors.append(f"{relative} contains {reason}: {phrase}")

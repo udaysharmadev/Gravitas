@@ -296,7 +296,7 @@ def main():
         parser.error("supply --baseline and --treatment, or use --all-pairs")
     episodes = []
     for path in sorted(Path(args.episodes).glob("*.json")):
-        payload = json.loads(path.read_text())
+        payload = json.loads(path.read_text(encoding="utf-8"))
         if isinstance(payload, list):
             continue
         episodes.append(payload)
@@ -304,7 +304,7 @@ def main():
         compare_all_pairs(episodes) if args.all_pairs else compare(episodes, args.baseline, args.treatment),
         indent=2)
     if args.output:
-        Path(args.output).write_text(result + "\n")
+        Path(args.output).write_text(result + "\n", encoding="utf-8")
     else:
         print(result)
 

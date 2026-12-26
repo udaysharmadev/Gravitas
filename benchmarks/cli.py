@@ -81,7 +81,7 @@ def cmd_run(args):
         episode = run_episode(task, args.model, args.configuration, args.max_steps)
     output = result_path(args.output)
     output.parent.mkdir(parents=True, exist_ok=True)
-    output.write_text(json.dumps(episode, indent=2) + "\n")
+    output.write_text(json.dumps(episode, indent=2) + "\n", encoding="utf-8")
     print(f"Wrote {output} solve={episode['functional_solve']} invalid={episode['infrastructure_failure']}")
     return 0 if not episode["infrastructure_failure"] else 2
 

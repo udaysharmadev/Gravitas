@@ -6,7 +6,7 @@ starts. Parent sessions without a pending spawn are left untouched: the native
 uninitialized-conversation guard remains fail-closed for them.
 
 Input (stdin): Antigravity SessionStart payload.
-Output (stdout): empty JSON object.
+Output (stdout): empty JSON object or injectSteps with systemMessage.
 """
 from __future__ import annotations
 
@@ -131,14 +131,14 @@ def main():
             abs_session = session_dir.resolve() if session_dir else None
             workspace_ref = str(Path.cwd().resolve())
             session_ref = str(abs_session) if abs_session else "<session-dir>"
-            print(json.dumps({"injectSteps": [{"type": "text", "text": (
+            print(json.dumps({"injectSteps": [{"systemMessage": {"systemMessage": (
                 "Gravitas created a provisional contract scoped to this workspace from the user's request. "
                 "You may inspect and edit within that scope. Delegation is disabled until a formal contract is created "
                 f"with `gravitas formalize --workspace \"{workspace_ref}\" --session-dir \"{session_ref}\" --contract <file>` "
                 f"(fallback when `gravitas` is not on PATH: `python \"{scripts_init}\" --formalize --workspace \"{workspace_ref}\" --session-dir \"{session_ref}\" --contract <file>`). "
                 "Prefer `--contract <file>` on Windows PowerShell 5.1. Do not silently substitute self-review for required independent review. "
                 "Because no task-specific acceptance criteria or validators were inferred, report completion as UNVERIFIED; "
-                "do not claim that Gravitas verified the task." )}]}))
+                "do not claim that Gravitas verified the task." )}}]}))
             return
     print(json.dumps({}))
 

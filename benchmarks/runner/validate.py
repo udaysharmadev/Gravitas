@@ -137,7 +137,7 @@ def main():
     except ImportError:
         print("jsonschema is required: pip install -r benchmarks/runner/requirements.txt", file=sys.stderr)
         return 2
-    schema = json.loads(Path(args.schema).read_text())
+    schema = json.loads(Path(args.schema).read_text(encoding="utf-8"))
     paths = sorted(Path(args.episodes).glob("*.json"))
     failures = 0
     skipped = 0

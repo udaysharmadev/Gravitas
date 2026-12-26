@@ -342,7 +342,7 @@ def generate_report(results: dict) -> str:
 
 def load_task_run(filepath: str) -> TaskRun:
     """Load a task run from a JSON file."""
-    with open(filepath) as f:
+    with open(filepath, encoding="utf-8") as f:
         data = json.load(f)
 
     run = TaskRun(
@@ -436,13 +436,13 @@ def main():
     # Load reference diffs
     reference_diffs = {}
     if args.reference_diffs:
-        with open(args.reference_diffs) as f:
+        with open(args.reference_diffs, encoding="utf-8") as f:
             reference_diffs = json.load(f)
 
     # Load questionable tasks
     questionable_tasks = set()
     if args.questionable_tasks:
-        with open(args.questionable_tasks) as f:
+        with open(args.questionable_tasks, encoding="utf-8") as f:
             questionable_tasks = set(json.load(f))
 
     # Group runs by condition
@@ -480,12 +480,12 @@ def main():
     report = generate_report(results)
 
     # Write output
-    with open(args.output, "w") as f:
+    with open(args.output, "w", encoding="utf-8") as f:
         f.write(report)
 
     # Also write raw results as JSON
     json_output = args.output.replace(".md", ".json")
-    with open(json_output, "w") as f:
+    with open(json_output, "w", encoding="utf-8") as f:
         json.dump(results, f, indent=2)
 
     print(f"Results written to {args.output} and {json_output}")
