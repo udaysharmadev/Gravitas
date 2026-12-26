@@ -23,24 +23,17 @@ from pathlib import Path
 from evidence_chain import append_evidence, sha256, verify_chain
 from gravitas_action import confine_cwd
 from post_tool import redact_text
+from process_runtime import run_process_bounded
 
 DEFAULT_TIMEOUT = 300
 OUTPUT_CAP = 1_000_000
 
 
 def run_bounded(command: list[str], cwd: Path, timeout: int) -> tuple[int, bytes, bytes, bool, int]:
-    start = time.monotonic()
-    with tempfile.TemporaryFile() as out_f, tempfile.TemporaryFile() as err_f:
-        try:
-            proc = subprocess.run(command, cwd=cwd, stdout=out_f, stderr=err_f,
-                                  check=False, timeout=timeout)
-            rc, timed_out = proc.returncode, False
-        except subprocess.TimeoutExpired:
-            rc, timed_out = 124, True
-        elapsed_ms = round((time.monotonic() - start) * 1000)
-        out_f.seek(0)
-        err_f.seek(0)
-        return rc, out_f.read(OUTPUT_CAP + 1)[:OUTPUT_CAP], err_f.read(OUTPUT_CAP + 1)[:OUTPUT_CAP], timed_out, elapsed_ms
+    rc, out_b, err_b, timed_out, elapsed_ms, _ = run_process_bounded(
+        command, cwd, timeout, output_cap=OUTPUT_CAP
+    )
+    return rc, out_b, err_b, timed_out, elapsed_ms
 
 
 def load_contract(session_dir: Path) -> dict:

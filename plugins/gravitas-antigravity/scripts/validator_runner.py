@@ -21,6 +21,7 @@ from hook_runtime import ensure_jsonschema_runtime
 
 from evidence_chain import append_evidence, last_event_hash, resolution_links, sha256, verify_with_anchor
 from gravitas_action import confine_cwd
+from process_runtime import run_process_bounded
 
 #: Default wall-clock bound per validator execution (seconds).
 DEFAULT_TIMEOUT = 300
@@ -30,46 +31,7 @@ OUTPUT_CAP = 1_000_000
 
 def run_bounded(command: list[str], cwd: Path, timeout: int) -> tuple[int, bytes, bytes, bool, int, bool]:
     """Return exit code, capped output, timeout, duration, and leftover-process flag."""
-    start = time.monotonic()
-    with tempfile.TemporaryFile() as out_f, tempfile.TemporaryFile() as err_f:
-        proc = subprocess.Popen(command, cwd=cwd, stdout=out_f, stderr=err_f,
-                                start_new_session=(os.name == "posix"))
-
-        def kill_group() -> None:
-            if os.name == "posix":
-                try:
-                    os.killpg(proc.pid, signal.SIGKILL)
-                except ProcessLookupError:
-                    pass
-            elif proc.poll() is None:
-                proc.kill()
-
-        try:
-            rc, timed_out = proc.wait(timeout=timeout), False
-        except subprocess.TimeoutExpired:
-            kill_group()
-            proc.wait()
-            rc, timed_out = 124, True
-        except BaseException:
-            kill_group()
-            proc.wait()
-            raise
-        leftover_processes = False
-        if not timed_out and os.name == "posix":
-            try:
-                os.killpg(proc.pid, 0)
-            except ProcessLookupError:
-                pass
-            else:
-                # A successful parent is not a completed validation while
-                # its background processes may still modify the workspace.
-                kill_group()
-                leftover_processes = True
-        elapsed_ms = round((time.monotonic() - start) * 1000)
-        out_f.seek(0)
-        err_f.seek(0)
-        return (rc, out_f.read(OUTPUT_CAP + 1)[:OUTPUT_CAP], err_f.read(OUTPUT_CAP + 1)[:OUTPUT_CAP],
-                timed_out, elapsed_ms, leftover_processes)
+    return run_process_bounded(command, cwd, timeout, output_cap=OUTPUT_CAP)
 
 
 def git_snapshot(cwd: Path) -> dict:

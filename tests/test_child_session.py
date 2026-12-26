@@ -490,8 +490,13 @@ class HandoffTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         complete_child_handoff(self.parent, self.child, ["AC1"])
         self.assertEqual(incomplete_children(self.parent), [])
-        with self.assertRaisesRegex(ValueError, "not registered"):
-            complete_child_handoff(self.parent, self.child, ["AC1"])
+        parent_evidence_once = child_session.load_evidence(self.parent)
+        # Idempotent repeated handoff succeeds without duplicating propagated evidence.
+        complete_child_handoff(self.parent, self.child, ["AC1"])
+        self.assertEqual(incomplete_children(self.parent), [])
+        self.assertEqual(len(child_session.load_evidence(self.parent)), len(parent_evidence_once))
+        parent_state = json.loads((self.parent / "state.json").read_text())
+        self.assertEqual(parent_state["child_sessions"][0]["status"], "complete")
 
     def test_handoff_rejects_cancelled_or_revoked_delegation(self):
         command = [sys.executable, "-c", "pass"]

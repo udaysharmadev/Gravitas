@@ -376,30 +376,22 @@ def cmd_formalize(args: argparse.Namespace) -> int:
     except (OSError, json.JSONDecodeError) as error:
         print(json.dumps({"error": f"could not load contract: {error}"}))
         return 1
-    sessions_root = (Path.cwd() / ".gravitas" / "sessions").resolve()
-    if args.session_dir:
-        session_dir = Path(args.session_dir).resolve()
-        if session_dir.parent != sessions_root:
-            print(json.dumps({"error": "session_dir must name a session under this workspace's .gravitas/sessions"}))
-            return 1
-    elif args.conversation_id:
-        from session_context import conversation_key
-        key = conversation_key({"conversationId": args.conversation_id})
-        if not key:
-            print(json.dumps({"error": "conversation_id must be a non-empty string"}))
-            return 1
-        session_dir = sessions_root / key
-    elif args.task_id:
-        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}", args.task_id) or args.task_id in {".", ".."}:
-            print(json.dumps({"error": "task_id must be 1-128 safe characters"}))
-            return 1
-        session_dir = sessions_root / args.task_id
-    else:
-        print(json.dumps({"error": "one of --conversation-id, --session-dir, or --task-id is required"}))
-        return 1
     try:
-        from init_session import formalize_session
-        result = formalize_session(session_dir, contract, task_id=args.task_id)
+        from init_session import formalize_session, resolve_formalize_target
+        session_dir = resolve_formalize_target(
+            workspace=args.workspace,
+            session_dir=args.session_dir,
+            conversation_id=args.conversation_id,
+            task_id=args.task_id,
+            create=args.create,
+        )
+        result = formalize_session(
+            session_dir,
+            contract,
+            task_id=args.task_id,
+            create=args.create,
+            replace=args.replace,
+        )
     except (OSError, ValueError) as error:
         print(json.dumps({"error": str(error)}))
         return 1
@@ -419,7 +411,10 @@ def cmd_cancel_children(args: argparse.Namespace) -> int:
     try:
         from child_session import cancel_children
         cancelled = cancel_children(
-            session_dir, child_key=args.child_key, reason=args.reason
+            session_dir,
+            child_key=args.child_key,
+            reason=args.reason,
+            allow_already_terminal=args.if_active,
         )
     except (OSError, ValueError) as error:
         print(json.dumps({"error": str(error)}))
@@ -427,6 +422,103 @@ def cmd_cancel_children(args: argparse.Namespace) -> int:
     print(json.dumps({"session_dir": str(session_dir), "cancelled": cancelled,
                       "processes_stopped": False}, indent=2))
     return 0
+
+
+def cmd_reconcile_children(args: argparse.Namespace) -> int:
+    """Inspect or explicitly reconcile orphaned child-session registrations."""
+    session_dir = Path(args.session_dir).resolve()
+    sessions_root = (Path.cwd() / ".gravitas" / "sessions").resolve()
+    if session_dir.parent != sessions_root or not (session_dir / "state.json").is_file():
+        print(json.dumps({"error": "session_dir must name a session under this workspace's .gravitas/sessions"}))
+        return 1
+    if str(SCRIPTS) not in sys.path:
+        sys.path.insert(0, str(SCRIPTS))
+    try:
+        from child_session import child_session_status, reconcile_orphaned_children
+        if args.dry_run and args.child_key is None and args.active_id is None and not args.no_active:
+            print(json.dumps({
+                "session_dir": str(session_dir),
+                "dry_run": True,
+                "children": child_session_status(session_dir),
+                "processes_stopped": False,
+            }, indent=2))
+            return 0
+        active_ids: list[str] | None
+        if args.no_active:
+            active_ids = []
+        elif args.active_id is not None:
+            active_ids = list(args.active_id)
+        else:
+            active_ids = None
+        result = reconcile_orphaned_children(
+            session_dir,
+            active_ids=active_ids,
+            child_key=args.child_key,
+            reason=args.reason,
+            dry_run=args.dry_run,
+        )
+    except (OSError, ValueError) as error:
+        print(json.dumps({"error": str(error)}))
+        return 1
+    result["session_dir"] = str(session_dir)
+    result["processes_stopped"] = False
+    print(json.dumps(result, indent=2))
+    return 0
+
+
+def cmd_job(args: argparse.Namespace) -> int:
+    """Manage supervised long-running jobs with persistent logs and Job Objects."""
+    if str(SCRIPTS) not in sys.path:
+        sys.path.insert(0, str(SCRIPTS))
+    from process_runtime import (
+        DuplicateJobError,
+        JobBreakawayDeniedError,
+        cancel_job,
+        job_status,
+        probe_job_object,
+        start_job,
+    )
+    if args.job_action == "probe":
+        print(json.dumps(probe_job_object(), indent=2))
+        return 0
+    session_dir = Path(args.session_dir).resolve()
+    sessions_root = (Path.cwd() / ".gravitas" / "sessions").resolve()
+    if session_dir.parent != sessions_root or not (session_dir / "state.json").is_file():
+        print(json.dumps({"error": "session_dir must name a session under this workspace's .gravitas/sessions"}))
+        return 1
+    try:
+        if args.job_action == "start":
+            from gravitas_action import confine_cwd
+            command = args.command[1:] if args.command[:1] == ["--"] else args.command
+            if not command:
+                print(json.dumps({"error": "pass the job command after --"}))
+                return 2
+            confined = confine_cwd(args.cwd)
+            result = start_job(
+                session_dir,
+                command,
+                cwd=confined,
+                timeout=args.timeout,
+                job_key=args.job_key,
+                detach=args.detach,
+            )
+            print(json.dumps(result, indent=2))
+            return 0
+        if args.job_action == "status":
+            result = job_status(session_dir, job_id=args.job_id)
+            print(json.dumps(result, indent=2))
+            return 0
+        if args.job_action == "cancel":
+            result = cancel_job(session_dir, args.job_id, reason=args.reason)
+            print(json.dumps(result, indent=2))
+            return 0
+    except DuplicateJobError as error:
+        print(json.dumps({"error": str(error), "existing_job": error.existing_job}))
+        return 2
+    except (JobBreakawayDeniedError, OSError, ValueError) as error:
+        print(json.dumps({"error": str(error)}))
+        return 1
+    return 1
 
 
 def cmd_validator(args: argparse.Namespace) -> int:
@@ -1354,9 +1446,19 @@ def main() -> int:
     gc = sub.add_parser("gc"); gc.add_argument("--older-than-days", type=int, default=30); gc.add_argument("--apply", action="store_true", help="delete instead of reporting"); gc.set_defaults(func=cmd_gc)
     cancel_children = sub.add_parser("cancel-children", help="Revoke child-session authority for a parent session")
     cancel_children.add_argument("--session-dir", required=True, help="Parent session directory under this workspace's .gravitas/sessions")
-    cancel_children.add_argument("--child-key", help="Cancel only this child registration (key or pending key)")
+    cancel_children.add_argument("--child-key", help="Cancel only this child registration (raw conversation ID, key, or pending key)")
     cancel_children.add_argument("--reason", default="parent cancelled delegated work")
+    cancel_children.add_argument("--if-active", action="store_true", help="Succeed without changes if the targeted child is already terminal")
     cancel_children.set_defaults(func=cmd_cancel_children)
+    reconcile_children = sub.add_parser("reconcile-children", help="Inspect or reconcile orphaned child-session registrations")
+    reconcile_children.add_argument("--session-dir", required=True, help="Parent session directory under this workspace's .gravitas/sessions")
+    reconcile_selector = reconcile_children.add_mutually_exclusive_group()
+    reconcile_selector.add_argument("--child-key", help="Reconcile only this child registration (raw conversation ID, key, or pending key)")
+    reconcile_selector.add_argument("--active-id", action="append", default=None, help="Conversation ID or key reported active by the host (repeatable)")
+    reconcile_selector.add_argument("--no-active", action="store_true", help="Explicitly declare that the host reports zero active subagents")
+    reconcile_children.add_argument("--reason", default="orphaned child session reconciled")
+    reconcile_children.add_argument("--dry-run", action="store_true", help="Report child states and planned reconciliations without modifying state")
+    reconcile_children.set_defaults(func=cmd_reconcile_children)
     formalize = sub.add_parser(
         "formalize",
         help="Validate and promote a provisional root session to a formal task contract",
@@ -1368,7 +1470,31 @@ def main() -> int:
     formalize_contract = formalize.add_mutually_exclusive_group(required=True)
     formalize_contract.add_argument("--contract", help="Path to formal task contract JSON file")
     formalize_contract.add_argument("--contract-json", help="Formal task contract as inline JSON string")
+    formalize.add_argument("--workspace", help="Explicit workspace root containing .gravitas/sessions")
+    formalize.add_argument("--create", action="store_true", help="Allow creating a new session directory if absent")
+    formalize.add_argument("--replace", action="store_true", help="Allow replacing an already-formalized contract with a different one")
     formalize.set_defaults(func=cmd_formalize)
+    job_parser = sub.add_parser("job", help="Inspect Windows Job Objects and manage supervised long-running jobs")
+    job_sub = job_parser.add_subparsers(dest="job_action", required=True)
+    job_probe = job_sub.add_parser("probe", help="Inspect current Windows Job Object limits")
+    job_probe.set_defaults(func=cmd_job)
+    job_start = job_sub.add_parser("start", help="Launch a supervised job with persistent logs and dedup guard")
+    job_start.add_argument("--session-dir", required=True)
+    job_start.add_argument("--cwd", default=".")
+    job_start.add_argument("--job-key", default=None)
+    job_start.add_argument("--timeout", type=int, default=3600)
+    job_start.add_argument("--detach", action="store_true")
+    job_start.add_argument("command", nargs=argparse.REMAINDER)
+    job_start.set_defaults(func=cmd_job)
+    job_status_p = job_sub.add_parser("status", help="Reconcile and report managed job status")
+    job_status_p.add_argument("--session-dir", required=True)
+    job_status_p.add_argument("--job-id", default=None)
+    job_status_p.set_defaults(func=cmd_job)
+    job_cancel = job_sub.add_parser("cancel", help="Cancel a managed job and its descendant tree")
+    job_cancel.add_argument("--session-dir", required=True)
+    job_cancel.add_argument("--job-id", required=True)
+    job_cancel.add_argument("--reason", default="cancelled by user")
+    job_cancel.set_defaults(func=cmd_job)
     validator = sub.add_parser("validator"); validator.add_argument("--native", action="store_true", help=argparse.SUPPRESS); validator.add_argument("--session-dir", required=True); validator.add_argument("--validator-id", required=True); validator.add_argument("--criterion-id", action="append", default=[]); validator.add_argument("command", nargs=argparse.REMAINDER); validator.set_defaults(func=cmd_validator)
     decide = sub.add_parser("decide", help="Emit a planning-policy record (planning, context/verification depth, delegation, reason codes) from --signals JSON")
     decide.add_argument("--signals", default="", help="JSON object of policy signals, e.g. '{\"dependent_files\": true, \"files\": 3}'")

@@ -1031,12 +1031,183 @@ def expire_children(parent_session_dir: Path, *, now: datetime | None = None) ->
     return expired
 
 
+def child_session_key_candidates(identifier: object) -> set[str]:
+    """Return matching session keys for a raw conversation ID or stored key.
+
+    Antigravity's ``manage_subagents(kill)`` passes raw conversation IDs, while
+    parent ``state.json`` stores ``conversation-<sha256[:24]>`` (or pending
+    ``child-<hex>`` keys). Matching both avoids missed reconciliations.
+    """
+    if not isinstance(identifier, str):
+        return set()
+    cleaned = identifier.strip()
+    if not cleaned:
+        return set()
+    candidates = {cleaned}
+    hashed = conversation_key({"conversationId": cleaned})
+    if hashed:
+        candidates.add(hashed)
+    return candidates
+
+
+def _safe_child_dir(parent_session_dir: Path, key: object) -> Path | None:
+    """Resolve a sibling child session directory without allowing traversal."""
+    if not isinstance(key, str) or key in ("", ".", "..") or Path(key).name != key or "\\" in key or "/" in key:
+        return None
+    try:
+        sessions_root = parent_session_dir.parent.resolve()
+        candidate = (parent_session_dir.parent / key).resolve()
+    except (OSError, RuntimeError):
+        return None
+    if candidate.parent != sessions_root:
+        return None
+    return candidate
+
+
+def _child_has_evidence(parent_session_dir: Path, child: dict) -> bool:
+    """True when the child session directory holds a non-empty evidence ledger."""
+    child_dir = _safe_child_dir(parent_session_dir, child.get("key"))
+    if child_dir is None:
+        return False
+    evidence_path = child_dir / "evidence.jsonl"
+    try:
+        return evidence_path.is_file() and evidence_path.stat().st_size > 0
+    except OSError:
+        return False
+
+
+def _validate_child_sessions_list(state: dict) -> list[dict]:
+    children = state.get("child_sessions")
+    if children is None and "child_sessions" not in state:
+        return []
+    if not isinstance(children, list) or any(
+        not isinstance(item, dict) or not isinstance(item.get("key"), str) or not item["key"]
+        or not isinstance(item.get("status"), str) or not item["status"]
+        for item in children
+    ):
+        raise ValueError("child session state is invalid")
+    return children
+
+
+def child_session_status(parent_session_dir: Path, *, now: datetime | None = None) -> list[dict]:
+    """Return a read-only diagnostic snapshot of registered child sessions."""
+    state = load_state(parent_session_dir)
+    children = _validate_child_sessions_list(state)
+    now = now or datetime.now(timezone.utc)
+    if now.tzinfo is None:
+        now = now.replace(tzinfo=timezone.utc)
+    report: list[dict] = []
+    for child in children:
+        key = str(child.get("key"))
+        status = str(child.get("status"))
+        terminal = status in TERMINAL_CHILD_STATUSES
+        expired = _deadline_expired(child.get("expires_at"), now)
+        child_dir = _safe_child_dir(parent_session_dir, key)
+        child_dir_exists = child_dir is not None and child_dir.is_dir()
+        has_contract = child_dir is not None and (child_dir / "contract.json").is_file()
+        has_evidence = _child_has_evidence(parent_session_dir, child)
+        orphaned_hint: str | None = None
+        if not terminal:
+            if expired:
+                orphaned_hint = "expired"
+            elif status != "pending" and not child_dir_exists:
+                orphaned_hint = "missing_session_dir"
+            elif status != "pending" and child_dir_exists and not has_contract:
+                orphaned_hint = "missing_contract"
+        report.append({
+            "key": key,
+            "pending_key": child.get("pending_key"),
+            "status": status,
+            "criteria": list(child.get("criteria", [])) if isinstance(child.get("criteria"), list) else [],
+            "label": str(child.get("label", "")),
+            "expires_at": child.get("expires_at"),
+            "expired": expired,
+            "terminal": terminal,
+            "terminal_reason": child.get("terminal_reason"),
+            "child_dir_exists": child_dir_exists,
+            "has_contract": has_contract,
+            "has_evidence": has_evidence,
+            "orphaned_hint": orphaned_hint,
+        })
+    return report
+
+
+def child_registration_status(child_session_dir: Path, contract: dict) -> str | None:
+    """Safely look up a child's registered status in its parent session state.
+
+    Verifies parent path containment and recorded registration bindings so a
+    tampered child contract cannot impersonate a completed or cancelled child.
+    Propagates ``LockAcquisitionError``; returns ``None`` for non-children or
+    unverified/mismatched registrations.
+    """
+    if not isinstance(contract, dict):
+        return None
+    parent_session = contract.get("parent_session")
+    if not isinstance(parent_session, str) or not parent_session:
+        return None
+    try:
+        parent_dir = _session_path(parent_session)
+        if not parent_dir.is_dir():
+            return None
+        current_state = load_state(child_session_dir)
+        if current_state.get("parent_session", "") != parent_session:
+            return None
+        parent_state = load_state(parent_dir)
+    except LockAcquisitionError:
+        raise
+    except (OSError, ValueError):
+        return None
+    children = parent_state.get("child_sessions")
+    if not isinstance(children, list):
+        return None
+    matching = [
+        item for item in children
+        if isinstance(item, dict) and item.get("key") == child_session_dir.name
+    ]
+    if len(matching) != 1:
+        return None
+    reg = matching[0]
+    if "pending_key" in reg and reg.get("pending_key") != contract.get("child_key"):
+        return None
+    if "authority_sha256" in reg and reg.get("authority_sha256") != authority_digest(contract):
+        return None
+    raw_criteria = contract.get("acceptance_criteria")
+    if not isinstance(raw_criteria, list) or any(
+        not isinstance(item, dict) or not isinstance(item.get("id"), str) or not item["id"]
+        for item in raw_criteria
+    ):
+        return None
+    if "criteria" in reg:
+        contract_criteria = [item["id"] for item in raw_criteria]
+        if reg.get("criteria") != contract_criteria:
+            return None
+    status = reg.get("status")
+    if status == "complete" and (
+        reg.get("pending_key") != contract.get("child_key")
+        or reg.get("authority_sha256") != authority_digest(contract)
+    ):
+        return None
+    return status if isinstance(status, str) and status else None
+
+
+def _mark_child_cancelled(parent_session_dir: Path, child: dict, *, now: str, reason: str) -> str:
+    previous_status = str(child.get("status", ""))
+    child["previous_status"] = previous_status
+    child["status"] = "cancelled"
+    child["cancelled_at"] = now
+    child["terminal_reason"] = reason.strip()[:500]
+    if _child_has_evidence(parent_session_dir, child):
+        child["evidence_preserved"] = True
+    return str(child.get("pending_key") or child.get("key") or "")
+
+
 @locked_parent_state
 def cancel_children(
     parent_session_dir: Path,
     *,
     child_key: str | None = None,
     reason: str = "parent cancelled delegated work",
+    allow_already_terminal: bool = False,
 ) -> list[str]:
     """Revoke active child authority; this does not stop host-owned processes."""
     if not isinstance(reason, str) or not reason.strip():
@@ -1046,27 +1217,220 @@ def cancel_children(
     if not isinstance(children, list):
         raise ValueError("child session state is invalid")
     now = datetime.now(timezone.utc).isoformat()
+    candidates = child_session_key_candidates(child_key) if child_key is not None else None
     cancelled = []
     pending_keys = []
+    matched_terminal = False
     for child in children:
         if not isinstance(child, dict):
             raise ValueError("child session state is invalid")
+        if candidates is not None:
+            entry_keys = {k for k in (child.get("key"), child.get("pending_key")) if isinstance(k, str) and k}
+            if not (entry_keys & candidates):
+                continue
         if child.get("status") in TERMINAL_CHILD_STATUSES:
+            if candidates is not None:
+                matched_terminal = True
             continue
-        if child_key is not None and child_key not in (child.get("key"), child.get("pending_key")):
-            continue
-        child["status"] = "cancelled"
-        child["cancelled_at"] = now
-        child["terminal_reason"] = reason.strip()[:500]
+        pending_keys.append(_mark_child_cancelled(parent_session_dir, child, now=now, reason=reason))
         cancelled.append(str(child.get("key", "")))
-        pending_keys.append(str(child.get("pending_key") or child.get("key") or ""))
     if child_key is not None and not cancelled:
+        if matched_terminal and allow_already_terminal:
+            return []
         raise ValueError(f"no active child registration matches {child_key!r}")
     if cancelled:
         save_state(parent_session_dir, state)
         for key in pending_keys:
             _remove_pending(parent_session_dir, key)
     return cancelled
+
+
+@locked_parent_state
+def reconcile_terminated_children(
+    parent_session_dir: Path,
+    *,
+    conversation_ids: list[str] | tuple[str, ...] | None = None,
+    kill_all: bool = False,
+    reason: str = "terminated via manage_subagents",
+) -> dict:
+    """Reconcile parent state after explicit child termination.
+
+    Idempotent: already-terminal entries (including ``complete``) are never
+    downgraded or overwritten. Existing child session directories and evidence
+    ledgers are preserved untouched.
+    """
+    if not isinstance(reason, str) or not reason.strip():
+        raise ValueError("termination reason must be a non-empty string")
+    if not kill_all and not isinstance(conversation_ids, (list, tuple)):
+        raise ValueError("conversation_ids must be a list or tuple when kill_all is False")
+    state = load_state(parent_session_dir)
+    children = _validate_child_sessions_list(state)
+    now = datetime.now(timezone.utc).isoformat()
+    cancelled: list[str] = []
+    cancelled_set: set[str] = set()
+    already_terminal: list[str] = []
+    already_terminal_set: set[str] = set()
+    preserved_complete: list[str] = []
+    unmatched: list[str] = []
+    pending_keys: list[str] = []
+
+    if kill_all:
+        for child in children:
+            key = str(child.get("key", ""))
+            status = child.get("status")
+            if status in TERMINAL_CHILD_STATUSES:
+                if key not in already_terminal_set:
+                    already_terminal.append(key)
+                    already_terminal_set.add(key)
+                if status == "complete" and key not in preserved_complete:
+                    preserved_complete.append(key)
+                continue
+            pending_keys.append(_mark_child_cancelled(parent_session_dir, child, now=now, reason=reason))
+            cancelled.append(key)
+            cancelled_set.add(key)
+    else:
+        assert conversation_ids is not None
+        for raw_id in conversation_ids:
+            if not isinstance(raw_id, str) or not raw_id.strip():
+                continue
+            cleaned = raw_id.strip()
+            candidates = child_session_key_candidates(cleaned)
+            matches = [
+                child for child in children
+                if any(
+                    isinstance(child.get(field), str) and child.get(field) in candidates
+                    for field in ("key", "pending_key")
+                )
+            ]
+            if not matches:
+                if cleaned not in unmatched:
+                    unmatched.append(cleaned)
+                continue
+            for child in matches:
+                key = str(child.get("key", ""))
+                status = child.get("status")
+                if key in cancelled_set:
+                    continue
+                if status in TERMINAL_CHILD_STATUSES:
+                    if key not in already_terminal_set:
+                        already_terminal.append(key)
+                        already_terminal_set.add(key)
+                    if status == "complete" and key not in preserved_complete:
+                        preserved_complete.append(key)
+                    continue
+                pending_keys.append(_mark_child_cancelled(parent_session_dir, child, now=now, reason=reason))
+                cancelled.append(key)
+                cancelled_set.add(key)
+
+    if cancelled:
+        save_state(parent_session_dir, state)
+        for key in pending_keys:
+            _remove_pending(parent_session_dir, key)
+    return {
+        "cancelled": cancelled,
+        "already_terminal": already_terminal,
+        "preserved_complete": preserved_complete,
+        "unmatched": unmatched,
+    }
+
+
+@locked_parent_state
+def reconcile_orphaned_children(
+    parent_session_dir: Path,
+    *,
+    active_ids: list[str] | tuple[str, ...] | None = None,
+    child_key: str | None = None,
+    reason: str = "orphaned child session reconciled",
+    dry_run: bool = False,
+) -> dict:
+    """Explicitly reconcile orphaned non-terminal child registrations.
+
+    Requires either ``child_key`` or ``active_ids`` (``active_ids=[]`` is valid
+    when the host reports zero active subagents). Never deletes session records
+    or evidence, and never marks incomplete children complete.
+    """
+    if child_key is None and active_ids is None:
+        raise ValueError("specify child_key or active_ids")
+    if child_key is not None and active_ids is not None:
+        raise ValueError("specify either child_key or active_ids, not both")
+    if not isinstance(reason, str) or not reason.strip():
+        raise ValueError("reconciliation reason must be a non-empty string")
+    if active_ids is not None and not isinstance(active_ids, (list, tuple)):
+        raise ValueError("active_ids must be a list or tuple")
+
+    state = load_state(parent_session_dir)
+    children = _validate_child_sessions_list(state)
+    active_candidates: set[str] = set()
+    if active_ids is not None:
+        for raw_id in active_ids:
+            active_candidates.update(child_session_key_candidates(raw_id))
+    target_candidates = child_session_key_candidates(child_key) if child_key is not None else None
+
+    targets: list[dict] = []
+    skipped_active: list[str] = []
+    already_terminal: list[str] = []
+    preserved_complete: list[str] = []
+    matched_target = False
+
+    for child in children:
+        key = str(child.get("key", ""))
+        pending_key = child.get("pending_key")
+        entry_keys = {k for k in (key, pending_key) if isinstance(k, str) and k}
+        status = child.get("status")
+        if target_candidates is not None:
+            if not (entry_keys & target_candidates):
+                continue
+            matched_target = True
+        if status in TERMINAL_CHILD_STATUSES:
+            already_terminal.append(key)
+            if status == "complete":
+                preserved_complete.append(key)
+            continue
+        if target_candidates is None and (entry_keys & active_candidates):
+            skipped_active.append(key)
+            continue
+        targets.append(child)
+
+    if child_key is not None and not matched_target:
+        if dry_run:
+            return {
+                "dry_run": True,
+                "would_cancel": [],
+                "skipped_active": skipped_active,
+                "already_terminal": already_terminal,
+                "preserved_complete": preserved_complete,
+                "unmatched": [child_key],
+                "children": child_session_status(parent_session_dir),
+            }
+        raise ValueError(f"no child registration matches {child_key!r}")
+
+    if dry_run:
+        return {
+            "dry_run": True,
+            "would_cancel": [str(child.get("key", "")) for child in targets],
+            "skipped_active": skipped_active,
+            "already_terminal": already_terminal,
+            "preserved_complete": preserved_complete,
+            "children": child_session_status(parent_session_dir),
+        }
+
+    now = datetime.now(timezone.utc).isoformat()
+    cancelled: list[str] = []
+    pending_keys: list[str] = []
+    for child in targets:
+        pending_keys.append(_mark_child_cancelled(parent_session_dir, child, now=now, reason=reason))
+        cancelled.append(str(child.get("key", "")))
+    if cancelled:
+        save_state(parent_session_dir, state)
+        for key in pending_keys:
+            _remove_pending(parent_session_dir, key)
+    return {
+        "dry_run": False,
+        "cancelled": cancelled,
+        "skipped_active": skipped_active,
+        "already_terminal": already_terminal,
+        "preserved_complete": preserved_complete,
+    }
 
 
 @locked_parent_state
@@ -1291,6 +1655,36 @@ def complete_child_handoff(
         raise ValueError("child contract belongs to a different parent")
     if _session_path(parent_session).resolve() != parent_session_dir.resolve():
         raise ValueError("child parent is outside the active session root")
+
+    registered_status = registered.get("status")
+    if registered_status == "complete":
+        # Idempotent retry for an already-completed handoff: require strict
+        # registration binding, chain integrity, and fresh PASS evidence
+        # without requiring status to still be "incomplete", and propagate only
+        # missing event hashes.
+        if (registered.get("pending_key") != child_contract.get("child_key")
+                or registered.get("authority_sha256") != authority_digest(child_contract)):
+            raise ValueError("child authority is not registered with its parent")
+        valid, reason = verify_with_anchor(child_session_dir)
+        if not valid:
+            raise ValueError(f"child evidence chain invalid: {reason}")
+        states = criterion_states(child_contract, load_evidence(child_session_dir))
+        uncovered = [
+            identifier for identifier in registered_criteria
+            if states.get(identifier, {}).get("status") != "PASS"
+        ]
+        if uncovered:
+            raise ValueError(f"child has no fresh PASS for: {', '.join(uncovered)}")
+        _propagate_child_evidence(
+            parent_session_dir, child_session_dir, child_contract, registered_criteria
+        )
+        return state
+    if registered_status in TERMINAL_CHILD_STATUSES:
+        raise ValueError(
+            f"child session {child_session_dir.name!r} is not registered as active "
+            f"(status={registered_status}); cannot hand off"
+        )
+
     validate_child_authority(child_session_dir, child_contract)
 
     valid, reason = verify_with_anchor(child_session_dir)
@@ -1309,6 +1703,7 @@ def complete_child_handoff(
         parent_session_dir, child_session_dir, child_contract, registered_criteria
     )
     registered["status"] = "complete"
+    registered["completed_at"] = datetime.now(timezone.utc).isoformat()
     save_state(parent_session_dir, state)
     return state
 
@@ -1316,16 +1711,8 @@ def complete_child_handoff(
 def incomplete_children(parent_session_dir: Path) -> list:
     """Keys of registered children not yet handed off as complete."""
     state = load_state(parent_session_dir)
-    children = state.get("child_sessions")
-    if children is None and "child_sessions" not in state:
-        return []
-    if not isinstance(children, list) or any(
-        not isinstance(item, dict) or not isinstance(item.get("key"), str) or not item["key"]
-        or not isinstance(item.get("status"), str) or not item["status"]
-        for item in children
-    ):
-        raise ValueError("child session state is invalid")
+    children = _validate_child_sessions_list(state)
     return [
         str(item.get("key")) for item in children
-        if isinstance(item, dict) and item.get("status") not in TERMINAL_CHILD_STATUSES and item.get("key")
+        if item.get("status") not in TERMINAL_CHILD_STATUSES and item.get("key")
     ]

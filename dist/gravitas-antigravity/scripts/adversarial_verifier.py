@@ -196,44 +196,17 @@ def run_sandboxed_process(
         stack.callback(lambda: result_path.unlink(missing_ok=True))
         out_f = stack.enter_context(tempfile.TemporaryFile())
         err_f = stack.enter_context(tempfile.TemporaryFile())
+        from process_runtime import run_process_bounded
         env["GRAVITAS_RESULT_PATH"] = str(result_path)
-        proc = subprocess.Popen(
+        rc, raw_out, raw_err, timed_out, elapsed_ms, _ = run_process_bounded(
             command,
-            cwd=cwd,
+            cwd,
+            timeout,
             env=env,
-            stdout=out_f,
-            stderr=err_f,
-            shell=False,
-            start_new_session=(os.name == "posix"),
+            stdout_file=out_f,
+            stderr_file=err_f,
+            output_cap=output_cap + 1,
         )
-
-        def kill_group() -> None:
-            if os.name == "posix":
-                try:
-                    os.killpg(proc.pid, signal.SIGKILL)
-                except ProcessLookupError:
-                    pass
-            elif proc.poll() is None:
-                proc.kill()
-
-        try:
-            rc = proc.wait(timeout=timeout)
-            timed_out = False
-        except subprocess.TimeoutExpired:
-            kill_group()
-            proc.wait()
-            rc = 124
-            timed_out = True
-        except BaseException:
-            kill_group()
-            proc.wait()
-            raise
-
-        elapsed_ms = round((time.monotonic() - start) * 1000)
-        out_f.seek(0)
-        err_f.seek(0)
-        raw_out = out_f.read(output_cap + 1)
-        raw_err = err_f.read(output_cap + 1)
         combined = raw_out + raw_err
         truncated = len(combined) > output_cap
         capped = combined[:output_cap].decode("utf-8", errors="replace")
