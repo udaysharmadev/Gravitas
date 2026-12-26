@@ -9,7 +9,7 @@ import tempfile
 from pathlib import Path, PurePosixPath
 
 MANIFEST = ".gravitas/managed-files.json"
-SKILLS = ("gravitas", "gravitas-highstakes", "gravitas-go", "gravitas-rust")
+SKILLS = ("gravitas", "gravitas-highstakes", "gravitas-python", "gravitas-typescript", "gravitas-go", "gravitas-rust")
 
 
 def digest(data: bytes) -> str:

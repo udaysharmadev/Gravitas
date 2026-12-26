@@ -63,6 +63,8 @@ class ProjectManagementTests(unittest.TestCase):
         for host, directory in (("antigravity", ".agents"), ("claude-code", ".claude")):
             with self.subTest(host=host), tempfile.TemporaryDirectory() as temporary:
                 root = Path(temporary)
+                (root / "pyproject.toml").write_text("[project]\nname = \"demo\"\n", encoding="utf-8")
+                (root / "package.json").write_text("{}\n", encoding="utf-8")
                 (root / "go.mod").write_text("module example.com/demo\n", encoding="utf-8")
                 (root / "Cargo.toml").write_text("[package]\nname = \"demo\"\n", encoding="utf-8")
                 existing = root / directory / "skills/gravitas-go/SKILL.md"
@@ -70,8 +72,12 @@ class ProjectManagementTests(unittest.TestCase):
                 existing.write_text("User-owned Go instructions\n", encoding="utf-8")
                 self.assertTrue(self.cli("init", "--host", host, "--root", temporary)["ok"])
                 files = load_manifest(root)
+                python_skill = f"{directory}/skills/gravitas-python/SKILL.md"
+                ts_skill = f"{directory}/skills/gravitas-typescript/SKILL.md"
                 rust = f"{directory}/skills/gravitas-rust/SKILL.md"
                 core = f"{directory}/skills/gravitas/SKILL.md"
+                self.assertIn(python_skill, files)
+                self.assertIn(ts_skill, files)
                 self.assertIn(rust, files)
                 self.assertIn(core, files)
                 self.assertNotIn(f"{directory}/skills/gravitas-go/SKILL.md", files)
@@ -81,11 +87,35 @@ class ProjectManagementTests(unittest.TestCase):
                 result = self.cli("uninstall", "--root", temporary, "--apply")
                 self.assertIn({"path": rust, "reason": "modified"}, result["skipped"])
                 self.assertFalse((root / core).exists())
+                self.assertFalse((root / python_skill).exists())
+                self.assertFalse((root / ts_skill).exists())
                 self.assertEqual(existing.read_text(encoding="utf-8"), "User-owned Go instructions\n")
                 self.assertEqual((root / rust).read_text(encoding="utf-8"), "Local Rust edits\n")
                 if settings_before is not None:
                     self.assertEqual(settings.read_bytes(), settings_before)
                     self.assertTrue((root / ".gravitas/claude-code-contract.json").is_file())
+
+    def test_python_and_typescript_stack_skill_upgrade_uses_matching_template(self):
+        for directory, skill in (
+            (".agents", "gravitas-python"),
+            (".agents", "gravitas-typescript"),
+            (".claude", "gravitas-python"),
+            (".claude", "gravitas-typescript"),
+        ):
+            with self.subTest(directory=directory, skill=skill), tempfile.TemporaryDirectory() as tmp:
+                base = Path(tmp)
+                root, source = base / "project", base / "source"
+                relative = f"{directory}/skills/{skill}/SKILL.md"
+                target, template = root / relative, source / f"skills/{skill}/SKILL.md"
+                target.parent.mkdir(parents=True)
+                template.parent.mkdir(parents=True)
+                target.write_bytes(b"old")
+                template.write_bytes(b"updated")
+                record_initialized(root, [{"installed": [str(target)]}])
+                result = manage(root, source, "upgrade", apply=True)
+                self.assertEqual(result["actions"], [{"path": relative, "action": "replace"}])
+                self.assertEqual(target.read_bytes(), b"updated")
+                self.assertEqual(manage(root, source, "upgrade")["actions"], [])
 
     def test_claude_stack_skill_upgrade_uses_matching_template(self):
         with tempfile.TemporaryDirectory() as directory:
