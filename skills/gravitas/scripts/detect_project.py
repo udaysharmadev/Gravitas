@@ -99,10 +99,11 @@ def _marker_matches(root: Path, marker: str) -> bool:
     """True when a marker matches at the root or recursively.
 
     Glob markers ("*.csproj", "*.xcodeproj", ...) match at any depth
-    including the root itself; plain markers are root-level files/dirs.
+    outside excluded directories (including the root itself); plain
+    markers are root-level files/dirs.
     """
     if marker.startswith("*"):
-        return any(root.rglob(marker))
+        return any(not _is_excluded(path, root) for path in root.rglob(marker))
     return (root / marker).exists()
 
 

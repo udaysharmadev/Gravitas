@@ -216,6 +216,32 @@ class DetectionTests(NewLanguagesTestCase):
         self.write(only_build, "build/Generated.kt", "fun generated() {}\n")
         self.assertFalse(verify._has_kotlin_sources(only_build))
 
+    def test_has_tests_ignores_excluded_directories(self):
+        proj = self.fixture()
+        self.write(proj, "package.json", "{}\n")
+        self.write(proj, "node_modules/dep/index.test.ts", "test('dep', () => {})\n")
+        self.assertFalse(detect.has_tests(proj, "typescript"))
+        self.write(proj, "src/app.test.ts", "test('app', () => {})\n")
+        self.assertTrue(detect.has_tests(proj, "typescript"))
+
+    def test_detect_language_ignores_glob_markers_in_excluded_directories(self):
+        csproj_proj = self.fixture("excluded-csproj")
+        self.write(csproj_proj, "node_modules/dep/foo.csproj", "<Project/>\n")
+        self.assertEqual(detect.detect_language(csproj_proj), "unknown")
+
+        xcode_proj = self.fixture("excluded-xcode")
+        self.write(xcode_proj, "build/App.xcodeproj/project.pbxproj", "")
+        self.assertEqual(detect.detect_language(xcode_proj), "unknown")
+
+        pods_proj = self.fixture("excluded-pods")
+        self.write(pods_proj, "Pods/Lib.xcworkspace/contents.xcworkspacedata", "")
+        self.assertEqual(detect.detect_language(pods_proj), "unknown")
+
+    def test_detect_language_allows_glob_markers_under_excluded_ancestor_dir(self):
+        proj = self.fixture("node_modules/my-pkg")
+        self.write(proj, "App.csproj", "<Project/>\n")
+        self.assertEqual(detect.detect_language(proj), "csharp")
+
 
 class VerifyRunnerTests(NewLanguagesTestCase):
     def test_verify_detects_kotlin_before_java(self):
