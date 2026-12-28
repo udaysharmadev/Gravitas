@@ -680,6 +680,33 @@ class SummaryTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "escapes"):
                 compile_context(root, session, ["module.py"], "target", 100000, 500)
 
+    def test_budgeted_context_degrades_gracefully_on_corrupt_or_non_object_state(self):
+        temp, root = make_repo()
+        self.addCleanup(temp.cleanup)
+        session = self.init(root, {"mode": "implement", "objective": "recover gracefully"})
+        session_path = session.relative_to(root).as_posix()
+        for raw, expected_fragment in (
+            ("{corrupt", "Expecting property name"),
+            ("[]", "session state must be an object"),
+        ):
+            with self.subTest(raw=raw):
+                (session / "state.json").write_text(raw, encoding="utf-8")
+                result = compile_context(root, session, ["module.py"], "target", 100000, 500)
+                self.assertEqual(result["status"], "incomplete")
+                self.assertIsNone(result["mandatory"]["state.json"])
+                self.assertTrue(any(
+                    "state.json unavailable" in item and expected_fragment in item
+                    for item in result["missing_mandatory"]
+                ))
+                state_records = [
+                    item for item in result["provenance"]["sources"]
+                    if item["kind"] == "recovery" and item["path"] == f"{session_path}/state.json"
+                ]
+                self.assertEqual(len(state_records), 1)
+                self.assertEqual(state_records[0]["status"], "unavailable")
+                self.assertIsNone(state_records[0]["sha256"])
+                self.assertIn(expected_fragment, state_records[0]["reason"])
+
     def test_budgeted_context_records_retrieval_truncation(self):
         temp, root = make_repo()
         self.addCleanup(temp.cleanup)

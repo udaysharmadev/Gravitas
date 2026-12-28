@@ -149,19 +149,25 @@ def compile_context(root: Path, session_dir: Path, changed: list[str], depth: st
     add_provenance("contract", contract_path.relative_to(root).as_posix(), contract_bytes)
     recovery, unavailable_recovery = {}, []
     recovery_bytes = {}
+    parsed_state = None
     for name in ("state.json", "failures.jsonl", "evidence.jsonl"):
         path = session / name
         try:
-            recovery_bytes[name] = bounded_bytes(path, 4_000_000)
-            recovery[name] = recovery_bytes[name].decode("utf-8")
-            add_provenance("recovery", path.relative_to(root).as_posix(), recovery_bytes[name])
+            data = bounded_bytes(path, 4_000_000)
+            text = data.decode("utf-8")
+            if name == "state.json":
+                candidate = json.loads(text)
+                if not isinstance(candidate, dict):
+                    raise ValueError("session state must be an object")
+                parsed_state = candidate
+            recovery_bytes[name] = data
+            recovery[name] = text
+            add_provenance("recovery", path.relative_to(root).as_posix(), data)
         except (OSError, ValueError, UnicodeError) as error:
             recovery[name] = None
             unavailable_recovery.append(f"{name} unavailable: {error}")
             add_provenance("recovery", path.relative_to(root).as_posix(),
                            status="unavailable", reason=str(error))
-    if recovery["state.json"] is not None and not isinstance(json.loads(recovery["state.json"]), dict):
-        raise ValueError("session state must be an object")
     try:
         with tempfile.TemporaryFile() as output:
             diff = subprocess.run(["git", "diff", "--no-ext-diff", "--no-textconv", "--no-color", "HEAD", "--"],
@@ -299,7 +305,7 @@ def compile_context(root: Path, session_dir: Path, changed: list[str], depth: st
         )
         summary = summarize_session(session, snapshot={
             "contract": contract,
-            "state": json.loads(recovery["state.json"]),
+            "state": parsed_state,
             "failures": jsonl_snapshot("failures.jsonl"),
             "evidence": jsonl_snapshot("evidence.jsonl"),
             "evidence_bytes": recovery_bytes["evidence.jsonl"],
