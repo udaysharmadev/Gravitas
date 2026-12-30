@@ -261,6 +261,8 @@ class ClassifierHardeningTests(unittest.TestCase):
             ("echo hi 2>&1", []),
             ("echo hi >&2", []),
             ("cat <<EOF > out.txt", ["out.txt"]),
+            ('cat <<< "input data"', []),
+            ('cat <<< "input data" > out.txt', ["out.txt"]),
         ):
             with self.subTest(command=command):
                 result = classify_shell(command)
@@ -279,6 +281,23 @@ class ClassifierHardeningTests(unittest.TestCase):
         self.assertEqual(escaped["paths"], ["outfile.txt"])
         self.assertEqual(classify_shell(r"C:\Program Files\Git\bin\rm.exe", windows=False)["mutation"],
                          "mutation")
+
+    def test_posix_escaped_angle_bracket_does_not_join_next_operator(self):
+        self.assertEqual(classify_shell(r"echo \>| cat", windows=False)["mutation"], "mutation")
+        result = classify_shell(r"echo \>& tee out.txt", windows=False)
+        self.assertEqual(result["mutation"], "destructive")
+        self.assertEqual(result["paths"], ["out.txt"])
+
+    def test_posix_redirect_line_continuation(self):
+        result = classify_shell("echo hi > out\\\nfile.txt", windows=False)
+        self.assertEqual(result["paths"], ["outfile.txt"])
+
+    def test_windows_executable_case_and_powershell_quoted_path(self):
+        result = classify_shell(r"Tee.EXE 'C:\repo\O''Brien.txt'", windows=True)
+        self.assertEqual(result["mutation"], "destructive")
+        self.assertEqual(result["paths"], [r"C:\repo\O'Brien.txt"])
+        posix = classify_shell("tee 'one''two'", windows=False)
+        self.assertEqual(posix["paths"], ["onetwo"])
 
     def test_windows_backslash_paths_are_preserved(self):
         tee = classify_shell(r"tee C:\repo\src\out.txt", windows=True)

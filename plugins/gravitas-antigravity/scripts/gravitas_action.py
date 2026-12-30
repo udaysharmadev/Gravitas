@@ -179,10 +179,10 @@ def _shell_posix(windows: bool | None = None) -> bool:
 
 def _basename(argv0: str, *, windows: bool | None = None) -> str:
     """Executable name without a directory prefix (and without a Windows suffix)."""
-    if os.name == "nt" if windows is None else windows:
-        value = argv0.rsplit("\\", 1)[-1].rsplit("/", 1)[-1]
+    if not _shell_posix(windows):
+        value = argv0.rsplit("\\", 1)[-1].rsplit("/", 1)[-1].lower()
         for suffix in (".exe", ".cmd", ".bat", ".com"):
-            if value.lower().endswith(suffix) and len(value) > len(suffix):
+            if value.endswith(suffix) and len(value) > len(suffix):
                 return value[:-len(suffix)]
         return value
     return argv0.rsplit("/", 1)[-1]
@@ -208,7 +208,8 @@ def _append_quoted(word: list, text: str, start: int, *, posix: bool) -> tuple[i
 
     POSIX double quotes honor backslash escapes for ``$``, backtick, ``"``,
     ``\\`` and line continuation; single quotes are literal. Under Windows
-    semantics backslash is a literal path separator and quotes only group.
+    semantics backslash is a literal path separator and PowerShell doubles
+    apostrophes inside single-quoted paths.
     """
     quote = text[start]
     index = start + 1
@@ -230,6 +231,10 @@ def _append_quoted(word: list, text: str, start: int, *, posix: bool) -> tuple[i
             index += 1
             continue
         if char == "'":
+            if not posix and text.startswith("''", index):
+                word.append("'")
+                index += 2
+                continue
             return index + 1, True
         word.append(char)
         index += 1
@@ -257,7 +262,8 @@ def _read_shell_word(text: str, start: int, *, posix: bool,
                 word.append(char)
                 index += 1
                 continue
-            word.append(text[index + 1])
+            if text[index + 1] != "\n":
+                word.append(text[index + 1])
             index += 2
             continue
         word.append(char)
@@ -311,7 +317,9 @@ def _split_shell_segments(text: str, *, posix: bool) -> tuple[list[str], bool]:
             buffer.append(text[index:index + 2])
             index += 2
             continue
-        previous = text[index - 1] if index else ""
+        # Only a standalone bracket can form >& / <& / >|. Escapes and
+        # quoted spans are stored as whole chunks in the buffer.
+        previous = buffer[-1] if buffer else ""
         following = text[index + 1] if index + 1 < len(text) else ""
         if char in ";\r\n":
             segments.append("".join(buffer))
@@ -393,10 +401,13 @@ def _scan_redirections(text: str, *, posix: bool) -> tuple[bool, list]:
                 targets.append(target)
             continue
         if char == "<":
-            if following in ("<", "("):
-                index += 2  # heredoc/herestring or process substitution
+            if following == "(":
+                index += 2  # process substitution
                 continue
             detected = True
+            if following == "<":
+                index += 3 if text.startswith("<<<", index) else 2
+                continue  # here-strings and heredocs have no file operand
             if following == "&":
                 _, index = _redirect_target(text, index + 2, posix=posix)
                 continue
