@@ -14,7 +14,7 @@ SCRIPTS = ROOT / "plugins/gravitas-antigravity/scripts"
 sys.path.insert(0, str(SCRIPTS))
 
 from evidence_chain import append_evidence
-from gravitas_trace import MAX_STATE_BYTES, lint_trace
+from gravitas_trace import MAX_STATE_BYTES, _fresh_owned_pass, _stale_validator_passes, lint_trace
 
 
 class TraceLinterTests(unittest.TestCase):
@@ -150,6 +150,53 @@ class TraceLinterTests(unittest.TestCase):
 
         result = self.lint()
         self.assertNotIn("unchanged_repeated_reads", {item["pattern"] for item in result["findings"]})
+
+    def test_consecutive_native_validators_do_not_stale_earlier_criteria(self):
+        evidence = []
+        for key in ("a", "b"):
+            wrapper = {"source": "write", "mutation_kind": "native_validator", "mutation_id": key * 64}
+            evidence.extend([
+                dict(wrapper, mutation_phase="intent"),
+                {"source": "validator", "validator_id": key, "criterion_ids": [key], "verdict": "PASS"},
+                dict(wrapper, mutation_phase="completion"),
+            ])
+        self.assertEqual(_stale_validator_passes(evidence), 0)
+        self.assertFalse(_fresh_owned_pass(evidence))
+        evidence.insert(3, {"source": "write", "file": "src/app.py"})
+        self.assertEqual(_stale_validator_passes(evidence), 1)
+
+    def test_native_validator_requires_a_correlated_successful_run(self):
+        def run(key):
+            wrapper = dict(source="write", mutation_kind="native_validator",
+                           mutation_id=key * 64, native_command_sha256="0" * 64)
+            binding = dict(validator_id=key, criterion_ids=[key], contract_sha256="1" * 64)
+            return [
+                dict(wrapper, **binding, mutation_phase="intent", event_hash=key * 64,
+                     native_validator_command_sha256="2" * 64),
+                dict(binding, source="validator", verdict="PASS", native_operation_id=key * 64,
+                     event_hash=("3" + key) * 32, validation_start_head=key * 64, command_sha256="2" * 64,
+                     exit_code=0, timed_out=False, leftover_processes=False, source_snapshot_incomplete=False,
+                     git_snapshot_status="captured", working_tree_sha256="4" * 64, source_snapshot_changed=False),
+                dict(wrapper, mutation_phase="completion", success=True, event_hash=("5" + key) * 32),
+            ]
+
+        first = run("a")
+        intent, result, completion = run("b")
+        both = first + [intent, result, completion]
+        self.assertEqual(_stale_validator_passes(both), 0)
+        self.assertTrue(_fresh_owned_pass(both))
+        changed = first + [intent, dict(result, working_tree_sha256="f" * 64), completion]
+        self.assertEqual(_stale_validator_passes(changed), 1)
+        self.assertTrue(_fresh_owned_pass(changed))
+        for events in ([intent], [completion], [intent, completion],
+                       [intent, dict(result, verdict="FAIL"), completion],
+                       [intent, result, dict(completion, success=False)],
+                       [intent, result, dict(completion, mutation_id="c" * 64)],
+                       [intent, result, dict(completion, native_command_sha256="c" * 64)],
+                       [intent, result, completion, completion]):
+            with self.subTest(events=events):
+                self.assertGreaterEqual(_stale_validator_passes(first + events), 1)
+                self.assertFalse(_fresh_owned_pass(first + events))
 
     def test_write_after_latest_validator_pass_is_reported(self):
         self.append_validator_evidence()

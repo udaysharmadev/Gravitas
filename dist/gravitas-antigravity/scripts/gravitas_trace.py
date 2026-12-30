@@ -13,7 +13,7 @@ from collections import defaultdict
 from pathlib import Path
 
 from evidence_chain import anchor_path, resolution_matches, resolution_records, verify_with_anchor
-from gravitas_evidence import owned_validator_pass
+from gravitas_evidence import native_validator_match, owned_validator_pass
 
 DEFAULT_MAX_EVENTS = 5_000
 DEFAULT_MAX_BYTES = 4_000_000
@@ -166,14 +166,54 @@ def _read_repetitions(evidence: list[dict]) -> tuple[int, int]:
     return total_reads, duplicates
 
 
-def _stale_validator_passes(evidence: list[dict]) -> int:
-    latest_by_validator_criterion: dict[tuple[str, str], tuple[int, str]] = {}
-    last_mutation = -1
+def _last_workspace_write(evidence: list[dict]) -> int:
+    """Ignore only paired native validator wrappers around a successful run."""
+    # Group once so matching each operation never rescans the whole trace.
+    operations = defaultdict(list)
+    last_write = -1
     for index, row in enumerate(evidence):
         if row.get("source") == "write":
-            if not (row.get("mutation_kind") == "native_validator"
-                    and row.get("mutation_phase") == "completion"):
-                last_mutation = index
+            identifier = row.get("mutation_id") if row.get("mutation_kind") == "native_validator" else None
+            if not isinstance(identifier, str) or not _SHA256.fullmatch(identifier):
+                last_write = index
+                continue
+            operations[identifier].append(index)
+        elif row.get("source") == "validator":
+            identifier = row.get("native_operation_id")
+            if isinstance(identifier, str) and _SHA256.fullmatch(identifier):
+                operations[identifier].append(index)
+
+    previous_snapshot = None
+    for indices in operations.values():
+        rows = [evidence[i] for i in indices]
+        if len(rows) == 3 and native_validator_match(rows[1], rows):
+            snapshot = tuple(rows[1].get(k) for k in ("working_tree_sha256", "git_head", "contract_sha256"))
+            if previous_snapshot is not None and snapshot != previous_snapshot:
+                last_write = max(last_write, indices[0])
+            previous_snapshot = snapshot
+            continue
+        # Minimal diagnostic traces can omit command and run bindings. Only
+        # recognize an unambiguous adjacent intent / PASS / completion triple.
+        if len(rows) == 2 and indices[1] == indices[0] + 2:
+            intent, completion = rows
+            run = evidence[indices[0] + 1]
+            if (intent.get("source") == completion.get("source") == "write"
+                    and intent.get("mutation_phase") == "intent" and completion.get("mutation_phase") == "completion"
+                    and completion.get("success", True) is True
+                    and "native_command_sha256" not in intent and "native_command_sha256" not in completion
+                    and "native_operation_id" not in run and run.get("source") == "validator"
+                    and run.get("verdict") == "PASS"):
+                continue
+        for index in indices:
+            if evidence[index].get("source") == "write":
+                last_write = max(last_write, index)
+    return last_write
+
+
+def _stale_validator_passes(evidence: list[dict]) -> int:
+    latest_by_validator_criterion: dict[tuple[str, str], tuple[int, str]] = {}
+    last_mutation = _last_workspace_write(evidence)
+    for index, row in enumerate(evidence):
         if row.get("source") != "validator":
             continue
         validator_id, criteria = row.get("validator_id"), row.get("criterion_ids")
@@ -215,10 +255,7 @@ def _state_metadata(session_dir: Path) -> tuple[dict, dict]:
 
 def _fresh_owned_pass(evidence: list[dict]) -> bool:
     """Return whether an owned PASS follows every recorded workspace write."""
-    last_write = max((i for i, row in enumerate(evidence)
-                      if row.get("source") == "write"
-                      and not (row.get("mutation_kind") == "native_validator"
-                               and row.get("mutation_phase") == "completion")), default=-1)
+    last_write = _last_workspace_write(evidence)
     return any(i > last_write and owned_validator_pass(row)
                for i, row in enumerate(evidence))
 
