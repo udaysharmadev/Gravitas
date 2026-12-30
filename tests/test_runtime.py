@@ -1060,6 +1060,29 @@ class RuntimeTests(unittest.TestCase):
             formatted = pre_tool._format_native_validator_command(args)
             self.assertEqual(shlex.split(formatted), args)
 
+    def test_native_validator_request_preserves_windows_backslash_paths(self):
+        import pre_tool
+        request = pre_tool.native_validator_request(
+            r"gravitas validator --native --session-dir C:\repo\.gravitas\sessions\s1 "
+            r"--validator-id unit --criterion-id AC1 -- python -m unittest", windows=True)
+        self.assertEqual(request["session"], r"C:\repo\.gravitas\sessions\s1")
+        self.assertEqual(request["validator"], "unit")
+        self.assertEqual(request["criteria"], ["AC1"])
+        self.assertEqual(request["command"], ["python", "-m", "unittest"])
+        quoted = pre_tool.native_validator_request(
+            r'gravitas.exe validator --native --session-dir "C:\My Repo\.gravitas\sessions\s1" '
+            r"--validator-id unit -- python -m unittest", windows=True)
+        self.assertEqual(quoted["session"], r"C:\My Repo\.gravitas\sessions\s1")
+        shim = pre_tool.native_validator_request(
+            r"C:\Users\test\AppData\Local\Programs\Python\Scripts\gravitas.cmd validator --native "
+            r"--session-dir C:\repo\.gravitas\sessions\s1 --validator-id unit -- python -m unittest",
+            windows=True)
+        self.assertEqual(shim["session"], r"C:\repo\.gravitas\sessions\s1")
+        posix = pre_tool.native_validator_request(
+            "gravitas validator --native --session-dir 'my repo/sessions/s1' "
+            "--validator-id unit -- python -m unittest", windows=False)
+        self.assertEqual(posix["session"], "my repo/sessions/s1")
+
     def test_shell_mutation_invalidates_prior_validator_pass_end_to_end(self):
         session = self.init({
             "mode": "implement", "objective": "x",
