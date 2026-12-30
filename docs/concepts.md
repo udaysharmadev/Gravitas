@@ -135,11 +135,19 @@ and each current ancestor contract. Pre-existing child registrations without
 this binding cannot exercise those capabilities or hand off; recreate the
 delegation after upgrading. The handoff and stop gate also recheck the
 registration, parent association, and current ancestor authority, so cancelled
-or revoked work cannot be marked complete. `gravitas cancel-children` revokes
-active registrations, and child deadlines expire them automatically. These
-actions deny future hook-authorized operations; they cannot stop a process
-already owned by the host. Local tests cover these policy paths, while live
-Antigravity scheduling and process behavior remain unverified. These checks
+or revoked work cannot be marked complete. When the host confirms a successful
+`manage_subagents(Action="kill"|"kill_all")` call, `PostToolUse` reconciles
+matching active child registrations to `cancelled` without downgrading already
+`complete` children, deleting session directories/evidence, or invalidating
+parent validator freshness. `complete_child_handoff` is idempotent for already
+`complete` children whose evidence chain remains valid and still rejects
+`cancelled`/`timed_out` handoffs. `gravitas cancel-children` (with optional
+`--if-active`) revokes active registrations, `gravitas reconcile-children`
+inspects (`--dry-run`) and reconciles orphaned registrations against host-reported
+active IDs (`--active-id` / `--no-active` / `--child-key`), and child deadlines
+expire them automatically. These actions deny future hook-authorized operations;
+they cannot stop a process already owned by the host. Local tests cover these
+policy paths, while live Antigravity scheduling and process behavior remain unverified. These checks
 are hook policy, not isolation from external processes or concurrent contract
 edits.
 

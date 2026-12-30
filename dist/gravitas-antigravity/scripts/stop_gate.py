@@ -19,16 +19,21 @@ from hook_runtime import ensure_jsonschema_runtime
 from datetime import datetime, timezone
 from session_context import conversation_key, enter_workspace, session_dir_for_payload
 from child_session import (
+    _safe_child_dir,
+    child_registration_status,
     claim_pending_child,
     complete_child_handoff,
     expire_children,
     incomplete_children,
     validate_child_authority,
 )
+from process_runtime import reconcile_jobs
 from evidence_chain import (
+    LockAcquisitionError,
     active_failures,
     append_evidence,
     load_failures,
+    read_text_retry,
     resolution_matches,
     resolution_records,
     verify_with_anchor,
@@ -101,8 +106,7 @@ def load_evidence(session_dir: Path) -> list:
 def load_state(session_dir: Path) -> dict:
     state_path = session_dir / "state.json"
     if state_path.exists():
-        with open(state_path, encoding="utf-8") as f:
-            return json.load(f)
+        return json.loads(read_text_retry(state_path, encoding="utf-8"))
     return {}
 
 
@@ -292,9 +296,22 @@ def handoff_child(session_dir: Path, contract: dict) -> tuple[str, str] | None:
             f"UNVERIFIED: parent session {parent_session!r} not found; child work cannot be credited",
         )
     try:
+        reg_status = child_registration_status(session_dir, contract)
+    except LockAcquisitionError as error:
+        return ("continue", f"child handoff blocked by parent state lock: {error}")
+    if reg_status in ("cancelled", "timed_out"):
+        return (
+            "unverified",
+            f"child delegation was {reg_status} by parent; stopping as UNVERIFIED without crediting parent",
+        )
+    try:
         complete_child_handoff(parent_dir, session_dir)
+    except LockAcquisitionError as error:
+        return ("continue", f"child handoff blocked by parent state lock: {error}")
     except ValueError as error:
         return ("continue", f"child handoff not ready: {error}")
+    except OSError as error:
+        return ("continue", f"child handoff failed due to I/O error: {error}")
     return None
 
 
@@ -315,7 +332,18 @@ def main():
                           "reason": "Completion gate: hook workspace unavailable; cannot verify completion"}))
         return
 
-    session_dir = claim_pending_child(payload) or session_dir_for_payload(payload)
+    try:
+        session_dir = claim_pending_child(payload) or session_dir_for_payload(payload)
+    except LockAcquisitionError as error:
+        session_dir = session_dir_for_payload(payload)
+        reason = (
+            f"Completion gate: could not acquire session state lock while claiming pending child ({error}); "
+            "retry once lock contention clears."
+        )
+        if session_dir and session_dir.is_dir():
+            record_stop_gate_cycle(session_dir, "continue", reason)
+        print(json.dumps({"decision": "continue", "reason": reason}))
+        return
 
     # Legacy hooks can run before Gravitas is initialized. A named native
     # conversation, however, must not silently fall back to verified stop.
@@ -346,6 +374,14 @@ def main():
 
     try:
         expire_children(session_dir)
+    except LockAcquisitionError as error:
+        reason = (
+            f"Completion gate: could not acquire session state lock while expiring children ({error}); "
+            "session state was not judged invalid. Retry once lock contention clears."
+        )
+        record_stop_gate_cycle(session_dir, "continue", reason)
+        print(json.dumps({"decision": "continue", "reason": reason}))
+        return
     except (OSError, ValueError):
         reason = "Completion gate: child session state is invalid; cannot verify completion."
         record_stop_gate_cycle(session_dir, "continue", reason)
@@ -365,25 +401,62 @@ def main():
 
     try:
         pending_children = incomplete_children(session_dir)
+    except LockAcquisitionError as error:
+        reason = (
+            f"Completion gate: could not acquire session state lock while checking children ({error}); "
+            "session state was not judged invalid. Retry once lock contention clears."
+        )
+        record_stop_gate_cycle(session_dir, "continue", reason)
+        print(json.dumps({"decision": "continue", "reason": reason}))
+        return
     except (OSError, ValueError):
         reason = "Completion gate: child session state is invalid; cannot verify completion."
         record_stop_gate_cycle(session_dir, "continue", reason)
         print(json.dumps({"decision": "continue", "reason": reason}))
         return
     if pending_children:
-        reason = ("Completion gate: child session(s) not yet handed off: "
-                  + ", ".join(pending_children[:3])
-                  + (" and more" if len(pending_children) > 3 else "")
-                  + ". Complete the handoff before stopping.")
+        reason = (
+            "Completion gate: child session(s) not yet handed off: "
+            + ", ".join(pending_children[:3])
+            + (" and more" if len(pending_children) > 3 else "")
+            + ". Complete the handoff before stopping, or if a child was terminated or orphaned, run "
+            f"`gravitas reconcile-children --session-dir {session_dir} --dry-run` or "
+            f"`gravitas cancel-children --session-dir {session_dir} --child-key {pending_children[0]} --reason \"<reason>\"`."
+        )
         record_stop_gate_cycle(session_dir, "continue", reason)
         print(json.dumps({"decision": "continue", "reason": reason}))
         return
 
-    state = load_state(session_dir)
+    try:
+        jobs = reconcile_jobs(session_dir)
+    except (LockAcquisitionError, OSError, ValueError):
+        reason = "Completion gate: unable to reconcile managed jobs. Check job status before stopping."
+        record_stop_gate_cycle(session_dir, "continue", reason)
+        print(json.dumps({"decision": "continue", "reason": reason}))
+        return
+    try:
+        state = load_state(session_dir)
+    except LockAcquisitionError as error:
+        reason = (
+            f"Completion gate: could not read session state due to lock/sharing contention ({error}); "
+            "retry once contention clears."
+        )
+        record_stop_gate_cycle(session_dir, "continue", reason)
+        print(json.dumps({"decision": "continue", "reason": reason}))
+        return
     running_tasks = [task for task in state.get("background_tasks", [])
                      if isinstance(task, dict) and task.get("status") == "running"]
+    # A supervisor can update its metadata just before the state mirror is written.
+    mirrored_ids = {task.get("id") for task in running_tasks if isinstance(task.get("id"), str)}
+    running_tasks.extend({"id": job["job_id"]} for job in jobs
+                         if job["status"] in ("starting", "running") and job["job_id"] not in mirrored_ids)
     if running_tasks:
-        reason = f"Completion gate: {len(running_tasks)} background task(s) still running."
+        first_id = str(running_tasks[0].get("id") or "<job-id>")
+        reason = (
+            f"Completion gate: {len(running_tasks)} background task(s) still running. "
+            f"Check `gravitas job status --session-dir \"{session_dir}\"` or cancel with "
+            f"`gravitas job cancel --session-dir \"{session_dir}\" --job-id \"{first_id}\"`."
+        )
         record_stop_gate_cycle(session_dir, "continue", reason)
         print(json.dumps({"decision": "continue", "reason": reason}))
         return
@@ -420,8 +493,71 @@ def main():
         print(json.dumps({"decision": "continue", "reason": reason}))
         return
 
+    # A child whose handoff already completed or whose delegation was explicitly
+    # cancelled/timed out by its parent must not deadlock in validate_child_authority
+    # (which only accepts status == "incomplete").
+    if contract.get("parent_session"):
+        try:
+            reg_status = child_registration_status(session_dir, contract)
+        except LockAcquisitionError as error:
+            reason = (
+                f"Completion gate: could not acquire session state lock while checking child registration ({error}); "
+                "retry once lock contention clears."
+            )
+            record_stop_gate_cycle(session_dir, "continue", reason)
+            print(json.dumps({"decision": "continue", "reason": reason}))
+            return
+        if reg_status == "complete":
+            valid, chain_reason = verify_with_anchor(session_dir)
+            if not valid:
+                reason = f"Completion gate: evidence chain invalid ({chain_reason}); refusing completion"
+                record_stop_gate_cycle(session_dir, "continue", reason)
+                print(json.dumps({"decision": "continue", "reason": reason}))
+                return
+            completed_evidence = load_evidence(session_dir)
+            if not native_mutations_settled(completed_evidence):
+                reason = "Completion gate: completed child has unsettled native mutations; refusing completion"
+                record_stop_gate_cycle(session_dir, "continue", reason)
+                print(json.dumps({"decision": "continue", "reason": reason}))
+                return
+            child_criteria = contract.get("acceptance_criteria")
+            if isinstance(child_criteria, list) and child_criteria:
+                child_states = criterion_states(contract, completed_evidence)
+                still_uncovered = [
+                    criterion_id(item, index)
+                    for index, item in enumerate(child_criteria, 1)
+                    if child_states.get(criterion_id(item, index), {}).get("status") != "PASS"
+                ]
+                if still_uncovered:
+                    reason = (
+                        "Completion gate: completed child no longer has fresh PASS for: "
+                        + ", ".join(still_uncovered)
+                    )
+                    record_stop_gate_cycle(session_dir, "continue", reason)
+                    print(json.dumps({"decision": "continue", "reason": reason}))
+                    return
+            record_stop_gate_cycle(session_dir, "allow", "child already handed off")
+            print(json.dumps({"decision": "allow"}))
+            return
+        if reg_status in ("cancelled", "timed_out"):
+            reason = (
+                f"Completion gate: child delegation was {reg_status} by parent; "
+                "stopping as UNVERIFIED without crediting parent."
+            )
+            record_stop_gate_cycle(session_dir, "allow-unverified", reason)
+            print(json.dumps({"decision": "allow", "reason": reason}))
+            return
+
     try:
         validate_child_authority(session_dir, contract)
+    except LockAcquisitionError as error:
+        reason = (
+            f"Completion gate: could not acquire session state lock while validating delegation authority ({error}); "
+            "retry once lock contention clears."
+        )
+        record_stop_gate_cycle(session_dir, "continue", reason)
+        print(json.dumps({"decision": "continue", "reason": reason}))
+        return
     except (OSError, ValueError):
         reason = "Completion gate: session delegation authority is missing, changed, or revoked."
         record_stop_gate_cycle(session_dir, "continue", reason)
@@ -461,8 +597,58 @@ def main():
                 print(json.dumps({"decision": "continue", "reason": reason}))
                 return
 
+    def _verified_delegation_complete() -> bool:
+        children = state.get("child_sessions", [])
+        if not isinstance(children, list):
+            return False
+        for item in children:
+            if not isinstance(item, dict) or item.get("status") != "complete":
+                continue
+            child_dir = _safe_child_dir(session_dir, item.get("key"))
+            if child_dir is None or not child_dir.is_dir():
+                continue
+            try:
+                child_contract = json.loads((child_dir / "contract.json").read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                continue
+            if not isinstance(child_contract, dict) or child_contract.get("parent_session") != session_dir.name:
+                continue
+            if child_registration_status(child_dir, child_contract) != "complete":
+                continue
+            if verify_with_anchor(child_dir)[0]:
+                return True
+        return False
+
+    # Validate delegation_policy strictly before any root allow return (including
+    # advisory root contracts) so malformed values fail closed and required
+    # delegation cannot be satisfied by self-review or forged state.json entries.
+    if not contract.get("parent_session") and "delegation_policy" in contract:
+        delegation_policy = contract["delegation_policy"]
+        if (
+            not isinstance(delegation_policy, str)
+            or delegation_policy not in ("forbidden", "allowed", "required")
+        ):
+            reason = f"Completion gate: invalid delegation_policy {delegation_policy!r}; refusing completion."
+            record_stop_gate_cycle(session_dir, "continue", reason)
+            print(json.dumps({"decision": "continue", "reason": reason}))
+            return
+        if delegation_policy == "required" and not _verified_delegation_complete():
+            reason = (
+                "Completion gate: delegation_policy='required' is not satisfied by self-review, "
+                "unverified state.json entries, or incomplete/cancelled child sessions; complete at "
+                "least one verified delegated child handoff before stopping."
+            )
+            record_stop_gate_cycle(session_dir, "continue", reason)
+            print(json.dumps({"decision": "continue", "reason": reason}))
+            return
+
+    if "advisory" in contract and type(contract["advisory"]) is not bool:
+        reason = "Completion gate: contract has invalid advisory flag; refusing completion."
+        record_stop_gate_cycle(session_dir, "continue", reason)
+        print(json.dumps({"decision": "continue", "reason": reason}))
+        return
     acceptance_criteria = contract.get("acceptance_criteria")
-    if contract.get("advisory") and (
+    if contract.get("advisory") is True and (
         not isinstance(acceptance_criteria, list) or not acceptance_criteria
     ):
         valid, chain_reason = verify_with_anchor(session_dir)

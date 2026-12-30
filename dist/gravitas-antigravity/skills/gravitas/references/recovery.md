@@ -117,6 +117,36 @@ commits to. Legacy `resolved:true` failure markers without `resolution_id`
 stay unresolved by design; re-resolve them with
 `gravitas resolve-failure --session-dir … --fingerprint … --reason … --file … [--criterion-id …]`.
 
+## Orphaned Child-Session Recovery
+
+If a child subagent crashed, was terminated before handoff reconciliation, or
+remains stuck in `state.json` after the host confirms it is no longer active:
+
+1. Confirm active subagents in the host (`manage_subagents(Action="list")`).
+2. Inspect persisted child registrations without mutating state:
+   ```sh
+   gravitas reconcile-children --session-dir .gravitas/sessions/<task-id> --dry-run
+   ```
+3. Reconcile only confirmed-inactive registrations (this marks them `cancelled`,
+   never `complete`, and preserves all child session directories and evidence):
+   ```sh
+   # Host reports zero active subagents:
+   gravitas reconcile-children --session-dir .gravitas/sessions/<task-id> \
+     --no-active --reason "confirmed inactive after termination"
+
+   # Or keep specific active children untouched (repeatable):
+   gravitas reconcile-children --session-dir .gravitas/sessions/<task-id> \
+     --active-id <active-conv-id> --reason "orphan reconciliation"
+
+   # Or cancel a single child (idempotent with --if-active):
+   gravitas cancel-children --session-dir .gravitas/sessions/<task-id> \
+     --child-key <child-key-or-conv-id> --if-active --reason "terminated"
+   ```
+
+Successful `manage_subagents(Action="kill"|"kill_all")` calls reconcile
+automatically in `PostToolUse`. Do not delete `.gravitas/sessions/` records or
+manually mark incomplete children `complete`.
+
 ## Circuit Breaker
 
 The recovery CLI applies a smaller deterministic circuit breaker: two

@@ -85,6 +85,53 @@ class CancelChildrenTests(unittest.TestCase):
             self.assertEqual(result.returncode, 1)
             self.assertIn("under this workspace", json.loads(result.stdout)["error"])
 
+    def test_cancel_children_if_active_is_idempotent(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            session = Path(tmp) / ".gravitas" / "sessions" / "parent"
+            session.mkdir(parents=True)
+            (session / "state.json").write_text(json.dumps({"child_sessions": [
+                {"key": "child-1", "pending_key": "pending-1", "status": "incomplete", "criteria": ["AC1"]}
+            ]}))
+            first = cli("cancel-children", "--session-dir", str(session),
+                        "--child-key", "child-1", "--reason", "first", cwd=tmp)
+            self.assertEqual(first.returncode, 0, first.stderr)
+            second = cli("cancel-children", "--session-dir", str(session),
+                         "--child-key", "child-1", "--if-active", "--reason", "second", cwd=tmp)
+            self.assertEqual(second.returncode, 0, second.stderr)
+            self.assertEqual(json.loads(second.stdout)["cancelled"], [])
+            reg = json.loads((session / "state.json").read_text())["child_sessions"][0]
+            self.assertEqual(reg["terminal_reason"], "first")
+
+    def test_reconcile_children_dry_run_and_apply(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            session = Path(tmp) / ".gravitas" / "sessions" / "parent"
+            session.mkdir(parents=True)
+            (session / "state.json").write_text(json.dumps({"child_sessions": [
+                {"key": "child-done", "status": "complete", "criteria": []},
+                {"key": "child-orphan", "status": "incomplete", "criteria": ["AC1"]},
+                {"key": "child-live", "status": "incomplete", "criteria": ["AC2"]},
+            ]}))
+            dry = cli("reconcile-children", "--session-dir", str(session), "--dry-run", cwd=tmp)
+            self.assertEqual(dry.returncode, 0, dry.stderr)
+            dry_data = json.loads(dry.stdout)
+            self.assertTrue(dry_data["dry_run"])
+            orphan_info = next(c for c in dry_data["children"] if c["key"] == "child-orphan")
+            self.assertEqual(orphan_info["orphaned_hint"], "missing_session_dir")
+            applied = cli("reconcile-children", "--session-dir", str(session),
+                          "--active-id", "child-live", "--reason", "confirmed dead", cwd=tmp)
+            self.assertEqual(applied.returncode, 0, applied.stderr)
+            data = json.loads(applied.stdout)
+            self.assertEqual(data["cancelled"], ["child-orphan"])
+            self.assertEqual(data["skipped_active"], ["child-live"])
+            self.assertEqual(data["preserved_complete"], ["child-done"])
+            state = json.loads((session / "state.json").read_text())
+            statuses = {c["key"]: c["status"] for c in state["child_sessions"]}
+            self.assertEqual(statuses, {
+                "child-done": "complete",
+                "child-orphan": "cancelled",
+                "child-live": "incomplete",
+            })
+
 
 class ScoutCommandTests(unittest.TestCase):
     def make_repo(self, root):

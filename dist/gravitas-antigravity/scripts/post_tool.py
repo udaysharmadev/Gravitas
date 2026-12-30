@@ -19,8 +19,15 @@ from datetime import datetime, timezone
 from pathlib import Path
 from hook_runtime import ensure_jsonschema_runtime
 from session_context import conversation_key, enter_workspace, session_dir_for_payload
-from child_session import claim_pending_child
-from evidence_chain import append_evidence, file_sha256, native_operation_id, resolution_links, verify_with_anchor
+from child_session import claim_pending_child, reconcile_terminated_children
+from evidence_chain import (
+    LockAcquisitionError,
+    append_evidence,
+    file_sha256,
+    native_operation_id,
+    resolution_links,
+    verify_with_anchor,
+)
 from gravitas_action import (
     READ_TOOLS,
     WRITE_TOOLS,
@@ -132,7 +139,11 @@ def main():
     timestamp = datetime.now(timezone.utc).isoformat()
     roots = workspace_roots(antigravity_envelope(payload)[0])
 
-    session_dir = claim_pending_child(payload) or session_dir_for_payload(payload)
+    try:
+        session_dir = claim_pending_child(payload) or session_dir_for_payload(payload)
+    except LockAcquisitionError as error:
+        print(f"Gravitas PostToolUse lock error during claim: {error}", file=sys.stderr)
+        session_dir = session_dir_for_payload(payload)
     if conversation_key(payload):
         # PostToolUse is telemetry only. It must not create half-initialized
         # root sessions; SessionStart owns root initialization.
@@ -146,6 +157,64 @@ def main():
         print("{}")
         return
     fingerprint = action_fingerprint(tool_name, tool_input)
+
+    # Reconcile child-session state after explicit host termination calls.
+    # Only run on successful kill/kill_all; failed calls keep children active,
+    # and list output is never trusted to cancel possibly pending children.
+    # Do not write a synthetic "write" event into evidence.jsonl so existing
+    # parent validator freshness is preserved.
+    _kill_failure_re = re.compile(
+        r"(?i)\b(?:error:|failed\s+to\s+kill|could\s+not\s+kill|killed\s+0\b|"
+        r"no\s+(?:matching|active)\s+subagent|subagent\s+not\s+found)"
+    )
+
+    def _kill_output_failed(output: object) -> bool:
+        if isinstance(output, dict):
+            return output.get("success") is False or bool(output.get("error"))
+        if isinstance(output, str):
+            return bool(_kill_failure_re.search(output))
+        return False
+
+    if tool_name == "manage_subagents" and success is True and not _kill_output_failed(tool_output):
+        action = str(tool_input.get("Action") or tool_input.get("action") or "").strip().lower()
+        try:
+            if action == "kill_all":
+                reconcile_terminated_children(
+                    session_dir,
+                    kill_all=True,
+                    reason="terminated via manage_subagents kill_all",
+                )
+            elif action == "kill":
+                raw_ids = next(
+                    (
+                        tool_input[key]
+                        for key in ("ConversationIds", "conversation_ids", "ConversationId", "conversation_id")
+                        if key in tool_input
+                    ),
+                    None,
+                )
+                ids: list[str] = []
+                if isinstance(raw_ids, str):
+                    stripped = raw_ids.strip()
+                    if stripped.startswith("["):
+                        try:
+                            parsed = json.loads(stripped)
+                        except ValueError:
+                            parsed = None
+                        if isinstance(parsed, list):
+                            ids = [item.strip() for item in parsed if isinstance(item, str) and item.strip()]
+                    elif stripped:
+                        ids = [stripped]
+                elif isinstance(raw_ids, list):
+                    ids = [item.strip() for item in raw_ids if isinstance(item, str) and item.strip()]
+                if ids:
+                    reconcile_terminated_children(
+                        session_dir,
+                        conversation_ids=ids,
+                        reason="terminated via manage_subagents kill",
+                    )
+        except (LockAcquisitionError, OSError, ValueError) as error:
+            print(f"Gravitas PostToolUse child reconciliation error: {error}", file=sys.stderr)
 
     # Record file reads for read-before-write enforcement. The stored path is
     # canonical (absolute, realpath-resolved) so later compares are stable.
@@ -181,7 +250,12 @@ def main():
         command = tool_input.get("CommandLine", tool_input.get("command", ""))
         # A native validator wrapper is exempt from the generic shell post
         # write only when this exact host call matches an anchored pre-intent.
-        call_hash = native_operation_id(conversation_key(payload), payload.get("stepIdx"), tool_name, tool_input)
+        conv_key = conversation_key(payload)
+        call_hash = (
+            native_operation_id(conv_key, payload.get("stepIdx"), tool_name, tool_input)
+            if conv_key is not None
+            else None
+        )
         if call_hash and success is True:
             valid, _ = verify_with_anchor(session_dir)
             if valid:
@@ -236,7 +310,12 @@ def main():
     # Record file writes
     if tool_name in WRITE_TOOLS:
         target = target_file(tool_name, tool_input)
-        operation = native_operation_id(conversation_key(payload), payload.get("stepIdx"), tool_name, tool_input)
+        conv_key = conversation_key(payload)
+        operation = (
+            native_operation_id(conv_key, payload.get("stepIdx"), tool_name, tool_input)
+            if conv_key is not None
+            else None
+        )
         record_evidence(session_dir, {
             "source": "write",
             "file": str(canonical_path(target, roots)) if target else "",

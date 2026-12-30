@@ -15,7 +15,7 @@ import os
 import re
 from datetime import datetime, timezone, date
 from pathlib import Path
-from evidence_chain import file_lock
+from evidence_chain import atomic_write_text, file_lock
 from gravitas_policy import MODE_ALIASES, MODES, READ_ONLY_MODES, normalize_mode
 from session_context import conversation_key
 
@@ -62,8 +62,26 @@ def validate_formal_contract(contract: object) -> dict:
             raise ValueError("contract provisional must be a boolean")
         if provisional:
             raise ValueError("formal contract cannot have provisional=true")
-    if "advisory" in contract and type(contract["advisory"]) is not bool:
-        raise ValueError("contract advisory must be a boolean")
+    if "advisory" in contract:
+        if type(contract["advisory"]) is not bool:
+            raise ValueError("contract advisory must be a boolean")
+        if contract["advisory"] is True:
+            raise ValueError("formal root contract cannot have advisory=true")
+    if "parent_session" in contract or "child_key" in contract:
+        raise ValueError("formal root contract cannot declare parent_session or child_key")
+    if "task_id" in contract:
+        tid = contract["task_id"]
+        if (
+            not isinstance(tid, str)
+            or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}", tid)
+            or tid in {".", ".."}
+        ):
+            raise ValueError("contract task_id must be 1-128 safe characters (letters, numbers, dot, underscore, hyphen)")
+    for req_field in ("required_validators", "optional_validators"):
+        if req_field in contract:
+            items = contract[req_field]
+            if not isinstance(items, list) or any(not isinstance(item, str) or not item.strip() for item in items):
+                raise ValueError(f"contract {req_field} must be a list of non-empty strings")
     criteria = contract.get("acceptance_criteria")
     if not isinstance(criteria, list) or not criteria:
         raise ValueError("formal contract must declare a non-empty acceptance_criteria list")
@@ -90,7 +108,7 @@ def validate_formal_contract(contract: object) -> dict:
     if mode not in READ_ONLY_MODES:
         if not isinstance(scope, list) or not scope or any(not isinstance(p, str) or not p.strip() for p in scope):
             raise ValueError("formal non-read-only contract requires a non-empty allowed_write_scope list")
-    elif scope is not None:
+    elif "allowed_write_scope" in contract:
         if not isinstance(scope, list) or any(not isinstance(p, str) or not p.strip() for p in scope):
             raise ValueError("contract allowed_write_scope must be a list of non-empty strings")
     if "forbidden_scope" in contract:
@@ -127,9 +145,77 @@ def validate_formal_contract(contract: object) -> dict:
 
 
 def _atomic_write_json(target: Path, data: dict) -> None:
-    temporary = target.with_suffix(target.suffix + ".tmp")
-    temporary.write_text(json.dumps(data, indent=2), encoding="utf-8")
-    os.replace(temporary, target)
+    atomic_write_text(target, json.dumps(data, indent=2), fsync=False)
+
+
+def resolve_formalize_target(
+    *,
+    workspace: str | Path | None = None,
+    session_dir: str | Path | None = None,
+    conversation_id: str | None = None,
+    task_id: str | None = None,
+    create: bool = False,
+) -> Path:
+    """Deterministically resolve and validate a formalisation target directory.
+
+    Relative ``session_dir`` values resolve against ``workspace`` (default:
+    current working directory). By default (``create=False``), refuses to
+    silently create a new session directory when the target does not already
+    exist so running from the wrong directory cannot write phantom state into
+    an unrelated repository.
+    """
+    if isinstance(workspace, str) and not workspace.strip():
+        raise ValueError("workspace must be a non-empty directory path")
+    workspace_root = Path(workspace).resolve() if workspace is not None else Path.cwd().resolve()
+    if not workspace_root.is_dir():
+        raise ValueError(f"workspace directory does not exist: {workspace_root}")
+    sessions_root = (workspace_root / ".gravitas" / "sessions").resolve()
+
+    if session_dir is not None:
+        raw_session = Path(session_dir)
+        resolved = raw_session.resolve() if raw_session.is_absolute() else (workspace_root / raw_session).resolve()
+        if resolved.parent != sessions_root or resolved.name in ("", ".", ".."):
+            # Detect a valid session directory belonging to a different workspace
+            # and give an explicit --workspace recovery hint instead of redirecting.
+            if (
+                resolved.is_dir()
+                and resolved.parent.name == "sessions"
+                and resolved.parent.parent.name == ".gravitas"
+            ):
+                other_ws = resolved.parent.parent.parent
+                raise ValueError(
+                    f"session_dir {resolved} belongs to workspace {other_ws}, not {workspace_root}; "
+                    f"re-run with `--workspace \"{other_ws}\"` or from that workspace directory"
+                )
+            raise ValueError(
+                f"session_dir must be directly under {sessions_root} (got {resolved})"
+            )
+        target = resolved
+    elif conversation_id is not None:
+        if not isinstance(conversation_id, str) or not conversation_id.strip():
+            raise ValueError("conversation_id must be a non-empty string")
+        key = conversation_key({"conversationId": conversation_id})
+        if not key:
+            raise ValueError("conversation_id must be a non-empty string")
+        target = (sessions_root / key).resolve()
+        if target.parent != sessions_root or target.name != key:
+            raise ValueError(f"conversation session path escapes {sessions_root}")
+    elif task_id is not None:
+        if not isinstance(task_id, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}", task_id) or task_id in {".", ".."}:
+            raise ValueError("task_id must be 1-128 characters using letters, numbers, dot, underscore, or hyphen")
+        target = (sessions_root / task_id).resolve()
+        if target.parent != sessions_root or target.name != task_id:
+            raise ValueError(f"task session path escapes {sessions_root}")
+    else:
+        raise ValueError("one of --conversation-id, --session-dir, or --task-id is required")
+
+    if not create and not target.is_dir():
+        raise ValueError(
+            f"session directory does not exist under {sessions_root}: {target}. "
+            "Check that you are targeting the session's actual workspace with `--workspace <dir>`, "
+            "or pass `--create` to intentionally create a new formal session."
+        )
+    return target
 
 
 def formalize_session(
@@ -137,23 +223,36 @@ def formalize_session(
     contract: dict,
     *,
     task_id: str | None = None,
+    create: bool = False,
+    replace: bool = False,
 ) -> dict:
     """Promote a provisional (or new) root session to a validated formal contract.
 
-    Preserves existing evidence ledgers, read/file history, and timestamps.
-    Refuses to formalize a delegated child session so children cannot escalate
-    or detach from parent authority.
+    Preserves existing evidence ledgers, read/file history, extra state keys,
+    and timestamps. Refuses to silently create missing session directories
+    unless ``create=True``. Repeated formalisation with the identical contract
+    is an idempotent no-op; overwriting an already-formalised session with a
+    different contract requires ``replace=True``. Refuses to formalize a
+    delegated child session so children cannot escalate or detach from parent
+    authority.
     """
     validated = validate_formal_contract(contract)
-    session_dir.mkdir(parents=True, exist_ok=True)
+    if not create and not session_dir.is_dir():
+        raise ValueError(
+            f"session directory does not exist: {session_dir}. "
+            "Pass the correct `--workspace <dir>` or `--create` to intentionally create a new formal session."
+        )
+    if create:
+        session_dir.mkdir(parents=True, exist_ok=True)
     with file_lock(session_dir / ".state.lock"):
         contract_path = session_dir / "contract.json"
         existing_contract: dict = {}
         if contract_path.is_file():
             try:
                 loaded = json.loads(contract_path.read_text(encoding="utf-8"))
-                if isinstance(loaded, dict):
-                    existing_contract = loaded
+                if not isinstance(loaded, dict):
+                    raise ValueError("existing contract.json must contain a JSON object")
+                existing_contract = loaded
             except (OSError, json.JSONDecodeError) as error:
                 raise ValueError(f"existing contract.json is unreadable: {error}") from error
         if existing_contract.get("parent_session"):
@@ -161,10 +260,28 @@ def formalize_session(
 
         promoted = dict(validated)
         promoted.pop("provisional", None)
-        if promoted.get("advisory") is True and existing_contract.get("provisional") is True:
-            promoted.pop("advisory", None)
         session_key = str(existing_contract.get("session_key") or session_dir.name)
         promoted["session_key"] = session_key
+
+        already_formal = bool(existing_contract) and existing_contract.get("provisional") is not True
+        if already_formal:
+            if existing_contract == promoted:
+                return {
+                    "session_id": session_key,
+                    "session_dir": str(session_dir.resolve()),
+                    "mode": promoted.get("mode", "implement"),
+                    "provisional": False,
+                    "already_formalized": True,
+                    "changed": False,
+                    "criteria_count": len(promoted.get("acceptance_criteria", [])),
+                    "budget": promoted.get("budget", promoted.get("budget_profile", "balanced")),
+                    "delegation_policy": promoted.get("delegation_policy", "allowed"),
+                }
+            if not replace:
+                raise ValueError(
+                    "session is already formalized with a different contract; "
+                    "pass `--replace` to update it intentionally"
+                )
 
         now = datetime.now(timezone.utc).isoformat()
         state_path = session_dir / "state.json"
@@ -172,20 +289,27 @@ def formalize_session(
         if state_path.is_file():
             try:
                 loaded_state = json.loads(state_path.read_text(encoding="utf-8"))
-                if isinstance(loaded_state, dict):
-                    existing_state = loaded_state
+                if not isinstance(loaded_state, dict):
+                    raise ValueError("existing state.json must contain a JSON object")
+                existing_state = loaded_state
             except (OSError, json.JSONDecodeError) as error:
                 raise ValueError(f"existing state.json is unreadable: {error}") from error
+        if existing_state.get("parent_session"):
+            raise ValueError("cannot formalize a delegated child session; authority is derived from its parent")
 
+        existing_completed = existing_state.get("completed_criteria", [])
+        if not isinstance(existing_completed, list):
+            raise ValueError("existing state.json completed_criteria must be a list")
         new_criteria = criterion_ids(promoted)
         completed = [
-            cid for cid in existing_state.get("completed_criteria", [])
+            cid for cid in existing_completed
             if isinstance(cid, str) and cid in new_criteria
         ]
         pending = [cid for cid in new_criteria if cid not in completed]
 
-        state = {
-            "task_id": task_id or existing_state.get("task_id") or promoted.get("task_id") or session_key,
+        state = dict(existing_state)
+        state.update({
+            "task_id": task_id or promoted.get("task_id") or existing_state.get("task_id") or session_key,
             "session_key": session_key,
             "contract": "./contract.json",
             "phase": existing_state.get("phase") or "recon",
@@ -200,10 +324,8 @@ def formalize_session(
             "next_action": "Execute formal task contract and verify acceptance criteria",
             "created_at": existing_state.get("created_at") or now,
             "last_updated": now,
-            "formalized_at": now,
-        }
-        if "child_sessions" in existing_state:
-            state["child_sessions"] = existing_state["child_sessions"]
+            "formalized_at": existing_state.get("formalized_at") or now,
+        })
 
         coverage_path = session_dir / "coverage.json"
         existing_coverage: dict = {}
@@ -228,9 +350,11 @@ def formalize_session(
 
     return {
         "session_id": session_key,
-        "session_dir": str(session_dir),
+        "session_dir": str(session_dir.resolve()),
         "mode": promoted.get("mode", "implement"),
         "provisional": False,
+        "already_formalized": False,
+        "changed": True,
         "criteria_count": len(promoted.get("acceptance_criteria", [])),
         "budget": promoted.get("budget", promoted.get("budget_profile", "balanced")),
         "delegation_policy": promoted.get("delegation_policy", "allowed"),
@@ -243,8 +367,13 @@ def main():
     parser.add_argument('--task-id', help='Optional task ID (auto-generated if not provided)')
     parser.add_argument('--conversation-id', help='Antigravity conversation ID for isolated native-hook sessions')
     parser.add_argument('--session-dir', help='Target session directory under .gravitas/sessions')
+    parser.add_argument('--workspace', help='Explicit workspace root containing .gravitas/sessions')
     parser.add_argument('--formalize', action='store_true',
                         help='Validate and promote a session to a formal (non-provisional) contract, preserving ledgers')
+    parser.add_argument('--create', action='store_true',
+                        help='Allow --formalize to create a new session directory if it does not already exist')
+    parser.add_argument('--replace', action='store_true',
+                        help='Allow --formalize to replace an already-formalized contract with a different one')
     parser.add_argument('--contract-json', help='Task contract as inline JSON string')
     args = parser.parse_args()
 
@@ -270,29 +399,33 @@ def main():
         parser.error(f"could not load contract: {error}")
 
     if args.formalize:
-        if args.session_dir:
-            session_dir = Path(args.session_dir).resolve()
-            sessions_root = (Path.cwd() / '.gravitas' / 'sessions').resolve()
-            if session_dir.parent != sessions_root:
-                parser.error("session-dir must be directly under this workspace's .gravitas/sessions")
-        else:
-            task_id = args.task_id or (contract.get('task_id') if isinstance(contract, dict) else None)
-            if task_id is not None and (
-                not isinstance(task_id, str)
-                or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}", task_id)
-                or task_id in {".", ".."}
-            ):
-                parser.error("task_id must be 1-128 safe characters")
-            if not args.conversation_id and not task_id:
-                parser.error("--formalize requires --conversation-id, --session-dir, or --task-id")
-            session_key = conversation_key({'conversationId': args.conversation_id}) or task_id
-            session_dir = Path('.gravitas') / 'sessions' / str(session_key)
+        target_flags = [args.conversation_id is not None, args.session_dir is not None, args.task_id is not None]
+        if sum(target_flags) != 1:
+            parser.error("--formalize requires exactly one of --conversation-id, --session-dir, or --task-id")
+        if args.contract is not None and args.contract_json is not None:
+            parser.error("pass either --contract or --contract-json, not both")
         try:
-            result = formalize_session(session_dir, contract, task_id=args.task_id)
+            session_dir = resolve_formalize_target(
+                workspace=args.workspace,
+                session_dir=args.session_dir,
+                conversation_id=args.conversation_id,
+                task_id=args.task_id,
+                create=args.create,
+            )
+            result = formalize_session(
+                session_dir,
+                contract,
+                task_id=args.task_id,
+                create=args.create,
+                replace=args.replace,
+            )
         except (OSError, ValueError) as error:
             parser.error(str(error))
         print(json.dumps(result, indent=2))
         return
+
+    if args.workspace is not None or args.session_dir is not None or args.create or args.replace:
+        parser.error("--workspace, --session-dir, --create, and --replace require --formalize")
 
     contract = validate_contract(contract, parser)
 

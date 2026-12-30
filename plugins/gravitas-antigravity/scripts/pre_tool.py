@@ -31,6 +31,7 @@ from child_session import (
     validate_child_authority,
 )
 from evidence_chain import (
+    LockAcquisitionError,
     active_failures,
     append_evidence,
     anchor_path,
@@ -63,7 +64,10 @@ def load_contract(session_dir: Path) -> dict:
     contract_path = session_dir / "contract.json"
     if contract_path.exists():
         with open(contract_path, encoding="utf-8") as f:
-            return json.load(f)
+            loaded = json.load(f)
+        if not isinstance(loaded, dict):
+            raise ValueError("contract.json must contain a JSON object")
+        return loaded
     return {}
 
 
@@ -165,7 +169,12 @@ def main():
         return
 
     session_dir = session_dir_for_payload(payload)
-    contract = load_contract(session_dir) if session_dir else {}
+    contract_error: str | None = None
+    try:
+        contract = load_contract(session_dir) if session_dir else {}
+    except (OSError, ValueError) as error:
+        contract = {}
+        contract_error = str(error)
     # A subagent's first hook can arrive before its SessionStart handler has
     # claimed the pending spawn, OR SessionStart may have raced ahead of
     # lastUserInput/transcript and written a provisional bootstrap contract.
@@ -174,7 +183,14 @@ def main():
     if (session_dir is None
             or not (session_dir / "contract.json").exists()
             or (contract.get("provisional") is True and not contract.get("parent_session"))):
-        claimed = claim_pending_child(payload)
+        try:
+            claimed = claim_pending_child(payload)
+        except LockAcquisitionError as error:
+            deny(
+                f"Delegated child claim blocked: could not acquire session state lock ({error}). "
+                "Refusing to bootstrap a standalone provisional session; retry once lock contention clears."
+            )
+            return
         if claimed is not None:
             session_dir = claimed
         elif (
@@ -202,7 +218,15 @@ def main():
                     session_dir = session_dir_for_payload(payload)
                 except (OSError, ValueError):
                     pass
-    contract = load_contract(session_dir) if session_dir else {}
+    if contract_error is None:
+        try:
+            contract = load_contract(session_dir) if session_dir else {}
+        except (OSError, ValueError) as error:
+            contract = {}
+            contract_error = str(error)
+    if contract_error is not None:
+        deny(f"Contract is corrupt or unreadable ({contract_error}); denied fail-closed.")
+        return
     raw_mode = contract.get("mode", "implement")
     if raw_mode not in MODES and raw_mode not in MODE_ALIASES:
         deny(f"Unknown contract mode {raw_mode!r}; denied fail-closed.")
@@ -210,53 +234,95 @@ def main():
     mode = normalize_mode(raw_mode)
 
     if action.tool == "invoke_subagent":
+        scripts_init = Path(__file__).with_name("init_session.py").resolve()
+        abs_session = session_dir.resolve() if session_dir else None
+        workspace_ref = str(Path.cwd().resolve())
+        session_ref = str(abs_session) if abs_session else "<session-dir>"
+        create_flag = " --create" if not abs_session else ""
+        formalize_help = (
+            f"Run `gravitas formalize --workspace \"{workspace_ref}\" --session-dir \"{session_ref}\"{create_flag} --contract <file>` "
+            f"(or if `gravitas` is not on PATH: `python \"{scripts_init}\" --formalize --workspace \"{workspace_ref}\" --session-dir \"{session_ref}\"{create_flag} --contract <file>`). "
+            "Prefer `--contract <file>` over inline `--contract-json` on Windows PowerShell 5.1. "
+            "Do not silently substitute inline self-review for required independent review."
+        )
+        if not session_dir or not (session_dir / "contract.json").is_file():
+            deny("Session is uninitialized (missing contract.json); delegation denied fail-closed. " + formalize_help)
+            return
         if "provisional" in contract and type(contract["provisional"]) is not bool:
             deny("Contract has invalid provisional flag; delegation denied fail-closed.")
             return
+        if "advisory" in contract and type(contract["advisory"]) is not bool:
+            deny("Contract has invalid advisory flag; delegation denied fail-closed.")
+            return
         if contract.get("provisional") is True:
             deny(
-                "Delegation is disabled for a provisional root session; create a formal task contract first "
-                "using `gravitas formalize --conversation-id <id> --contract <file>` (or `--contract-json`)."
+                "Delegation is disabled for a provisional root session; create a formal task contract first. "
+                + formalize_help
             )
             return
-        delegation_policy = contract.get("delegation_policy")
-        if delegation_policy is not None and delegation_policy not in ("forbidden", "allowed", "required"):
-            deny(f"Invalid delegation_policy {delegation_policy!r}; delegation denied fail-closed.")
-            return
-        if delegation_policy == "forbidden":
-            deny("Delegation is disallowed by contract delegation_policy='forbidden'.")
-            return
-        if contract and not contract.get("parent_session"):
+        if "delegation_policy" in contract:
+            delegation_policy = contract["delegation_policy"]
+            if (
+                not isinstance(delegation_policy, str)
+                or delegation_policy not in ("forbidden", "allowed", "required")
+            ):
+                deny(f"Invalid delegation_policy {delegation_policy!r}; delegation denied fail-closed.")
+                return
+            if delegation_policy == "forbidden":
+                deny("Delegation is disallowed by contract delegation_policy='forbidden'.")
+                return
+        if not contract.get("parent_session"):
             criteria = contract.get("acceptance_criteria")
-            if not isinstance(criteria, list) or (not criteria and not contract.get("advisory")):
+            if not isinstance(criteria, list) or (not criteria and contract.get("advisory") is not True):
                 deny(
-                    "Delegation requires a formal task contract with acceptance_criteria; "
-                    "run `gravitas formalize --conversation-id <id> --contract <file>` first."
+                    "Delegation requires a formal task contract with acceptance_criteria. "
+                    + formalize_help
                 )
                 return
 
-    if (session_dir and contract and (action.kind in ("write", "execute", "network")
-                                      or action.tool == "invoke_subagent")):
+    if (session_dir and (session_dir / "contract.json").is_file()
+            and (action.kind in ("write", "execute", "network") or action.tool == "invoke_subagent")):
         try:
             validate_child_authority(session_dir, contract)
+        except LockAcquisitionError as error:
+            deny(
+                f"Child delegation authority check blocked by session state lock ({error}); "
+                "retry once lock contention clears."
+            )
+            return
         except (OSError, ValueError):
             deny("Child delegation authority is missing, changed, or exceeds its current parent; denied fail-closed.")
             return
 
     # Register delegated children before the host creates their conversations.
     # The marker is injected into each subagent prompt so SessionStart (or the
-    # first-hook fallback) can claim the matching pending contract. Spawning is
-    # still allowed when registration is impossible: Antigravity ignores a
-    # PreToolUse block for invoke_subagent, so denying here would only hide the
-    # missing contract instead of preventing the spawn.
+    # first-hook fallback) can claim the matching pending contract. Registration
+    # failures fail closed instead of allowing an unregistered child to spawn
+    # and bootstrap as a standalone provisional session.
     overwrite = None
     if action.tool == "invoke_subagent" and session_dir:
         specs = subagent_specs(envelope.args)
         if specs:
             try:
                 _, modified = register_pending_spawns(session_dir, contract, specs)
-            except (OSError, ValueError):
-                modified = []
+            except LockAcquisitionError as error:
+                deny(
+                    f"Delegation registration failed: could not acquire parent session state lock ({error}). "
+                    "Retry once lock contention clears; refusing to spawn an unregistered child session."
+                )
+                return
+            except (OSError, ValueError) as error:
+                deny(
+                    f"Delegation registration failed ({type(error).__name__}: {error}); "
+                    "refusing to spawn an unregistered child session."
+                )
+                return
+            if not modified:
+                deny(
+                    "Delegation registration produced no child contracts; "
+                    "refusing to spawn an unregistered child session."
+                )
+                return
             if modified:
                 if "Subagents" in envelope.args or "subagents" in envelope.args:
                     key = "Subagents" if "Subagents" in envelope.args else "subagents"
