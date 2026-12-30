@@ -428,9 +428,12 @@ def main():
         return
 
     try:
-        reconcile_jobs(session_dir)
+        jobs = reconcile_jobs(session_dir)
     except (LockAcquisitionError, OSError, ValueError):
-        pass
+        reason = "Completion gate: unable to reconcile managed jobs. Check job status before stopping."
+        record_stop_gate_cycle(session_dir, "continue", reason)
+        print(json.dumps({"decision": "continue", "reason": reason}))
+        return
     try:
         state = load_state(session_dir)
     except LockAcquisitionError as error:
@@ -443,6 +446,10 @@ def main():
         return
     running_tasks = [task for task in state.get("background_tasks", [])
                      if isinstance(task, dict) and task.get("status") == "running"]
+    # A supervisor can update its metadata just before the state mirror is written.
+    mirrored_ids = {task.get("id") for task in running_tasks if isinstance(task.get("id"), str)}
+    running_tasks.extend({"id": job["job_id"]} for job in jobs
+                         if job["status"] in ("starting", "running") and job["job_id"] not in mirrored_ids)
     if running_tasks:
         first_id = str(running_tasks[0].get("id") or "<job-id>")
         reason = (
@@ -538,7 +545,7 @@ def main():
                 "stopping as UNVERIFIED without crediting parent."
             )
             record_stop_gate_cycle(session_dir, "allow-unverified", reason)
-            print(json.dumps({"decision": "allow", "unverified": True, "reason": reason}))
+            print(json.dumps({"decision": "allow", "reason": reason}))
             return
 
     try:

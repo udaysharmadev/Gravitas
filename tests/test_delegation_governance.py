@@ -1,6 +1,6 @@
 """Permanent regression tests for delegation hooks and independent-review governance.
 
-Incident A (Lesson Forge):
+Delegation policy:
 - Provisional root session blocked `invoke_subagent`.
 - Blocking delegation without a formal contract is intentional security
   enforcement; the defects were (1) unhelpful recovery diagnostics assuming

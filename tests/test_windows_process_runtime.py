@@ -1,6 +1,6 @@
 """Permanent regression tests for Windows Job Object supervision and managed jobs.
 
-Incident B (Lesson Forge):
+Windows process supervision:
 - Windows agent shells run inside a Win32 Job Object with
   JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE and without SILENT_BREAKAWAY_OK.
 - Spawning detached processes without CREATE_BREAKAWAY_FROM_JOB leaves them
@@ -249,6 +249,19 @@ class ManagedJobLifecycleTests(unittest.TestCase):
                 self.assertEqual(process_runtime.cancel_job(session_dir, long_job["job_id"])["status"], "cancelled")
             # Cancelling already-complete job does NOT downgrade it.
             self.assertEqual(process_runtime.cancel_job(session_dir, job_ok["job_id"])["status"], "complete")
+
+    def test_cancellation_timeout_does_not_signal_persisted_pids_or_report_success(self):
+        with tempfile.TemporaryDirectory() as td:
+            session_dir = self._make_session(Path(td))
+            job = session_dir / "jobs" / "job-stale"
+            job.mkdir(parents=True)
+            meta = {"job_id": job.name, "job_key": "stale", "status": "running", "pid": os.getpid()}
+            (job / "meta.json").write_text(json.dumps(meta), encoding="utf-8")
+            with patch.object(process_runtime, "terminate_pid") as terminate:
+                with self.assertRaisesRegex(TimeoutError, "cancellation pending"):
+                    process_runtime.cancel_job(session_dir, job.name, wait_seconds=0)
+                terminate.assert_not_called()
+            self.assertEqual(process_runtime.job_status(session_dir, job.name)["status"], "running")
 
     def test_job_timeout_and_crash_recovery(self):
         with tempfile.TemporaryDirectory() as td:

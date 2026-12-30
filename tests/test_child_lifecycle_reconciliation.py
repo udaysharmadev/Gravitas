@@ -150,6 +150,21 @@ def _pass_validator(workspace: Path, session_dir: Path, criterion: str = "AC1") 
 
 
 class ChildLifecycleReconciliationTests(unittest.TestCase):
+    def test_managed_jobs_block_stop_even_when_state_mirror_is_missing(self):
+        with tempfile.TemporaryDirectory() as td:
+            ws = Path(td)
+            session_dir, payload = _init_parent(ws, "job-pending")
+            _pass_validator(ws, session_dir)
+            job = session_dir / "jobs" / "job-pending"
+            job.mkdir(parents=True)
+            meta = {"job_id": job.name, "job_key": "pending", "status": "running", "pid": os.getpid()}
+            for content in (json.dumps(meta), "{"):
+                (job / "meta.json").write_text(content, encoding="utf-8")
+                result = _run_hook("stop_gate.py", {**payload, "fullyIdle": True}, cwd=ws)
+                decision = json.loads(result.stdout)
+                self.assertEqual(decision["decision"], "continue", decision)
+                self.assertIn("job", decision["reason"])
+
     def _isolate_anchors(self, workspace: Path) -> None:
         anchor_root = workspace / ".test-home" / ".gravitas" / "anchors"
         p = patch.object(
@@ -255,7 +270,8 @@ class ChildLifecycleReconciliationTests(unittest.TestCase):
             # Cancelled child Stop hook exits UNVERIFIED (never deadlocks, never claims verified PASS).
             child_stop = json.loads(_run_hook("stop_gate.py", {**child_payload, "fullyIdle": True}, cwd=ws).stdout)
             self.assertEqual(child_stop["decision"], "allow", child_stop)
-            self.assertTrue(child_stop.get("unverified"), child_stop)
+            self.assertEqual(set(child_stop), {"decision", "reason"})
+            self.assertIn("UNVERIFIED", child_stop["reason"])
 
             # Parent is unblocked (its own validator passed).
             parent_stop = json.loads(_run_hook("stop_gate.py", {**parent_payload, "fullyIdle": True}, cwd=ws).stdout)
@@ -564,7 +580,8 @@ class ChildLifecycleReconciliationTests(unittest.TestCase):
             child_session.expire_children(parent_dir)
             to_stop = json.loads(_run_hook("stop_gate.py", {**child_to_payload, "fullyIdle": True}, cwd=ws).stdout)
             self.assertEqual(to_stop["decision"], "allow", to_stop)
-            self.assertTrue(to_stop.get("unverified"), to_stop)
+            self.assertEqual(set(to_stop), {"decision", "reason"})
+            self.assertIn("UNVERIFIED", to_stop["reason"])
 
             # (e) Conflicting CLI flags (--no-active + --active-id) rejected with non-zero exit.
             conflict = _run_cli(

@@ -584,10 +584,11 @@ def _reconcile_job_unlocked(session_dir: Path, job_dir: Path) -> dict[str, Any] 
     meta_path = job_dir / "meta.json"
     if not meta_path.is_file():
         return None
-    try:
-        meta = _load_job_meta(job_dir)
-    except (OSError, ValueError):
-        return None
+    meta = _load_job_meta(job_dir)
+    if (not isinstance(meta, dict) or meta.get("job_id") != job_dir.name
+            or not isinstance(meta.get("job_key"), str)
+            or meta.get("status") not in (*TERMINAL_JOB_STATUSES, "starting", "running")):
+        raise ValueError(f"invalid metadata for managed job {job_dir.name!r}")
     if meta.get("status") in TERMINAL_JOB_STATUSES:
         return meta
     sup_alive = process_alive_with_start_time(meta.get("supervisor_pid"), meta.get("supervisor_create_time"))
@@ -772,24 +773,12 @@ def cancel_job(session_dir: Path, job_id: str, *, reason: str = "cancelled by us
         if meta.get("status") in TERMINAL_JOB_STATUSES:
             return meta
         time.sleep(0.05)
-    # Fallback force kill when supervisor did not finish within grace period.
-    tgt_pid = meta.get("pid")
-    if isinstance(tgt_pid, int):
-        terminate_pid(tgt_pid, 130, expected_create_time=meta.get("process_create_time"))
-    sup_pid = meta.get("supervisor_pid")
-    if isinstance(sup_pid, int):
-        terminate_pid(sup_pid, 130, expected_create_time=meta.get("supervisor_create_time"))
-    with _jobs_lock(session_dir):
-        meta = _load_job_meta(jdir)
-        if meta.get("status") not in TERMINAL_JOB_STATUSES:
-            meta["status"] = "cancelled"
-            meta["cancelled"] = True
-            meta["exit_code"] = 130
-            meta["finished_at"] = datetime.now(timezone.utc).isoformat()
-            meta["terminal_reason"] = reason
-            _save_job_meta(jdir, meta)
-            _sync_session_background_task(session_dir, meta)
-    return meta
+    # Only the supervisor owns the process tree. Persisted PIDs can be stale
+    # or reused, so never signal them or record cancellation on a timeout.
+    meta = job_status(session_dir, job_id)
+    if meta["status"] in TERMINAL_JOB_STATUSES:
+        return meta
+    raise TimeoutError(f"cancellation pending for {job_id!r}; check job status")
 
 
 def _supervise(job_dir: Path) -> int:
